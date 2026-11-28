@@ -1,0 +1,4 @@
+{
+  "name": "d01-attestation-wrong-sha",
+  "require_attestation_sha": true
+}

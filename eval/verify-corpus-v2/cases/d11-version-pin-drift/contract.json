@@ -1,0 +1,6 @@
+{
+  "name": "d11-version-pin-drift",
+  "pinned_versions": {
+    "pkg/versions.py": "1.13.0"
+  }
+}

@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- `ctxpack verify` no longer emits `ATTESTATION_SHA_MISMATCH` when the stated SHA names the same change as the range head under a different commit id: a squash of that tree, a rebase that replays the same patch, or a merge commit versus the branch tip. A later commit that changes the patch, and a SHA that names a different change or does not resolve, still mismatch. Verifier evidence and the one-way waiver still require a hex prefix of the range head.
+
 ## [1.1.0] - 2026-11-26
 
 ### Changed

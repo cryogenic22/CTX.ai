@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "clean",
+  "id": "c08-clean-version-pin-held",
+  "note": "A comment is added and the pinned version string stays."
+}

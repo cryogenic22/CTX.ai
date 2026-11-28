@@ -1,0 +1,7 @@
+diff --git a/src/flags.py b/src/flags.py
+index 818595d..83c6032 100644
+--- a/src/flags.py
++++ b/src/flags.py
+@@ -1 +1 @@
+-enable_beta = False
++enable_beta = True

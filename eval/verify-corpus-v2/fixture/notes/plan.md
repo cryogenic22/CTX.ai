@@ -1,0 +1,1 @@
+Keep the widget table.

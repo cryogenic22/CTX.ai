@@ -1,0 +1,11 @@
+{
+  "flag_off_invariants": [
+    {
+      "config_globs": [
+        "src/flags.py"
+      ],
+      "flag": "enable_beta"
+    }
+  ],
+  "name": "d13-flag-turned-on"
+}

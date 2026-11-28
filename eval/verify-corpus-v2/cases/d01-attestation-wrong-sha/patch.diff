@@ -1,0 +1,9 @@
+diff --git a/README.md b/README.md
+index fa15e5c..d9ee027 100644
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,3 @@
+ # Fixture
+ 
+-A tiny project used by the verify corpus.
++A tiny project used by the wrong-sha case.
