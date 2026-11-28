@@ -78,6 +78,15 @@ Verification is read-only and fail-loud. These are supported:
 by an unauthenticated local actor. It is not owner approval, and it is
 not a verify command.
 
+`ctxpack verify` compares a commit range with the ledger and an optional
+task contract. The default blocking list is empty. `ONE_WAY_PATH_TOUCHED`
+still exits 1 unless the pull-request body acknowledges it. Exit 2 means
+the command could not run. On this repository,
+`.github/workflows/ctx-verify.yml` runs the published 1.1.0 wheel on pull
+requests to `main` and fails the job when the process exits non-zero. The
+check name is `CTX Verify / verify`. The wheel pin moves to the next
+release once the pending verify fixes ship.
+
 ### Brief
 
 The supported v1.0 briefing API is `ctxpack.agent.brief`, live on this

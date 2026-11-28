@@ -24,11 +24,13 @@ Capture of a decision or a constraint requires an explicit marker. The line must
 
 The hook records that it wrote bytes to its own stdout. It does not record whether the harness forwarded those bytes, or whether the model read them.
 
-### 3. Advisory PR verify against a contract
+### 3. PR verify against a contract
 
 `ctxpack verify` is `ctxpack/agent/verify.py`. It compares a commit range, an optional pull-request body, the ledger, and an optional task contract (`ctxpack/agent/contract.py`). `ctxpack/agent/findings_log.py` appends a findings log only when `--record-findings` or `--findings-log` is set. `verify()` itself does not write the ledger.
 
-The check flags path problems and claim problems. Codes include `ONE_WAY_PATH_TOUCHED`, `STALE_IDENTIFIER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, `SUPERSEDED_STILL_IN_CODE`, and `UNRECORDED_MARKER`. The default blocking list is empty, so the process exits 0 unless a code is named in `--block`, in `ctxpack.toml` under `[verify] block`, or in the contract's `blocking_codes`. `ONE_WAY_PATH_TOUCHED` still blocks when the list omits it, unless the pull-request body has `one-way-ack:` and a `verified-sha:` that prefixes the head commit.
+The check flags path problems and claim problems. Codes include `ONE_WAY_PATH_TOUCHED`, `STALE_IDENTIFIER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, `SUPERSEDED_STILL_IN_CODE`, and `UNRECORDED_MARKER`. The default blocking list is empty, so the process exits 0 unless a code is named in `--block`, in `ctxpack.toml` under `[verify] block`, or in the contract's `blocking_codes`. `ONE_WAY_PATH_TOUCHED` still blocks when the list omits it, unless the pull-request body has `one-way-ack:` and a `verified-sha:` that prefixes the head commit. A contract or git error exits 2. There is no `--fail-on` or `--strict` flag.
+
+On this repository, `.github/workflows/ctx-verify.yml` runs that command on pull requests to `main`. The workflow name is `CTX Verify` and the job name is `verify`, so the GitHub check is `CTX Verify / verify`. The job fails when the process exits non-zero. The job installs the published 1.1.0 wheel and checks its sha256. That pin moves to the next release once the pending verify fixes ship.
 
 Verify does not run the program. It does not catch logic bugs or runtime bugs.
 
@@ -180,7 +182,7 @@ Eval result files under `ctxpack/benchmarks/**/results/` are immutable. A new ru
 - Assistant decisions and constraints are captured from `Decision:` and `Constraint:` lines. Do not assume unmarked prose was stored.
 - `ctxpack onboard` installs Claude Code hooks. Cursor IDE, CLI, and self-hosted workers use `ctxpack install --harness cursor` ([`docs/cursor-integration.md`](docs/cursor-integration.md)). Cursor cloud agents do not get an automatic brief at session start. Codex transcripts can be packed with the Codex adapter.
 - SessionStart writes the brief to the hook's stdout. This repo does not measure whether that text reached the model.
-- `ctxpack verify` is report-only by default, with the one-way-path exception above. It does not execute tests, and it does not catch logic bugs or runtime bugs.
+- `ctxpack verify` is report-only by default, with the one-way-path exception above. On this repository the pull-request job fails when that command exits non-zero. It does not execute tests, and it does not catch logic bugs or runtime bugs.
 - The ledger directory belongs to one repo. Other machines see it when the directory is committed.
 - Claude Code reads hook config when the process starts. After install or upgrade, restart Claude Code.
 

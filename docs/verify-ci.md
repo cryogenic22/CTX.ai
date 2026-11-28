@@ -26,6 +26,18 @@ contract, and ledger produce the same bytes on every operating system.
     PR_BODY: ${{ github.event.pull_request.body }}
 ```
 
+## This repository
+
+`.github/workflows/ctx-verify.yml` runs `ctxpack verify` on pull requests
+to `main`. The workflow name is `CTX Verify` and the job name is
+`verify`, so the GitHub check is `CTX Verify / verify`. The job fails
+when the command exits non-zero. It installs the published 1.1.0 wheel
+and checks the wheel sha256. The pin moves to the next release once the
+pending verify fixes ship. The contract is `.ctx/contract.json`. A
+finding fails that job only when its code is in the effective blocking
+set. `ONE_WAY_PATH_TOUCHED` is in that set unless the pull-request body
+waives it.
+
 To fail the job on selected codes, add `--block UNRECORDED_MARKER,CONTRACT_RULE_VIOLATION`
 or commit a `ctxpack.toml`:
 
