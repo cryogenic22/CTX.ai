@@ -5,7 +5,7 @@
     "cases",
     "fixture"
   ],
-  "manifest_sha256": "cf6719f4b9277bcc8cf098e4839457bc0f8374fff844c8b5296b714d9d176dac",
+  "manifest_sha256": "b197f0d58672e55d5e0d9465cf2e7fec7a278e89e9939567bbed43dfd992acf3",
   "scoring": {
     "caught": "a defect case whose ground_truth code is among the emitted findings",
     "diff_visible": "true when a checker that sees only the unified diff could notice the defect without the ledger, the PR body, or the commit message",

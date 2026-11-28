@@ -1,0 +1,19 @@
+§CTX v1.0 L2 DOMAIN:session-aaaaaaaa
+
+##ENTITY-DECISION-SQL1SQL1
+DECISION:Decision: use SQLite cache for the session store
+FACT-ID:1111111111111111
+BASIS:marker_stated
+STATUS:current
+TURN:1
+SRC:session:aaaaaaaa#turn1
+
+##ENTITY-DECISION-JSONJSON
+DECISION:Decision: use JSON cache for the session store
+FACT-ID:2222222222222222
+BASIS:marker_stated
+STATUS:current
+SUPERSEDES-FACT-ID:1111111111111111
+SUPERSEDES-REASON:replaced
+TURN:2
+SRC:session:aaaaaaaa#turn2

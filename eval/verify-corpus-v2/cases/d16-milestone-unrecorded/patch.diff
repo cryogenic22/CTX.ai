@@ -1,0 +1,8 @@
+diff --git a/src/app.py b/src/app.py
+index 1ffc47d..2dca9c9 100644
+--- a/src/app.py
++++ b/src/app.py
+@@ -1,2 +1,2 @@
+-value = 1
++value = 2
+ legacy_hook = 1
