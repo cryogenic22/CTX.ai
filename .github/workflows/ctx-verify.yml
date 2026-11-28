@@ -1,11 +1,13 @@
-name: CTX Verify (Advisory)
+name: CTX Verify
 
 on:
   pull_request:
     branches: [main]
     types: [opened, edited, synchronize, reopened]
 
-# Report-only. contents: read is enough to check out the PR.
+# The job fails when ctxpack verify exits non-zero.
+# Exit 1 is a blocking finding. Exit 2 means verify could not run.
+# contents: read is enough to check out the PR.
 # actions: write is required to upload the findings artifact when
 # the workflow token is restricted.
 permissions:
@@ -13,8 +15,8 @@ permissions:
   actions: write
 
 jobs:
-  advisory:
-    name: advisory
+  verify:
+    name: verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -33,6 +35,8 @@ jobs:
           python-version: "3.13"
 
       - name: Install ctxpack 1.1.0 into an isolated venv
+        # Pin stays on the published 1.1.0 wheel. The pin moves to the
+        # next release once the pending verify fixes ship.
         run: |
           set -euo pipefail
           wheel="/tmp/ctxpack-1.1.0-py3-none-any.whl"
@@ -54,8 +58,7 @@ jobs:
               os.environ.get("PR_BODY") or "", encoding="utf-8")
           PY
 
-      - name: ctxpack verify (advisory)
-        continue-on-error: true
+      - name: ctxpack verify
         run: |
           set -o pipefail
           /tmp/ctx-venv/bin/ctxpack verify \
