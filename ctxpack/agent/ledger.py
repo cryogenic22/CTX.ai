@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from typing import Callable, Optional
 
 from ..core.errors import ParseError, classify_exception
@@ -388,13 +389,31 @@ def _replace_text(path: str, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def _replace_file(tmp: str, path: str) -> None:
+    """Rename ``tmp`` onto ``path``.
+
+    Windows denies the replace while another process is replacing the
+    same file. The bytes in ``tmp`` stay put, so a short retry still
+    publishes that snapshot. The ledger lock is what keeps two
+    snapshots from dropping each other's rows.
+    """
+    for attempt in range(40):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.01)
 
 
 def note_corrupt_ledger(path: str, exc: BaseException) -> dict[str, str]:

@@ -3,6 +3,10 @@
 The disabled run is the can-fail proof. ``CTXPACK_DISABLE_LEDGER_LOCK=1``
 is the test-only switch. With it set, the same read-modify-write loses
 lines. With it unset, every line remains.
+
+On Windows a concurrent ``os.replace`` of the same file raises
+``PermissionError``. The writer retries that replace of the snapshot it
+already read, so the disabled run still finishes with a short file.
 """
 
 from __future__ import annotations
