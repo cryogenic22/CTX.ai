@@ -307,7 +307,7 @@ def _run(argv: list[str]) -> int:
     p_ckpt.add_argument("--format-spec", dest="format_spec", default=None,
                         help="JSON field-map for a non-built-in transcript "
                              "format (built-ins auto-detected: claude-code, "
-                             "codex)")
+                             "codex, cursor)")
     p_ckpt.add_argument("--session", default=None,
                         help="Session id prefix to select among this "
                              "project's transcripts (default: newest)")
@@ -331,6 +331,25 @@ def _run(argv: list[str]) -> int:
                         help="Which hook event to handle")
     p_hook.add_argument("--out", default=".claude/ctx",
                         help="Ledger directory (default: .claude/ctx)")
+    p_hook.add_argument("--harness", choices=["claude", "cursor"],
+                        default="claude",
+                        help="Harness that invoked the hook (default: "
+                             "claude). cursor prints additional_context "
+                             "and reads Cursor payload fields.")
+
+    # install — claude (default) or cursor hook config
+    p_install_cmd = sub.add_parser(
+        "install",
+        help="Install ctxpack hooks for a harness (claude or cursor)")
+    p_install_cmd.add_argument("--project-dir", default=".",
+                               help="Repo root (default: current directory)")
+    p_install_cmd.add_argument(
+        "--harness", choices=["claude", "cursor"], default="claude",
+        help="claude writes .claude/settings.json (default). "
+             "cursor writes .cursor/hooks.json.")
+    p_install_cmd.add_argument(
+        "--uninstall", action="store_true",
+        help="Remove ctxpack hooks for --harness")
 
     # install-hooks — wire the checkpoint into a repo's Claude Code config
     p_install = sub.add_parser(
@@ -339,6 +358,13 @@ def _run(argv: list[str]) -> int:
              ".claude/settings.json")
     p_install.add_argument("--project-dir", default=".",
                            help="Repo root (default: current directory)")
+    p_install.add_argument(
+        "--harness", choices=["claude", "cursor"], default="claude",
+        help="claude writes .claude/settings.json (default). "
+             "cursor writes .cursor/hooks.json.")
+    p_install.add_argument(
+        "--uninstall", action="store_true",
+        help="Remove ctxpack hooks for --harness")
 
     # onboard — hooks + MCP + CLAUDE.md conventions + ledger dir, one shot
     p_onboard = sub.add_parser(
@@ -612,7 +638,7 @@ def _run(argv: list[str]) -> int:
             return _cmd_checkpoint(args)
         elif args.command == "hook":
             return _cmd_hook(args)
-        elif args.command == "install-hooks":
+        elif args.command in ("install-hooks", "install"):
             return _cmd_install_hooks(args)
         elif args.command == "onboard":
             return _cmd_onboard(args)
@@ -1499,11 +1525,37 @@ def _session_start_context(out_dir: str, settings, warning: str) -> "tuple[str, 
     return "", 0
 
 
-def _cmd_hook(args: argparse.Namespace) -> int:
-    """Claude Code hook entry point. Reads the hook event JSON on stdin.
+def _write_cursor_brief_rule(project_dir: str, gist: str) -> None:
+    """Persist the brief as an always-apply Cursor rule. Fail open."""
+    try:
+        from ..agent.cursor_hooks import write_brief_rule
+        write_brief_rule(project_dir, gist)
+    except OSError:
+        return
 
-    pre-compact / session-end: run a checkpoint (side effect only).
-    session-start: emit additionalContext JSON carrying the latest gist.
+
+def _refresh_cursor_brief_rule(project_dir: str, out_dir: str) -> None:
+    """Rewrite the Cursor brief rule from the ledger after a checkpoint.
+
+    Uses the same redacted, budgeted composer as session start. A scan
+    failure writes nothing.
+    """
+    try:
+        from ..agent.brief import load_brief_settings
+        settings = load_brief_settings(out_dir)
+        gist, _ignored = _session_start_context(out_dir, settings, "")
+    except Exception:  # noqa: BLE001 — the checkpoint already happened
+        return
+    _write_cursor_brief_rule(project_dir, gist)
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    """Hook entry point. Reads the hook event JSON on stdin.
+
+    pre-compact / session-end / stop: checkpoint (side effect only).
+    session-start: emit the latest brief. Claude Code receives
+    hookSpecificOutput.additionalContext. Cursor receives
+    additional_context, which is the field the hooks reference documents.
     Never fails the hook — a broken ledger must not break the session.
     """
     import io as _io
@@ -1533,24 +1585,58 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     except _json.JSONDecodeError:
         payload = {}
 
+    harness = getattr(args, "harness", "claude")
+
+    def _session_id() -> str:
+        sid = payload.get("session_id", "")
+        if harness == "cursor" and not sid:
+            sid = payload.get("conversation_id", "")
+        return str(sid or "")
+
+    def _cursor_project_dir() -> str:
+        roots = payload.get("workspace_roots")
+        if isinstance(roots, list):
+            for root in roots:
+                if isinstance(root, str) and root:
+                    return root
+        env_dir = os.environ.get("CURSOR_PROJECT_DIR", "")
+        if env_dir:
+            return env_dir
+        cwd = payload.get("cwd")
+        return str(cwd) if cwd else ""
+
+    project_dir = _cursor_project_dir() if harness == "cursor" else ""
+
     # Anchor a relative ledger dir to the project the hook fired in (the
     # payload carries the project cwd), not to the process cwd.
+    # Cursor's common schema uses workspace_roots, not cwd.
     out_dir = args.out
-    if not os.path.isabs(out_dir) and payload.get("cwd"):
+    if harness == "cursor":
+        if project_dir and not os.path.isabs(out_dir):
+            out_dir = os.path.join(project_dir, out_dir)
+    elif not os.path.isabs(out_dir) and payload.get("cwd"):
         out_dir = os.path.join(str(payload["cwd"]), out_dir)
 
     if args.event in ("pre-compact", "session-end", "stop"):
-        transcript = payload.get("transcript_path", "")
+        if harness == "cursor":
+            transcript = str(payload.get("transcript_path") or "")
+            if not transcript:
+                transcript = os.environ.get("CURSOR_TRANSCRIPT_PATH", "")
+        else:
+            transcript = payload.get("transcript_path", "")
+        packed = False
         if transcript and os.path.exists(transcript):
             try:
                 # Stop fires every turn — debounce; the other two always pack
                 if args.event == "stop":
                     from ..agent.checkpoint import should_checkpoint_on_stop
+                    stop_sid = (_session_id() if harness == "cursor"
+                                else str(payload.get("session_id", "")))
                     if not should_checkpoint_on_stop(
-                            transcript, out_dir,
-                            str(payload.get("session_id", ""))):
+                            transcript, out_dir, stop_sid):
                         return 0
                 result = run_checkpoint(transcript, out_dir)
+                packed = True
                 print(f"ctxpack checkpoint: {result.entities} entities, "
                       f"{result.turns} turns (+{result.turns_new} new), "
                       f"lint {result.lint_status} "
@@ -1563,6 +1649,8 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                 # caller can mint (TC-17)
                 print("ctxpack checkpoint failed: checkpoint_failed "
                       f"({classify_exception(e)})", file=sys.stderr)
+        if harness == "cursor" and packed and project_dir:
+            _refresh_cursor_brief_rule(project_dir, out_dir)
         return 0
 
     # session-start: inject the project rollup (cross-session decisions/
@@ -1589,9 +1677,14 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     # inside the same budget.
     try:
         from ..agent.backfill import capture_coverage, format_gap_warning
+        if harness == "cursor":
+            scan_root = project_dir or str(payload.get("cwd") or ".")
+            exclude = _session_id()
+        else:
+            scan_root = str(payload.get("cwd") or ".")
+            exclude = str(payload.get("session_id", ""))
         warning = format_gap_warning(capture_coverage(
-            str(payload.get("cwd") or "."), out_dir,
-            exclude_session=str(payload.get("session_id", ""))))
+            scan_root, out_dir, exclude_session=exclude))
     except Exception:  # noqa: BLE001
         warning = ""
 
@@ -1626,23 +1719,32 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     # it certifies did not happen is worse than no receipt.
     if gist and not outcome:
         try:
-            print(_json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": gist,
-                }
-            }))
+            if harness == "cursor":
+                print(_json.dumps({"additional_context": gist}))
+            else:
+                print(_json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": gist,
+                    }
+                }))
             sys.stdout.flush()
         except Exception as e:  # noqa: BLE001 — broken pipe, closed stdout
             outcome, error = FAILED, "emit_failed"
             exc = e
+        else:
+            # The rule is a file fallback, not the stdout receipt.
+            if harness == "cursor" and project_dir:
+                _write_cursor_brief_rule(project_dir, gist)
 
     # Push-path receipt (OntoWiz field gap 2026-07-25). Measures exactly
     # one thing: bytes successfully written to this hook's stdout.
     # Whether the harness forwarded them, whether the model read them,
     # and whether they helped are all UNMEASURED — see
     # ctxpack.core.states.Delivery.
-    record_injection(out_dir, session_id=str(payload.get("session_id", "")),
+    receipt_sid = (_session_id() if harness == "cursor"
+                   else str(payload.get("session_id", "")))
+    record_injection(out_dir, session_id=receipt_sid,
                      context=gist, outcome=outcome, error=error,
                      exc=exc, gap_warning=bool(warning),
                      outgoing_redactions=outgoing_redactions)
@@ -2093,7 +2195,131 @@ def _print_restart_warning() -> None:
     print("approve the hooks/server when prompted). /clear is not a restart.")
 
 
+def _uninstall_hooks_from(project_dir: str) -> "str | None":
+    """Remove ctxpack commands from <project>/.claude/settings.json.
+
+    Returns the path, ``""`` when the file is absent, or None when the
+    file is unparseable. Bytes stay put when no ctxpack hook is present.
+    """
+    import json as _json
+
+    settings_path = os.path.join(project_dir, ".claude", "settings.json")
+    if not os.path.exists(settings_path):
+        return ""
+    with open(settings_path, encoding="utf-8-sig") as f:
+        try:
+            settings = _json.load(f)
+        except _json.JSONDecodeError:
+            return None
+    if not isinstance(settings, dict):
+        return None
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return None
+    changed = False
+    for event in list(hooks):
+        existing = hooks.get(event)
+        if not isinstance(existing, list):
+            continue
+        kept = []
+        event_changed = False
+        for entry in existing:
+            if not isinstance(entry, dict):
+                kept.append(entry)
+                continue
+            inner = entry.get("hooks")
+            if not isinstance(inner, list):
+                kept.append(entry)
+                continue
+            remaining = [h for h in inner
+                         if not (isinstance(h, dict) and _is_ctxpack_hook(h))]
+            if len(remaining) != len(inner):
+                event_changed = True
+            if remaining:
+                kept.append({**entry, "hooks": remaining})
+            elif not inner:
+                kept.append(entry)
+        if event_changed:
+            changed = True
+            if kept:
+                hooks[event] = kept
+            else:
+                del hooks[event]
+    if changed:
+        with open(settings_path, "w", encoding="utf-8", newline="\n") as f:
+            _json.dump(settings, f, indent=2)
+            f.write("\n")
+    return settings_path
+
+
+def _cursor_hook_commands() -> "dict[str, str]":
+    return {
+        "sessionStart": f"{_HOOK_CMD} session-start --harness cursor",
+        "sessionEnd": f"{_HOOK_CMD} session-end --harness cursor",
+        "preCompact": f"{_HOOK_CMD} pre-compact --harness cursor",
+        "stop": f"{_HOOK_CMD} stop --harness cursor",
+    }
+
+
+def _cmd_install_cursor(project_dir: str, *, uninstall: bool) -> int:
+    from ..agent.cursor_hooks import (
+        ensure_brief_gitignored,
+        install_cursor_hooks,
+        remove_brief_rule,
+        uninstall_cursor_hooks,
+    )
+
+    if uninstall:
+        path = uninstall_cursor_hooks(project_dir)
+        if path is None:
+            print("Refusing to overwrite unparseable .cursor/hooks.json",
+                  file=sys.stderr)
+            return 1
+        remove_brief_rule(project_dir)
+        if path == "":
+            print("No .cursor/hooks.json to uninstall")
+        else:
+            print(f"Removed ctxpack hooks from {path}")
+        return 0
+
+    path = install_cursor_hooks(project_dir, _cursor_hook_commands())
+    if path is None:
+        print("Refusing to overwrite unparseable .cursor/hooks.json",
+              file=sys.stderr)
+        return 1
+    ignored = ensure_brief_gitignored(project_dir)
+    print(f"Installed ctxpack hooks into {path}")
+    print(f"  sessionStart -> {_HOOK_CMD} session-start --harness cursor")
+    print(f"  sessionEnd   -> {_HOOK_CMD} session-end --harness cursor")
+    print(f"  preCompact   -> {_HOOK_CMD} pre-compact --harness cursor")
+    print(f"  stop         -> {_HOOK_CMD} stop --harness cursor")
+    print("sessionStart prints additional_context (Cursor's documented field).")
+    print("Cloud agents do not run sessionStart. stop and preCompact refresh")
+    print(".cursor/rules/ctxpack-brief.mdc (alwaysApply) for the next chat")
+    print("on this checkout. That file is gitignored:")
+    print(f"  {ignored}")
+    print("A fresh cloud VM does not receive a gitignored brief. Cursor does")
+    print("not document a cloud session-start injection hook.")
+    print("Ledger dir: .claude/ctx/")
+    return 0
+
+
 def _cmd_install_hooks(args: argparse.Namespace) -> int:
+    harness = getattr(args, "harness", "claude")
+    uninstall = bool(getattr(args, "uninstall", False))
+    if harness == "cursor":
+        return _cmd_install_cursor(args.project_dir, uninstall=uninstall)
+    if uninstall:
+        settings_path = _uninstall_hooks_from(args.project_dir)
+        if settings_path is None:
+            print("Refusing to overwrite unparseable .claude/settings.json",
+                  file=sys.stderr)
+            return 1
+        if settings_path == "":
+            print("No .claude/settings.json to uninstall")
+        else:
+            print(f"Removed ctxpack hooks from {settings_path}")
+        return 0
     settings_path = _install_hooks_into(args.project_dir)
     if settings_path is None:
         print("Refusing to overwrite unparseable .claude/settings.json",

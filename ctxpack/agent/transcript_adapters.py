@@ -20,6 +20,10 @@ Built-ins (auto-detected):
   entities (Codex outputs carry no is_error flag) and role=user
   envelope blocks (``<user_instructions>`` etc.) are skipped by tag
   shape.
+- ``cursor`` — Cursor transcripts in the shapes cursor.com/docs
+  actually specifies. See ``CursorAdapter``. Headless files that are
+  only Claude Code-compatible user/assistant objects stay on the
+  claude-code adapter (same events).
 
 Generic (explicit only, NEVER auto-detected — an unknown format must
 fail loud, not be guessed at): ``GenericJSONLAdapter`` driven by a
@@ -195,6 +199,157 @@ class CodexAdapter:
         return out
 
 
+# ── Cursor (documented shapes only) ─────────────────────────────────
+
+
+def _stable_json(value: Any) -> str:
+    """Deterministic JSON for a tool arg or result that is not a string."""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"))
+
+
+def _cursor_tool_input(args: Any) -> dict:
+    """``tool_call.args`` is documented as unknown. A dict passes through.
+    Anything else is wrapped so the parser always sees an object."""
+    if isinstance(args, dict):
+        return args
+    if isinstance(args, str):
+        return {"input": args}
+    if args is None:
+        return {}
+    return {"input": _stable_json(args)}
+
+
+def _cursor_result_text(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+    if result is None:
+        return ""
+    return _stable_json(result)
+
+
+class CursorAdapter:
+    """Normalize Cursor transcripts into Claude-Code-shaped entries.
+
+    cursor.com/docs specifies two formats and does not publish a third
+    on-disk line schema for the hook ``.jsonl`` file:
+
+    - Headless CLI transcripts are Claude Code-compatible JSONL
+      (CLI changelog, February 2026). User and assistant objects take
+      the same path as ``ClaudeCodeAdapter``, including ``isMeta`` and
+      ``isSidechain`` filtering.
+    - SDK ``run.stream()`` events (TypeScript SDK, stream events):
+      ``user`` / ``assistant`` messages, ``tool_call`` lifecycle events,
+      plus telemetry the parser does not bank (``thinking``,
+      ``turn-ended``, ``usage``, ``system``, ``status``, ``task``,
+      ``request``). Interaction-update deltas are not assembled.
+
+    A ``tool_call`` is documented as two emissions of one ``call_id``
+    (start with ``args``, completion with ``result``). One ``tool_use``
+    and at most one ``tool_result`` are emitted per ``call_id``.
+    Assistant ``tool_use`` blocks are kept as well: the docs do not say
+    ``ToolUseBlock.id`` equals ``tool_call.call_id``.
+    """
+
+    name = "cursor"
+
+    @staticmethod
+    def sniff(d: dict) -> bool:
+        # Cursor-only signatures. User/assistant objects also match
+        # ClaudeCodeAdapter, so they are not a cursor sniff: a file that
+        # is only those objects stays claude-code.
+        t = d.get("type")
+        if t == "tool_call" and "call_id" in d and "name" in d and "status" in d:
+            return True
+        if t == "thinking" and "text" in d and "agent_id" in d:
+            return True
+        if t == "turn-ended":
+            return True
+        if (t == "usage" and "agent_id" in d
+                and isinstance(d.get("usage"), dict)):
+            return True
+        return False
+
+    def normalize(self, rows: "list[dict]") -> NormalizedTranscript:
+        out = NormalizedTranscript(adapter=self.name, raw_lines=len(rows))
+        emitted_use: set[str] = set()
+        emitted_result: set[str] = set()
+        for d in rows:
+            if not out.session_id:
+                sid = d.get("sessionId") or d.get("agent_id") or ""
+                if sid:
+                    out.session_id = str(sid)
+            t = d.get("type")
+            ts = str(d.get("timestamp") or d.get("at") or "")
+            if t in ("user", "assistant") and "message" in d:
+                if d.get("isMeta"):
+                    continue
+                if d.get("isSidechain"):
+                    if t == "assistant":
+                        out.sidechain_entries.append(d)
+                    continue
+                out.entries.append(d)
+                continue
+            if t != "tool_call":
+                continue
+            cid = str(d.get("call_id") or "")
+            status = str(d.get("status") or "")
+            if cid not in emitted_use:
+                block: dict[str, Any] = {
+                    "type": "tool_use",
+                    "name": str(d.get("name") or ""),
+                    "input": _cursor_tool_input(d.get("args")),
+                }
+                if cid:
+                    block["id"] = cid
+                    emitted_use.add(cid)
+                out.entries.append({
+                    "type": "assistant",
+                    "timestamp": ts,
+                    "message": {"content": [block]},
+                })
+            elif cid and d.get("args") not in (None, {}, "", []) and out.entries:
+                # The start event is documented to carry args. If a later
+                # row for the same call_id is the one that has them, fill
+                # the empty input already emitted. Never replace a
+                # non-empty input.
+                filled = _cursor_tool_input(d.get("args"))
+                if filled:
+                    for entry in out.entries:
+                        content = (entry.get("message") or {}).get("content")
+                        if not isinstance(content, list):
+                            continue
+                        for blk in content:
+                            if (isinstance(blk, dict)
+                                    and blk.get("type") == "tool_use"
+                                    and blk.get("id") == cid
+                                    and not blk.get("input")):
+                                blk["input"] = filled
+            if (status in ("completed", "error") and "result" in d
+                    and cid not in emitted_result):
+                text = _cursor_result_text(d.get("result"))
+                if not text:
+                    continue
+                if cid:
+                    emitted_result.add(cid)
+                result_block: dict[str, Any] = {
+                    "type": "tool_result",
+                    "content": text[:2000],
+                }
+                if status == "error":
+                    result_block["is_error"] = True
+                out.entries.append({
+                    "type": "user",
+                    "timestamp": ts,
+                    "message": {"content": [result_block]},
+                })
+        return out
+
+
+def _path_has_part(path: str, part: str) -> bool:
+    return part in path.replace("\\", "/").split("/")
+
+
 # ── Generic (spec-driven; explicit only, never sniffed) ─────────────
 
 
@@ -291,8 +446,9 @@ def load_format_spec(path: str) -> GenericJSONLAdapter:
 
 # ── Detection + entry point ─────────────────────────────────────────
 
-_BUILTIN_ADAPTERS: tuple[Union[ClaudeCodeAdapter, CodexAdapter], ...] = (
-    ClaudeCodeAdapter(), CodexAdapter())
+_BUILTIN_ADAPTERS: tuple[
+    Union[ClaudeCodeAdapter, CodexAdapter, CursorAdapter], ...] = (
+    ClaudeCodeAdapter(), CodexAdapter(), CursorAdapter())
 _DETECT_SAMPLE = 100
 
 
@@ -307,6 +463,17 @@ def detect_adapter(rows: "list[dict]", *, path: str = ""):
         # empty file: historical behavior (empty CC parse) — the hollow
         # guard upstream decides whether that is acceptable
         return _BUILTIN_ADAPTERS[0]
+    # Any documented cursor-only event selects the cursor adapter for
+    # the whole file. User/assistant lines also sniff as claude-code, and
+    # a count vote would drop a late tool_call when user lines dominate.
+    if any(CursorAdapter.sniff(d) for d in rows):
+        return CursorAdapter()
+    # Headless transcripts are Claude Code-compatible JSONL. When the
+    # path is the documented agent-transcripts tree, label them cursor.
+    # The normalized events match ClaudeCodeAdapter.
+    if (_path_has_part(path, "agent-transcripts")
+            and any(ClaudeCodeAdapter.sniff(d) for d in sample)):
+        return CursorAdapter()
     hits = {a.name: sum(1 for d in sample if a.sniff(d))
             for a in _BUILTIN_ADAPTERS}
     best = max(_BUILTIN_ADAPTERS, key=lambda a: hits[a.name])

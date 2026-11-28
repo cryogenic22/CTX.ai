@@ -2126,3 +2126,12 @@ or untracked document state belongs in the release manifest by implication.
 - **Files:** `pyproject.toml`, `ctxpack/__init__.py`, `tests/test_onboard.py`, `CHANGELOG.md`, `AGENT_COORDINATION.md`.
 - **Tests:** `python3 scripts/check_version.py --tag v1.1.0` OK; `ruff check --select F ctxpack --exclude ctxpack/benchmarks` 0; `python3 scripts/check_mypy_ratchet.py` current=0 baseline=0; `lint-imports` 2 kept, 0 broken; `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1822 passed / 37 skipped / 57 deselected.
 - **Next:** review the PR. Do not merge it and do not push `v1.1.0` from this note.
+
+### 2026-11-28 — Cursor cloud agent — Cursor harness
+
+- **Branch:** `cursor/cursor-harness-6685` off `main`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** Cursor transcript adapter for the documented Claude Code-compatible JSONL and SDK stream shapes; `ctxpack install --harness cursor` merges `.cursor/hooks.json` and uninstalls the same commands; session start prints `additional_context`; stop, session end, and preCompact checkpoint; cloud agents have no sessionStart, so the brief is also written to `.cursor/rules/ctxpack-brief.mdc` (`alwaysApply: true`) and gitignored. Facts and the gaps are in `docs/cursor-integration.md`.
+- **Files:** `ctxpack/agent/transcript_adapters.py`, `ctxpack/agent/cursor_hooks.py`, `ctxpack/agent/transcript_parser.py`, `ctxpack/cli/main.py`, `tests/test_transcript_adapters.py`, `tests/test_cursor_hooks.py`, `tests/test_public_surface.py`, `docs/cursor-integration.md`, `AGENT_COORDINATION.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` on this branch: 1836 passed / 38 skipped / 57 deselected. Same command on this checkout's `main` before the change: 1821 passed / 38 skipped / 57 deselected. Delta +15 passed. Claims gate OK (16 pre-existing warnings, none in the new doc). Capability registry OK.
+- **Risks:** the hook `.jsonl` line schema is not published beyond Claude Code-compatible JSONL and the SDK stream. Other shapes fail loud. Cloud session-start injection is not available. `preCompact` cannot change the summary.
+- **Next:** review the PR. Do not merge it from this note.

@@ -199,6 +199,127 @@ def test_detect_adapter_direct():
         detect_adapter([{"foo": 1}])
 
 
+# ── Cursor: documented SDK stream + Claude-Code-compatible JSONL ────
+
+
+def _cursor_rows():
+    """Synthetic SDK-shaped transcript. No personal paths."""
+    return [
+        {"type": "user", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "message": {"role": "user", "content": [
+             {"type": "text", "text":
+              "Fix the flaky retry. Do not touch the vendor client."}]}},
+        {"type": "thinking", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "text": "Decision: THINKING-ONLY must not bank."},
+        {"type": "assistant", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "message": {"role": "assistant", "content": [
+             {"type": "text", "text":
+              "Decision: pin the retry base to 750ms because the vendor "
+              "limit is 40 req/min."}]}},
+        {"type": "tool_call", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "call_id": "call-1", "name": "Shell", "status": "running",
+         "args": {"command": "pytest -q"}},
+        {"type": "tool_call", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "call_id": "call-1", "name": "Shell", "status": "completed",
+         "result": {"ok": False, "detail": "1 failed"}},
+        {"type": "tool_call", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "call_id": "call-2", "name": "Shell", "status": "error",
+         "args": ["pytest", "-q"],
+         "result": "command failed"},
+        {"type": "turn-ended", "usage": {"inputTokens": 3, "outputTokens": 4}},
+        {"type": "usage", "agent_id": "agent-cursor-1", "run_id": "run-1",
+         "usage": {"inputTokens": 3, "outputTokens": 4}},
+    ]
+
+
+def test_cursor_sdk_stream_parses_end_to_end(tmp_path):
+    path = _write_jsonl(tmp_path / "cursor.jsonl", _cursor_rows())
+    parsed = parse_transcript(path)
+    assert parsed.adapter == "cursor"
+    assert parsed.session_id == "agent-cursor-1"
+    values = " | ".join(_entity_values(parsed))
+    assert "Fix the flaky retry" in values
+    assert "Do not touch the vendor client." in values
+    assert "pin the retry base to 750ms" in values
+    assert "THINKING-ONLY" not in values
+    assert parsed.stats.decisions == 1
+    assert parsed.stats.errors == 1
+
+
+def test_cursor_tool_call_collapses_to_one_use_and_keeps_shell_name(tmp_path):
+    path = _write_jsonl(tmp_path / "cursor.jsonl", _cursor_rows())
+    normalized = load_transcript(path)
+    uses = [blk for e in normalized.entries
+            for blk in e["message"]["content"]
+            if blk["type"] == "tool_use"]
+    assert len(uses) == 2
+    assert uses[0]["name"] == "Shell"
+    assert uses[0]["input"] == {"command": "pytest -q"}
+    assert uses[0]["id"] == "call-1"
+    # list args are wrapped, not parsed as a shell command
+    assert uses[1]["input"] == {"input": '["pytest","-q"]'}
+    results = [blk for e in normalized.entries
+               for blk in e["message"]["content"]
+               if blk["type"] == "tool_result"]
+    assert len(results) == 2
+    assert results[0]["content"] == '{"detail":"1 failed","ok":false}'
+    assert results[1]["is_error"] is True
+
+
+def test_cursor_user_assistant_only_stays_claude_code(tmp_path):
+    rows = _cursor_rows()[:1] + [_cursor_rows()[2]]
+    path = _write_jsonl(tmp_path / "cc-shaped.jsonl", rows)
+    assert load_transcript(path).adapter == "claude-code"
+
+
+def test_agent_transcripts_path_labels_claude_compatible_as_cursor(tmp_path):
+    from ctxpack.agent.transcript_adapters import (
+        ClaudeCodeAdapter, CursorAdapter)
+
+    rows = [{"type": "user", "sessionId": "sess-cursor", "uuid": "u1",
+             "message": {"content": "Rename the flag. Do not drop negations."}}]
+    folder = tmp_path / "agent-transcripts" / "parent"
+    folder.mkdir(parents=True)
+    path = _write_jsonl(folder / "parent.jsonl", rows)
+    normalized = load_transcript(path)
+    assert normalized.adapter == "cursor"
+    assert normalized.entries == ClaudeCodeAdapter().normalize(rows).entries
+    assert normalized.session_id == CursorAdapter().normalize(rows).session_id
+
+
+def test_cursor_tool_call_string_args_and_result_cap():
+    from ctxpack.agent.transcript_adapters import CursorAdapter
+
+    rows = [
+        {"type": "tool_call", "call_id": "c", "name": "Shell",
+         "status": "running", "agent_id": "a"},
+        {"type": "tool_call", "call_id": "c", "name": "Shell",
+         "status": "error", "args": "pytest -q", "agent_id": "a",
+         "result": "z" * 2001},
+    ]
+    normalized = CursorAdapter().normalize(rows)
+    uses = [blk for e in normalized.entries
+            for blk in e["message"]["content"]
+            if blk["type"] == "tool_use"]
+    assert len(uses) == 1
+    assert uses[0]["input"] == {"input": "pytest -q"}
+    results = [blk for e in normalized.entries
+               for blk in e["message"]["content"]
+               if blk["type"] == "tool_result"]
+    assert len(results) == 1
+    assert len(results[0]["content"]) == 2000
+    assert results[0]["is_error"] is True
+
+
+def test_codex_and_claude_detection_unchanged_beside_cursor(tmp_path):
+    assert load_transcript(_write_jsonl(
+        tmp_path / "c.jsonl", _codex_rows())).adapter == "codex"
+    cc = [{"type": "assistant", "sessionId": "s", "uuid": "u",
+           "message": {"content": [{"type": "text", "text": "ok"}]}}]
+    assert load_transcript(_write_jsonl(
+        tmp_path / "cc.jsonl", cc)).adapter == "claude-code"
+
+
 # ── Hollow-transcript guard (never shadow a good gist) ──────────────
 
 
