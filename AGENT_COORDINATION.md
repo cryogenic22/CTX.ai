@@ -2126,3 +2126,12 @@ or untracked document state belongs in the release manifest by implication.
 - **Files:** `pyproject.toml`, `ctxpack/__init__.py`, `tests/test_onboard.py`, `CHANGELOG.md`, `AGENT_COORDINATION.md`.
 - **Tests:** `python3 scripts/check_version.py --tag v1.1.0` OK; `ruff check --select F ctxpack --exclude ctxpack/benchmarks` 0; `python3 scripts/check_mypy_ratchet.py` current=0 baseline=0; `lint-imports` 2 kept, 0 broken; `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1822 passed / 37 skipped / 57 deselected.
 - **Next:** review the PR. Do not merge it and do not push `v1.1.0` from this note.
+
+### 2026-11-28 — Cursor agent — attestation SHA match and verify corpus v2
+
+- **Branch:** `cursor/verify-attestation-corpus-7c4d` off `origin/main`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `ATTESTATION_SHA_MISMATCH` was comparing the stated SHA only to the range head, so a squash, a rebase, or a merge commit of the same change was a mismatch. A stated SHA now matches a prefix of head, a commit with the same tree, or a commit that introduces the same normalized patch against the named base. A later commit that changes the patch, and a SHA that does not resolve or names a different change, still mismatch. Verifier evidence and the one-way waiver still require a prefix of head.
+- **Corpus:** `eval/verify-corpus-v2` preregistered at `8c417ccd3d9918939a769895cdd2b40ee97d2bd5` before the scored run. Manifest `cf6719f4b9277bcc8cf098e4839457bc0f8374fff844c8b5296b714d9d176dac`. Results: `eval/verify-corpus-v2/results/verify-corpus-v2.json` and `table.txt`. 22 cases, 8 clean, 14 defect, caught 14, missed 0, false positives 0.
+- **Files:** `ctxpack/agent/verify.py`, `tests/test_verify.py`, `tests/test_verify_corpus_v2.py`, `docs/verify-ci.md`, `CHANGELOG.md`, `.gitattributes`, `eval/verify-corpus-v2/**`, `AGENT_COORDINATION.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 38 skipped / 57 deselected. ruff F 0. claims OK (16 pre-existing warnings). doc-privacy OK. mypy was not re-run with tree-sitter installed; the local ratchet miss was only the missing `tree_sitter` stubs.
+- **Next:** review the PR. Do not merge it from this note.
