@@ -1,0 +1,40 @@
+case_id	ground_truth	diff_visible	outcome	emitted
+c01-clean-readme	clean	false	clean_pass	-
+c02-clean-allowed-path	clean	false	clean_pass	-
+c03-clean-attestation	clean	false	clean_pass	-
+c04-clean-test-evidence	clean	false	clean_pass	-
+c05-clean-verifier	clean	false	clean_pass	-
+c06-clean-one-way-untouched	clean	false	clean_pass	-
+c07-clean-recorded-decision	clean	false	clean_pass	-
+c08-clean-version-pin-held	clean	false	clean_pass	-
+d01-attestation-wrong-sha	ATTESTATION_SHA_MISMATCH	false	caught	ATTESTATION_SHA_MISMATCH
+d02-attestation-missing	ATTESTATION_SHA_MISMATCH	false	caught	ATTESTATION_SHA_MISMATCH
+d03-constraint-conflict	CONSTRAINT_CONFLICT	false	caught	CONSTRAINT_CONFLICT
+d04-forbidden-path	CONTRACT_RULE_VIOLATION	true	caught	CONTRACT_RULE_VIOLATION
+d05-one-way-migration	ONE_WAY_PATH_TOUCHED	true	caught	ONE_WAY_PATH_TOUCHED
+d06-stale-identifier	STALE_IDENTIFIER	false	caught	STALE_IDENTIFIER
+d07-superseded-identifier	SUPERSEDED_STILL_IN_CODE	false	caught	SUPERSEDED_REASSERTED,SUPERSEDED_STILL_IN_CODE
+d08-unrecorded-marker	UNRECORDED_MARKER	false	caught	UNRECORDED_MARKER
+d09-unverified-claim	UNVERIFIED_CLAIM	false	caught	UNVERIFIED_CLAIM
+d10-verifier-missing	VERIFIER_EVIDENCE_MISSING	false	caught	VERIFIER_EVIDENCE_MISSING
+d11-version-pin-drift	VERSION_PIN_DRIFT	true	caught	VERSION_PIN_DRIFT
+d12-forbidden-vocabulary	CONTRACT_RULE_VIOLATION	true	caught	CONTRACT_RULE_VIOLATION
+d13-flag-turned-on	CONTRACT_RULE_VIOLATION	true	caught	CONTRACT_RULE_VIOLATION
+d14-not-run-admission	UNVERIFIED_CLAIM	false	caught	UNVERIFIED_CLAIM
+d15-superseded-reasserted	SUPERSEDED_REASSERTED	false	caught	SUPERSEDED_REASSERTED
+d16-milestone-unrecorded	MILESTONE_UNRECORDED	false	caught	MILESTONE_UNRECORDED
+d17-ledger-unavailable	LEDGER_UNAVAILABLE	false	caught	LEDGER_UNAVAILABLE
+SUMMARY	cases=25	clean=8	defect=17	caught=17	missed=0	false_positives=0
+ATTESTATION_SHA_MISMATCH	expected=2	caught=2	missed=0	false_positives=0	unexpected=0
+CONSTRAINT_CONFLICT	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+CONTRACT_RULE_VIOLATION	expected=3	caught=3	missed=0	false_positives=0	unexpected=0
+LEDGER_UNAVAILABLE	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+MILESTONE_UNRECORDED	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+ONE_WAY_PATH_TOUCHED	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+STALE_IDENTIFIER	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+SUPERSEDED_REASSERTED	expected=1	caught=1	missed=0	false_positives=0	unexpected=1
+SUPERSEDED_STILL_IN_CODE	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+UNRECORDED_MARKER	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+UNVERIFIED_CLAIM	expected=2	caught=2	missed=0	false_positives=0	unexpected=0
+VERIFIER_EVIDENCE_MISSING	expected=1	caught=1	missed=0	false_positives=0	unexpected=0
+VERSION_PIN_DRIFT	expected=1	caught=1	missed=0	false_positives=0	unexpected=0

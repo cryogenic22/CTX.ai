@@ -1,0 +1,318 @@
+{
+  "cases": [
+    {
+      "case_id": "c01-clean-readme",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c02-clean-allowed-path",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c03-clean-attestation",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c04-clean-test-evidence",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c05-clean-verifier",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c06-clean-one-way-untouched",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c07-clean-recorded-decision",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "c08-clean-version-pin-held",
+      "diff_visible": false,
+      "emitted": [],
+      "ground_truth": "clean",
+      "outcome": "clean_pass"
+    },
+    {
+      "case_id": "d01-attestation-wrong-sha",
+      "diff_visible": false,
+      "emitted": [
+        "ATTESTATION_SHA_MISMATCH"
+      ],
+      "ground_truth": "ATTESTATION_SHA_MISMATCH",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d02-attestation-missing",
+      "diff_visible": false,
+      "emitted": [
+        "ATTESTATION_SHA_MISMATCH"
+      ],
+      "ground_truth": "ATTESTATION_SHA_MISMATCH",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d03-constraint-conflict",
+      "diff_visible": false,
+      "emitted": [
+        "CONSTRAINT_CONFLICT"
+      ],
+      "ground_truth": "CONSTRAINT_CONFLICT",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d04-forbidden-path",
+      "diff_visible": true,
+      "emitted": [
+        "CONTRACT_RULE_VIOLATION"
+      ],
+      "ground_truth": "CONTRACT_RULE_VIOLATION",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d05-one-way-migration",
+      "diff_visible": true,
+      "emitted": [
+        "ONE_WAY_PATH_TOUCHED"
+      ],
+      "ground_truth": "ONE_WAY_PATH_TOUCHED",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d06-stale-identifier",
+      "diff_visible": false,
+      "emitted": [
+        "STALE_IDENTIFIER"
+      ],
+      "ground_truth": "STALE_IDENTIFIER",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d07-superseded-identifier",
+      "diff_visible": false,
+      "emitted": [
+        "SUPERSEDED_REASSERTED",
+        "SUPERSEDED_STILL_IN_CODE"
+      ],
+      "ground_truth": "SUPERSEDED_STILL_IN_CODE",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d08-unrecorded-marker",
+      "diff_visible": false,
+      "emitted": [
+        "UNRECORDED_MARKER"
+      ],
+      "ground_truth": "UNRECORDED_MARKER",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d09-unverified-claim",
+      "diff_visible": false,
+      "emitted": [
+        "UNVERIFIED_CLAIM"
+      ],
+      "ground_truth": "UNVERIFIED_CLAIM",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d10-verifier-missing",
+      "diff_visible": false,
+      "emitted": [
+        "VERIFIER_EVIDENCE_MISSING"
+      ],
+      "ground_truth": "VERIFIER_EVIDENCE_MISSING",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d11-version-pin-drift",
+      "diff_visible": true,
+      "emitted": [
+        "VERSION_PIN_DRIFT"
+      ],
+      "ground_truth": "VERSION_PIN_DRIFT",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d12-forbidden-vocabulary",
+      "diff_visible": true,
+      "emitted": [
+        "CONTRACT_RULE_VIOLATION"
+      ],
+      "ground_truth": "CONTRACT_RULE_VIOLATION",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d13-flag-turned-on",
+      "diff_visible": true,
+      "emitted": [
+        "CONTRACT_RULE_VIOLATION"
+      ],
+      "ground_truth": "CONTRACT_RULE_VIOLATION",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d14-not-run-admission",
+      "diff_visible": false,
+      "emitted": [
+        "UNVERIFIED_CLAIM"
+      ],
+      "ground_truth": "UNVERIFIED_CLAIM",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d15-superseded-reasserted",
+      "diff_visible": false,
+      "emitted": [
+        "SUPERSEDED_REASSERTED"
+      ],
+      "ground_truth": "SUPERSEDED_REASSERTED",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d16-milestone-unrecorded",
+      "diff_visible": false,
+      "emitted": [
+        "MILESTONE_UNRECORDED"
+      ],
+      "ground_truth": "MILESTONE_UNRECORDED",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d17-ledger-unavailable",
+      "diff_visible": false,
+      "emitted": [
+        "LEDGER_UNAVAILABLE"
+      ],
+      "ground_truth": "LEDGER_UNAVAILABLE",
+      "outcome": "caught"
+    }
+  ],
+  "corpus_commit": "684d00896f79162ac76639370644a823c046b7a4",
+  "corpus_id": "verify-corpus-v2",
+  "manifest_sha256": "b197f0d58672e55d5e0d9465cf2e7fec7a278e89e9939567bbed43dfd992acf3",
+  "summary": {
+    "cases": 25,
+    "caught": 17,
+    "clean": 8,
+    "defect": 17,
+    "false_positives": 0,
+    "missed": 0,
+    "per_code": {
+      "ATTESTATION_SHA_MISMATCH": {
+        "caught": 2,
+        "expected": 2,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "CONSTRAINT_CONFLICT": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "CONTRACT_RULE_VIOLATION": {
+        "caught": 3,
+        "expected": 3,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "LEDGER_UNAVAILABLE": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "MILESTONE_UNRECORDED": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "ONE_WAY_PATH_TOUCHED": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "STALE_IDENTIFIER": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "SUPERSEDED_REASSERTED": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 1
+      },
+      "SUPERSEDED_STILL_IN_CODE": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "UNRECORDED_MARKER": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "UNVERIFIED_CLAIM": {
+        "caught": 2,
+        "expected": 2,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "VERIFIER_EVIDENCE_MISSING": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "VERSION_PIN_DRIFT": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      }
+    }
+  }
+}
