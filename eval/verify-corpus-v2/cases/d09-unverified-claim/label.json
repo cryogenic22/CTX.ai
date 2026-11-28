@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "UNVERIFIED_CLAIM",
+  "id": "d09-unverified-claim",
+  "note": "The PR body claims tests passed and gives no command or count."
+}

@@ -37,6 +37,8 @@ def _git(root: Path, *args: str) -> str:
         "GIT_COMMITTER_EMAIL": "tester@example.com",
         "GIT_AUTHOR_DATE": "2026-01-15T00:00:00Z",
         "GIT_COMMITTER_DATE": "2026-01-15T00:00:00Z",
+        "GIT_EDITOR": "true",
+        "GIT_SEQUENCE_EDITOR": "true",
     })
     proc = subprocess.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, env=env)
@@ -1268,3 +1270,230 @@ def test_verifier_and_one_way_json_is_repeatable(tmp_path: Path) -> None:
     assert "VERIFIER_EVIDENCE_MISSING" in codes
     assert parsed["exit_code"] == 1
     assert "ONE_WAY_PATH_TOUCHED" in parsed["blocking"]
+
+
+def _attestation_rows(report):
+    return [row for row in report.findings if row.code == "ATTESTATION_SHA_MISMATCH"]
+
+
+def test_attestation_squash_matches_head_and_rejects_a_partial_commit(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    _write(repo, "src/app.py", "value = 1\n")
+    base = _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "feature")
+    _write(repo, "README.md", "feature\n")
+    first = _commit(repo, "feature readme")
+    _write(repo, "src/app.py", "value = 2\n")
+    feature = _commit(repo, "feature app")
+    _git(repo, "checkout", "main")
+    _git(repo, "merge", "--squash", "feature")
+    _git(repo, "commit", "-qm", "squash feature")
+    squash = _git(repo, "rev-parse", "HEAD")
+    assert squash != feature
+    matched = verify(
+        f"{base}..{squash}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"Verified-SHA: {feature}\n", pr_body_label="pr_body.md")
+    assert _attestation_rows(matched) == []
+    prefix = verify(
+        f"{base}..{squash}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {feature[:7]}\n")
+    assert _attestation_rows(prefix) == []
+    partial = verify(
+        f"{base}..{squash}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {first}\n", pr_body_label="pr_body.md")
+    row = _finding(partial)
+    assert row.code == "ATTESTATION_SHA_MISMATCH"
+    assert row.evidence == first
+
+
+def test_attestation_rebase_matches_replayed_patch_only(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    _write(repo, "src/app.py", "value = 1\n")
+    _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "feature")
+    _write(repo, "README.md", "feature\n")
+    feature = _commit(repo, "feature readme")
+    _git(repo, "checkout", "main")
+    _write(repo, "src/app.py", "value = 2\n")
+    main = _commit(repo, "main moves app")
+    _git(repo, "checkout", "feature")
+    _git(repo, "rebase", "main")
+    rebased = _git(repo, "rev-parse", "HEAD")
+    assert rebased != feature
+    contract = _contract(tmp_path / "verifier.json", {
+        "name": "verifier",
+        "require_verifier_evidence": True,
+    })
+    body = (
+        f"verified-sha: {feature}\n"
+        f"verifier: pytest -q | pass | {feature}\n"
+    )
+    report = verify(
+        f"{main}..{rebased}", repo=repo, contract=contract,
+        ledger_dir=tmp_path / "no-ledger", pr_body=body,
+        pr_body_label="pr_body.md")
+    assert _attestation_rows(report) == []
+    assert any(row.code == "VERIFIER_EVIDENCE_MISSING" for row in report.findings)
+    short = verify(
+        f"{main}..{rebased}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"attested-sha: {feature[:7]}\n")
+    assert _attestation_rows(short) == []
+
+
+def test_attestation_merge_commit_matches_either_ref(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    _write(repo, "src/app.py", "value = 1\n")
+    _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "feature")
+    _write(repo, "README.md", "feature\n")
+    feature = _commit(repo, "feature readme")
+    _git(repo, "checkout", "main")
+    _write(repo, "src/app.py", "value = 2\n")
+    main = _commit(repo, "main moves app")
+    _git(repo, "merge", "--no-ff", "--no-edit", "feature")
+    merge = _git(repo, "rev-parse", "HEAD")
+    assert merge not in {feature, main}
+    on_merge = verify(
+        f"{main}..{merge}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {feature}\n", pr_body_label="pr_body.md")
+    assert _attestation_rows(on_merge) == []
+    on_branch = verify(
+        f"{main}..{feature}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"head-sha: {merge}\n", pr_body_label="pr_body.md")
+    assert _attestation_rows(on_branch) == []
+
+
+def test_attestation_new_commit_after_attestation_still_mismatches(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    base = _commit(repo, "base")
+    _write(repo, "README.md", "attested\n")
+    attested = _commit(repo, "attested readme")
+    _write(repo, "README.md", "later\n")
+    head = _commit(repo, "later readme")
+    report = verify(
+        f"{base}..{head}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {attested}\n", pr_body_label="pr_body.md")
+    row = _finding(report)
+    assert row.code == "ATTESTATION_SHA_MISMATCH"
+    assert row.evidence == attested
+    assert row.message == "attestation SHA does not match head"
+
+
+def test_attestation_wrong_resolving_sha_still_mismatches(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    _write(repo, "src/app.py", "value = 1\n")
+    base = _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "feature")
+    _write(repo, "README.md", "feature\n")
+    feature = _commit(repo, "feature readme")
+    _git(repo, "checkout", "main")
+    _write(repo, "src/app.py", "value = 9\n")
+    wrong = _commit(repo, "unrelated app edit")
+    report = verify(
+        f"{base}..{feature}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {wrong}\n", pr_body_label="pr_body.md")
+    row = _finding(report)
+    assert row.code == "ATTESTATION_SHA_MISMATCH"
+    assert row.evidence == wrong
+
+
+def test_attestation_different_binary_still_mismatches(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    (repo / "data.bin").write_bytes(b"\x00\x01\x02")
+    base = _commit(repo, "base")
+    _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "feature")
+    (repo / "data.bin").write_bytes(b"\x00\x01\x09")
+    feature = _commit(repo, "feature binary")
+    _git(repo, "checkout", "main")
+    _git(repo, "merge", "--squash", "feature")
+    _git(repo, "commit", "-qm", "squash binary")
+    squash = _git(repo, "rev-parse", "HEAD")
+    matched = verify(
+        f"{base}..{squash}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {feature}\n")
+    assert _attestation_rows(matched) == []
+    _git(repo, "checkout", "-b", "other", base)
+    (repo / "data.bin").write_bytes(b"\x00\x07\x08")
+    other = _commit(repo, "other binary")
+    report = verify(
+        f"{base}..{feature}", repo=repo, ledger_dir=tmp_path / "no-ledger",
+        pr_body=f"verified-sha: {other}\n", pr_body_label="pr_body.md")
+    row = _finding(report)
+    assert row.code == "ATTESTATION_SHA_MISMATCH"
+    assert row.evidence == other
+
+
+def test_attestation_squash_json_is_stable_across_hash_seeds(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "README.md", "base\n")
+    base = _commit(repo, "base")
+    _git(repo, "checkout", "-b", "feature")
+    _write(repo, "README.md", "feature\n")
+    feature = _commit(repo, "feature readme")
+    _git(repo, "checkout", base)
+    _git(repo, "merge", "--squash", "feature")
+    _git(repo, "commit", "-qm", "squash feature")
+    squash = _git(repo, "rev-parse", "HEAD")
+    ledger = tmp_path / "no-ledger"
+    script = (
+        "import os, sys\n"
+        "from ctxpack.agent.verify import render_json, verify\n"
+        "repo = os.environ['REPO_DIR']\n"
+        "ledger = os.environ['LEDGER']\n"
+        "spec = os.environ['RANGE']\n"
+        "match = verify(spec, repo=repo, ledger_dir=ledger,\n"
+        "    pr_body=os.environ['MATCH_BODY'], pr_body_label='pr_body.md')\n"
+        "bad = verify(spec, repo=repo, ledger_dir=ledger,\n"
+        "    pr_body=os.environ['BAD_BODY'], pr_body_label='pr_body.md')\n"
+        "sys.stdout.buffer.write(render_json(match).encode('utf-8'))\n"
+        "sys.stdout.buffer.write(b'\\n---\\n')\n"
+        "sys.stdout.buffer.write(render_json(bad).encode('utf-8'))\n"
+    )
+    outputs = []
+    for seed in ("0", "1", "random"):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = str(ROOT)
+        env["REPO_DIR"] = str(repo)
+        env["LEDGER"] = str(ledger)
+        env["RANGE"] = f"{base}..{squash}"
+        env["MATCH_BODY"] = f"verified-sha: {feature}\n"
+        env["BAD_BODY"] = "verified-sha: 0123456789abcdef\n"
+        proc = subprocess.run(
+            [sys.executable, "-c", script], cwd=str(ROOT), env=env,
+            capture_output=True, check=True)
+        outputs.append(proc.stdout)
+    assert outputs[0] == outputs[1] == outputs[2]
+    assert b"\r" not in outputs[0]
+    match_text, _, bad_text = outputs[0].partition(b"\n---\n")
+    assert b"ATTESTATION_SHA_MISMATCH" not in match_text
+    assert b"ATTESTATION_SHA_MISMATCH" in bad_text

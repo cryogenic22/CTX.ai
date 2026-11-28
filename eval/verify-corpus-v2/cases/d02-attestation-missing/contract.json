@@ -1,0 +1,4 @@
+{
+  "name": "d02-attestation-missing",
+  "require_attestation_sha": true
+}

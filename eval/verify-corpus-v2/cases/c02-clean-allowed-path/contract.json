@@ -1,0 +1,6 @@
+{
+  "allowed_paths": [
+    "src/**"
+  ],
+  "name": "c02-clean-allowed-path"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "c08-clean-version-pin-held",
+  "pinned_versions": {
+    "pkg/versions.py": "1.13.0"
+  }
+}
