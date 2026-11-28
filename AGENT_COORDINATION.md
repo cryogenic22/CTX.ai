@@ -2135,3 +2135,9 @@ or untracked document state belongs in the release manifest by implication.
 - **Files:** `ctxpack/agent/verify.py`, `tests/test_verify.py`, `tests/test_verify_corpus_v2.py`, `docs/verify-ci.md`, `CHANGELOG.md`, `.gitattributes`, `eval/verify-corpus-v2/**`, `AGENT_COORDINATION.md`.
 - **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 38 skipped / 57 deselected. ruff F 0. claims OK (16 pre-existing warnings). doc-privacy OK. mypy was not re-run with tree-sitter installed; the local ratchet miss was only the missing `tree_sitter` stubs.
 - **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — Windows corpus table bytes
+
+- **Branch:** `cursor/verify-attestation-corpus-7c4d`. CI run `46149485782`: `test (windows-latest py3.10)` and `test (windows-latest py3.13)` failed; `ci-required` failed because those jobs failed. Other cells were green.
+- **Cause:** `test_corpus_table_is_stable_across_hash_seeds` wrote the table through text-mode stdout. On Windows that pipe is CRLF, so the byte check for a carriage return failed. The scored cases matched (1 failed, 1820 passed on that job).
+- **Fix:** the child writes `sys.stdout.buffer` UTF-8, the same pattern as `test_determinism_across_hash_seeds`. Corpus cases and the preregistered results file are unchanged.

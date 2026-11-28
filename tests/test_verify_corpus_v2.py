@@ -67,7 +67,8 @@ def test_corpus_table_is_stable_across_hash_seeds() -> None:
         "spec = importlib.util.spec_from_file_location('verify_corpus_v2', script)\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
-        "sys.stdout.write(module.render_table(module.score_corpus()))\n"
+        "table = module.render_table(module.score_corpus())\n"
+        "sys.stdout.buffer.write(table.encode('utf-8'))\n"
     )
     outputs = []
     for seed in ("0", "1", "random"):
