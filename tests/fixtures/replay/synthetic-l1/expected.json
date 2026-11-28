@@ -1,9 +1,9 @@
 {
   "as_of": "2026-10-25",
   "determinism": {
-    "first_sha256": "f3d8742620e61afc5cc620a954acb54daa6bfd61f97236222dcd5b1b3d203ab1",
+    "first_sha256": "5887e89d04a5a65479d38431448131f7cfe5ad0a1e9a8b0451ed7579d2dc2295",
     "identical_bytes": true,
-    "second_sha256": "f3d8742620e61afc5cc620a954acb54daa6bfd61f97236222dcd5b1b3d203ab1",
+    "second_sha256": "5887e89d04a5a65479d38431448131f7cfe5ad0a1e9a8b0451ed7579d2dc2295",
     "seeds": [
       "11",
       "97"
@@ -16,7 +16,7 @@
       "briefing": {
         "budgets": {
           "14000": {
-            "chars": 8837,
+            "chars": 8839,
             "coverage_by_kind": {
               "CONSTRAINT": 1.0,
               "DECISION": 1.0,
@@ -28,27 +28,11 @@
               "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "0261342a03adc3a7a51d9b8a2da1ee3eb064e8ed837a268e4e2216a7ed489a2e",
+            "sha256": "4a3dfcbfc9ca85982c7920cb7c6370be939e0dc40ab11ba641c0d595e97172d9",
             "status": "ok"
           },
           "2000": {
-            "chars": 1960,
-            "coverage_by_kind": {
-              "CONSTRAINT": 1.0,
-              "DECISION": 0.0,
-              "FAILED-APPROACH": 0.0
-            },
-            "dropped_by_kind": {
-              "CONSTRAINT": 0,
-              "DECISION": 1,
-              "FAILED-APPROACH": 2
-            },
-            "drops_disclosed": false,
-            "sha256": "3722beb888a64989d0c90dae12d54c7de189f682a7d6faa041bdc848800ea225",
-            "status": "ok"
-          },
-          "4000": {
-            "chars": 3958,
+            "chars": 1991,
             "coverage_by_kind": {
               "CONSTRAINT": 1.0,
               "DECISION": 0.0,
@@ -60,27 +44,43 @@
               "FAILED-APPROACH": 1
             },
             "drops_disclosed": false,
-            "sha256": "e5c04dfe860b09557007dad33e31b4193b8a586329f0c80143c8b61936ee8b1f",
+            "sha256": "c9c97fe84c1a859d7186df91386c61cbc0545100cd0035b304db27f9e6f2ecd4",
+            "status": "ok"
+          },
+          "4000": {
+            "chars": 3953,
+            "coverage_by_kind": {
+              "CONSTRAINT": 1.0,
+              "DECISION": 0.0,
+              "FAILED-APPROACH": 1.0
+            },
+            "dropped_by_kind": {
+              "CONSTRAINT": 0,
+              "DECISION": 1,
+              "FAILED-APPROACH": 0
+            },
+            "drops_disclosed": false,
+            "sha256": "c900173ed5fb30c9a2f524a0acb0bdb07f16f4775f51ed6a5ed9228f3b13ee5a",
             "status": "ok"
           },
           "8000": {
-            "chars": 7936,
+            "chars": 7917,
             "coverage_by_kind": {
               "CONSTRAINT": 1.0,
               "DECISION": 1.0,
-              "FAILED-APPROACH": 0.5
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
               "CONSTRAINT": 0,
               "DECISION": 0,
-              "FAILED-APPROACH": 1
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "7c3adf8775dbfbd8dc989260c2f8bae934e55483a454e53e9513c996c9897cea",
+            "sha256": "53261cec6bb97afca15d7b65abc5c14e2fde5132a8fac7f04b9c594c89ab797b",
             "status": "ok"
           }
         },
-        "chars": 8837,
+        "chars": 8839,
         "coverage_by_kind": {
           "CONSTRAINT": 1.0,
           "DECISION": 1.0,
@@ -92,7 +92,7 @@
           "FAILED-APPROACH": 0
         },
         "drops_disclosed": false,
-        "sha256": "0261342a03adc3a7a51d9b8a2da1ee3eb064e8ed837a268e4e2216a7ed489a2e"
+        "sha256": "4a3dfcbfc9ca85982c7920cb7c6370be939e0dc40ab11ba641c0d595e97172d9"
       },
       "capture": {
         "found": 4,
@@ -107,7 +107,7 @@
       "briefing": {
         "budgets": {
           "14000": {
-            "chars": 12981,
+            "chars": 12997,
             "coverage_by_kind": {
               "DECISION": 0.5,
               "FAILED-APPROACH": 1.0
@@ -117,63 +117,63 @@
               "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "b3ba987fc4104177595e6aeff6a6440e8796e39ce7b155eb9a75147e6821a7ab",
+            "sha256": "8c5927d527966d34ba3e3959619563cb573db594f00b26d933a8511fe34f83e4",
             "status": "ok"
           },
           "2000": {
-            "chars": 1975,
+            "chars": 1988,
             "coverage_by_kind": {
               "DECISION": 0.5,
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
               "DECISION": 1,
-              "FAILED-APPROACH": 2
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "3259063d4540e0d8112d21a7a42c4e11b9877a6968be27fec10275fd100239c1",
+            "sha256": "efc8f4061b2034fd4c97824f3a25c7b60aff004efaf5c2afc56da0201dd933f8",
             "status": "ok"
           },
           "4000": {
-            "chars": 3996,
+            "chars": 3983,
             "coverage_by_kind": {
               "DECISION": 0.5,
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
               "DECISION": 1,
-              "FAILED-APPROACH": 2
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "2f7c2ffb84a2ed2f291fa215a888704157e13181cb442cca39ada60bb5354a2e",
+            "sha256": "05613571123747cae9466b782540168398a2e7997828f964779aa9e0107c6e44",
             "status": "ok"
           },
           "8000": {
-            "chars": 7933,
+            "chars": 7896,
             "coverage_by_kind": {
               "DECISION": 0.5,
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
               "DECISION": 1,
-              "FAILED-APPROACH": 2
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "63e0f0a495ae1bec5a3ea923ec72090937954e68442db95868e0e0b39a4467f0",
+            "sha256": "50d274caf85d6bcc267500d8e8c91efe18f5ab901e125adb92fbfadc600f2300",
             "status": "ok"
           }
         },
-        "chars": 11971,
+        "chars": 11934,
         "coverage_by_kind": {
           "DECISION": 0.5,
-          "FAILED-APPROACH": 0.5
+          "FAILED-APPROACH": 1.0
         },
         "dropped_by_kind": {
           "DECISION": 1,
-          "FAILED-APPROACH": 1
+          "FAILED-APPROACH": 0
         },
         "drops_disclosed": false,
-        "sha256": "2f8aead01ac8b1e7fbfc9cf96951a9b02845383192968fbf2ef3cce4cd6a8902"
+        "sha256": "ca9a24d66f3852816832d780376ba9dbc464496aee37fea065b1a3d57e059156"
       },
       "capture": {
         "found": 4,
@@ -188,63 +188,63 @@
       "briefing": {
         "budgets": {
           "14000": {
-            "chars": 13963,
+            "chars": 13898,
             "coverage_by_kind": {
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
-              "FAILED-APPROACH": 1
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "6199b1b10733d095953ee65a3352cf7128fa89fb6ca5cccb3af4a9d845c3f1af",
+            "sha256": "8a435051770d893e3a6600579f3341669cc6dc1a5badb179ded2b61563ee929e",
             "status": "ok"
           },
           "2000": {
-            "chars": 1981,
+            "chars": 1993,
             "coverage_by_kind": {
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
-              "FAILED-APPROACH": 1
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "ad05f608df5bd83efac312b09038d8d6c67c531fc4d9a0a5c4443baad0bff4d4",
+            "sha256": "10f2a77d6901fa9420c131eb65c050e2db7618195529ab353f4d770fae2e53b9",
             "status": "ok"
           },
           "4000": {
-            "chars": 3978,
+            "chars": 3997,
             "coverage_by_kind": {
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
-              "FAILED-APPROACH": 1
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "9197c8bb8fdcf281d1740b666fc5be77db8c8c06ad1cafc57910f64fa0dc7f13",
+            "sha256": "6f2bbb040edbc2971e0e92d40b29f2db72b716ba11b1e5b0f4f771c205fa68ac",
             "status": "ok"
           },
           "8000": {
-            "chars": 7981,
+            "chars": 7962,
             "coverage_by_kind": {
-              "FAILED-APPROACH": 0.0
+              "FAILED-APPROACH": 1.0
             },
             "dropped_by_kind": {
-              "FAILED-APPROACH": 1
+              "FAILED-APPROACH": 0
             },
             "drops_disclosed": false,
-            "sha256": "a4289a045d93d56b0a0b41b5768135cd07172c21dc0469937bf3e034dac3b1f3",
+            "sha256": "258ab9d8bae82ddb76a7bb3f725158ddfe0ba377daf2139505a67f90f1c6e49c",
             "status": "ok"
           }
         },
-        "chars": 11978,
+        "chars": 11957,
         "coverage_by_kind": {
-          "FAILED-APPROACH": 0.0
+          "FAILED-APPROACH": 1.0
         },
         "dropped_by_kind": {
-          "FAILED-APPROACH": 1
+          "FAILED-APPROACH": 0
         },
         "drops_disclosed": false,
-        "sha256": "34cb4e40dc42cdacdc1b7ae050b7b595a8fd7e42bdabfdaa8a370e305120d573"
+        "sha256": "6797209283613dcbff6a14d58aa28edd9fb8aa6ef08f9056ffcd0455abce9bbd"
       },
       "capture": {
         "found": 1,
@@ -259,43 +259,43 @@
       "briefing": {
         "budgets": {
           "14000": {
-            "chars": 13963,
+            "chars": 13898,
             "coverage_by_kind": {},
             "dropped_by_kind": {},
             "drops_disclosed": false,
-            "sha256": "6199b1b10733d095953ee65a3352cf7128fa89fb6ca5cccb3af4a9d845c3f1af",
+            "sha256": "8a435051770d893e3a6600579f3341669cc6dc1a5badb179ded2b61563ee929e",
             "status": "ok"
           },
           "2000": {
-            "chars": 1981,
+            "chars": 1993,
             "coverage_by_kind": {},
             "dropped_by_kind": {},
             "drops_disclosed": false,
-            "sha256": "ad05f608df5bd83efac312b09038d8d6c67c531fc4d9a0a5c4443baad0bff4d4",
+            "sha256": "10f2a77d6901fa9420c131eb65c050e2db7618195529ab353f4d770fae2e53b9",
             "status": "ok"
           },
           "4000": {
-            "chars": 3978,
+            "chars": 3997,
             "coverage_by_kind": {},
             "dropped_by_kind": {},
             "drops_disclosed": false,
-            "sha256": "9197c8bb8fdcf281d1740b666fc5be77db8c8c06ad1cafc57910f64fa0dc7f13",
+            "sha256": "6f2bbb040edbc2971e0e92d40b29f2db72b716ba11b1e5b0f4f771c205fa68ac",
             "status": "ok"
           },
           "8000": {
-            "chars": 7981,
+            "chars": 7962,
             "coverage_by_kind": {},
             "dropped_by_kind": {},
             "drops_disclosed": false,
-            "sha256": "a4289a045d93d56b0a0b41b5768135cd07172c21dc0469937bf3e034dac3b1f3",
+            "sha256": "258ab9d8bae82ddb76a7bb3f725158ddfe0ba377daf2139505a67f90f1c6e49c",
             "status": "ok"
           }
         },
-        "chars": 11978,
+        "chars": 11957,
         "coverage_by_kind": {},
         "dropped_by_kind": {},
         "drops_disclosed": false,
-        "sha256": "34cb4e40dc42cdacdc1b7ae050b7b595a8fd7e42bdabfdaa8a370e305120d573"
+        "sha256": "6797209283613dcbff6a14d58aa28edd9fb8aa6ef08f9056ffcd0455abce9bbd"
       },
       "capture": {
         "found": 0,
@@ -330,12 +330,12 @@
       "coverage_by_kind": {
         "CONSTRAINT": 1.0,
         "DECISION": 0.6667,
-        "FAILED-APPROACH": 0.6
+        "FAILED-APPROACH": 1.0
       },
       "dropped_by_kind": {
         "CONSTRAINT": 0,
         "DECISION": 1,
-        "FAILED-APPROACH": 2
+        "FAILED-APPROACH": 0
       },
       "drops_disclosed": false
     },

@@ -695,6 +695,8 @@ def _ledger_records(out_dir: str, skip_sid: str = "") -> list:
                 "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
                 "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
+                "scope": _kv(section, "SCOPE"),
+                "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             })
     return records
 
@@ -1077,6 +1079,8 @@ def build_project_gist(out_dir: str = ".claude/ctx",
                 "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
                 "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
+                "scope": _kv(section, "SCOPE"),
+                "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             })
             if sid == exclude or kind not in {k for k, _ in _PROJECT_KINDS}:
                 continue

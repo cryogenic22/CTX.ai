@@ -894,6 +894,8 @@ def _load_facts(ledger: Path) -> list[_Fact]:
                 "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
                 "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
+                "scope": _kv(section, "SCOPE"),
+                "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             })
     records.extend(_event_records(ledger))
     live = live_set_from_records(records)

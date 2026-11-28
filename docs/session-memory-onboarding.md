@@ -96,8 +96,13 @@ Checkpoint still writes `latest-gist.md` and `project-gist.md` as ledger
 artifacts. Session start does not inject those files. It injects the
 budgeted brief composed by `ctxpack.agent.brief` from the live set
 (`ctxpack.agent.live_set`). Superseded and retracted facts leave that
-set and stay in the ledger. A fact is stale only when every milestone
-scope in its text is in `done_milestones`. An empty list drops nothing
+set and stay in the ledger. A fact is stale only when it is explicitly
+scoped and every scope is in `done_milestones`. A mention of a milestone
+is not a scope. Explicit forms are `Constraint (M3 only):`,
+`Decision (milestone 3 only):`, `Decision (step 4 only):`, a `Scope:`
+line under the decision or constraint it follows, `until` / `during` /
+`scoped to` a milestone, and `milestone N will`. `in`, `for`, and
+`within` do not scope a fact. An empty list drops nothing
 for staleness. The brief can still name a replacement
 or a withdrawal. It does not restate the old fact as the current decision.
 
@@ -106,7 +111,11 @@ or a withdrawal. It does not restate the old fact as the current decision.
 - **State decisions explicitly.** A sentence-leading `Decision: use X because Y`
   is extracted with turn provenance. The same content with no marker is
   not part of the capture contract. Dead ends use the same kind of
-  explicit line (`Rejected:` or `Dead end:`).
+  explicit line (`Rejected:` or `Dead end:`). A sentence-leading
+  `Rationale:` is banked and linked, with `Rejected:` and `Dead end:`,
+  to the nearest preceding `Decision:` or `Constraint:` in the same
+  turn. The link does not cross turns. The brief indents those lines
+  under that decision when they fit.
 - **Constraints live in user messages.** When you (the human) type "do
   not touch the auth service", that's extracted verbatim as a CONSTRAINT
   — negations are never compressed away (CI-gated).
@@ -120,8 +129,10 @@ or a withdrawal. It does not restate the old fact as the current decision.
   budget, with 10% reserved from lower-priority facts, never from
   open constraints or decisions, whole files dropped lowest-priority
   first). A fact that does
-  not fit is omitted whole, and the last line names how many of each
-  kind were omitted. `ctxpack brief --no-code-map` leaves the map out.
+  not fit is omitted whole. The last lines name how many of each kind
+  were omitted, list the dropped fact ids in sorted order (recall one
+  with `ctxpack session why <id>`), and name each open constraint that
+  did not fit instead of counting it. `ctxpack brief --no-code-map` leaves the map out.
   Set `[brief]` `budget`, `unit` (`chars` or `tokens`), `priority`,
   `code_map`, `code_map_share`, and `code_map_floor` in `ctxpack.toml`.
   `ctxpack brief --ack` adds a `CTX-Ack:` line to echo back;

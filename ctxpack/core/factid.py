@@ -41,7 +41,11 @@ _EDGE_PUNCT = " \t\r\n.,:;!?\"'`*_-—"
 # and leading list-marker strip on banked sentences. Identities of
 # unbulleted sentences are unchanged (the golden pin). Bulleted inputs
 # hash the stripped sentence, which is the text now stored.
-EXTRACTOR_VERSION = "tp/1.5"
+# tp/1.6: Rationale: lines are banked, and Rationale:/Rejected:/Dead end:
+# store LINKED-FACT-ID of the nearest preceding Decision or Constraint
+# in the same turn. A Scope: line stores SCOPE on that anchor. Identities
+# of previously extracted sentences are unchanged.
+EXTRACTOR_VERSION = "tp/1.6"
 
 # rank = fold(events, policy); v0 is today's behavior — static
 # extraction-time priors, no updates. Recorded in every checkpoint

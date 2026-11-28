@@ -37,7 +37,8 @@ that duplicates the ledger becomes a second, sloppy memory; keep it thin.
 
 ## Current Repo State
 
-- **2026-11-28 cloud agent:** `cursor/orchestrator-ledger-lock-09a8` off `1d3406e7` (orchestrator prompt block, ledger lock, hook-failure file). Not merged. Does not take the capture-fidelity owner role.
+- **Branch (2026-11-28):** `cursor/brief-omission-links-2d6c` off `1d3406e7`, merging main `123a251`. Brief omission manifest, explicit milestone scope, rationale and rejected links, plus the orchestrator prompt block. Not merged. Does not take the capture-fidelity owner role.
+- **2026-11-28 cloud agent:** `cursor/orchestrator-ledger-lock-09a8` off `1d3406e7` (orchestrator prompt block, ledger lock, hook-failure file). Merged as PR #47. Does not take the capture-fidelity owner role.
 - **Branch:** `capture-fidelity` (contains the complete `feat/literals-ledger` lineage; do NOT merge the two independently — the eventual release is ONE audited PR from the corrected descendant into remote `main`)
 - **Last green tests:** 2026-09-06 — **full non-slow suite 1905 passed / 35 skipped / 57 deselected in ~41s** (`python -m pytest tests/ -q -m "not slow"`); capability-registry gate OK; claims gate OK (24 warn-only doc warnings, none in touched files); `git diff --check 9275352..HEAD` clean. Prior: 2026-07-30 — **1684 passed / 35 skipped / 57 deselected in 60s**. NOTE for reviewers: a bare `pytest tests/` appears to hang on this machine at ~24%. It is not a hang — `tests/test_codebase.py` is `@pytest.mark.slow` and `skipif(not SCRIPTIVA_ROOT.exists())`, and `C:/Users/kapil/Scriptiva_SCA` DOES exist here, so it walks a large external repo. Pre-existing and environment-dependent; the non-slow sweep is this repo's convention (see the `04e5bde` handoff). Earlier affected-area sweep: 344 passed / 0 failed (`-k "checkpoint or lint or session or scorecard or dashboard or backfill or gist or cli or mcp or transcript or state or oracle or telemetry"`), incl. 21 new state-algebra property tests, 20 trust-telemetry tests, 26 H-4 oracle tests. Full suite not re-run for this packet. Historic: main — 184 passed / 6 product-gated skips across fork/resume/rank/DAG/session-reader/negation/determinism/token/claims/compactbench/fixture-privacy suites, capability-registry + claims gates green; parked (`feat/fork-surfacing-parked` @ `57321b9`) — 162 passed / 1 skipped incl. negation + determinism gates (2026-07-12, post-re-review remediation)
 - **Active owner:** Claude Code (2026-09-06, capture-fidelity reconstruction)
@@ -2228,3 +2229,24 @@ or untracked document state belongs in the release manifest by implication.
 - **Branch:** `cursor/superseded-reassert-milestone-85d9`. Merged `origin/main` `ff7dadf` (PR #47). The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept. `SUPERSEDED_REASSERTED` stays non-blocking.
 - **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1881 passed / 37 skipped / 57 deselected. Corpus summary `cases=25 clean=8 defect=17 caught=17 missed=0 false_positives=0`. Replay report is 10630 bytes and matches `expected.json`.
 - **Next:** update `verified-sha` to this merge commit and wait for CI. Do not merge from this note.
+
+### 2026-11-28 — Cursor cloud agent — brief omission manifest and linked rationale
+
+- **Branch:** `cursor/brief-omission-links-2d6c` off `1d3406e7`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** dropped brief facts list sorted fact ids in a fixed 480-character room. An open constraint that does not fit is named, not counted. A constraint is milestone-stale only when explicitly scoped (`(M3 only)`, `Scope:`, `until` / `during` / `scoped to`, or `milestone N will`). `Rationale:` is banked. `Rationale:`, `Rejected:`, and `Dead end:` store `LINKED-FACT-ID` of the nearest preceding Decision or Constraint in the same turn. The brief indents them under that anchor when they fit. Extractor `tp/1.6`. Code map floor and cap are unchanged. Replay `expected.json` was regenerated because nesting changes brief bytes. The two hash seeds still match.
+- **Files:** `ctxpack/agent/brief.py`, `ctxpack/agent/brief_omit.py`, `ctxpack/agent/brief_links.py`, `ctxpack/agent/marker_bind.py`, `ctxpack/agent/fact_recall.py`, `ctxpack/agent/live_set.py`, `ctxpack/agent/transcript_parser.py`, `ctxpack/agent/session_reader.py`, `ctxpack/agent/ledger.py`, `ctxpack/agent/checkpoint.py`, `ctxpack/agent/verify.py`, `ctxpack/core/factid.py`, `tests/test_marker_links.py`, `tests/test_brief_omissions.py`, `tests/fixtures/replay/synthetic-l1/expected.json`, `docs/session-memory-onboarding.md`, `README.md`, `CHANGELOG.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1861 passed / 38 skipped / 57 deselected, plus 2 failures that also fail on this checkout without these edits (`test_onboard.py` wants an installed distribution; `test_verify_corpus_v2.py` ancestor check for `8c417ccd` is not an ancestor of `1d3406e7`). Replay pytest 7 passed, seeds 11 and 97 identical. ruff F 0 on the touched files. Claims gate OK (13 warnings, none new in README). Doc privacy OK. Capability registry OK.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — merge required verify into the brief branch
+
+- **Branch:** `cursor/brief-omission-links-2d6c`. Not merged.
+- **What changed:** merged `origin/main` `d20831c` (PR #46). The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept. This branch does not touch `one_way_paths`.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — merge prompt-wrap and verify main
+
+- **Branch:** `cursor/brief-omission-links-2d6c`. Not merged.
+- **What changed:** merged `origin/main` `123a251` (PR #47 and PR #48). Conflicts were `AGENT_COORDINATION.md`, `CHANGELOG.md`, and `ctxpack/agent/brief.py`. Both sides are kept. `BriefResult.omitted_ids` stays the sorted record ids prompt-wrap prints. The omission tail and the link rule stay. No prompt-wrap golden file needed regeneration. The 4,000-character prompt-wrap sha256 is `fb912fe940624738ae2c04a52e3cd0abc161640085af280fadeda556712fceb2`. The 12,000-character sha256 is `5a35e21bdccdecbee7bfa4e0d027a7af16a9f640e75c574f9ce832ccc9a27652`. Both are identical across two calls and seeds 11 and 97.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow"` 2210 passed / 35 skipped / 57 deselected. Replay pin still matches `expected.json`.
+- **Next:** wait for CI. Do not merge from this note.

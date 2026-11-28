@@ -31,6 +31,7 @@ from ..core.model import CTXDocument, KeyValue, Section
 from ..core.parser import parse
 from ..core.serializer import serialize_section
 from ..core.tokens import estimate_tokens, estimator_label
+from .fact_recall import fact_id_names
 from .ledger import (
     _kind_of,
     _kv,
@@ -156,6 +157,23 @@ def session_recall(
     reads it and calls again with the names it wants — the L3 routing
     pattern applied to session memory.
     """
+    id_names = fact_id_names(doc, section, query)
+    if id_names is not None:
+        if not id_names:
+            return {
+                "session": sid,
+                "found": False,
+                "sections_matched": 0,
+                "sections_available": len(_sections(doc)),
+                "searched_entities": len(_sections(doc)),
+                "as_of_turn": _max_turn(doc),
+                "text": "",
+                "note": ("No banked fact matches — asserted absence after "
+                         "searching the full ledger, not an error. Answer "
+                         "'not in memory' rather than inferring a value."),
+            }
+        section = ",".join(id_names)
+        query = ""
     if section:
         names = [n.strip() for n in section.split(",") if n.strip()]
         # Accept both DECISION-XXXX and ENTITY-DECISION-XXXX spellings
@@ -278,6 +296,8 @@ def session_decisions(doc: CTXDocument, sid: str, *,
             "retracts": (_kv(s, "RETRACTS-FACT-ID") or "").lower(),
             "retract_reason": _kv(s, "REASON") if kind == "RETRACT" else "",
             "ambiguous": _kv(s, "ID-AMBIGUOUS"),
+            "scope": _kv(s, "SCOPE"),
+            "linked": (_kv(s, "LINKED-FACT-ID") or "").lower(),
         })
         bucket = kind_to_bucket.get(kind)
         if bucket is None or not text:
