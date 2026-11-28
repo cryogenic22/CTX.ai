@@ -79,9 +79,15 @@ by an unauthenticated local actor. It is not owner approval, and it is
 not a verify command.
 
 `ctxpack verify` compares a commit range with the ledger and an optional
-task contract. The default blocking list is empty. `ONE_WAY_PATH_TOUCHED`
-still exits 1 unless the pull-request body acknowledges it. Exit 2 means
-the command could not run. On this repository,
+task contract. The CLI default blocking list is empty.
+`ONE_WAY_PATH_TOUCHED` still exits 1 unless the pull-request body
+acknowledges it. Exit 2 means the command could not run. On this
+repository, `.ctx/contract.json` blocks `CONSTRAINT_CONFLICT`,
+`SUPERSEDED_STILL_IN_CODE`, `STALE_IDENTIFIER`,
+`ATTESTATION_SHA_MISMATCH`, and `VERIFIER_EVIDENCE_MISSING`.
+`UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, and
+`VERSION_PIN_DRIFT` stay non-blocking. Each reason is in
+[`docs/verify-ci.md`](docs/verify-ci.md).
 `.github/workflows/ctx-verify.yml` runs the published 1.1.0 wheel on pull
 requests to `main` and fails the job when the process exits non-zero. The
 check name is `CTX Verify / verify`. The wheel pin moves to the next

@@ -33,10 +33,27 @@ to `main`. The workflow name is `CTX Verify` and the job name is
 `verify`, so the GitHub check is `CTX Verify / verify`. The job fails
 when the command exits non-zero. It installs the published 1.1.0 wheel
 and checks the wheel sha256. The pin moves to the next release once the
-pending verify fixes ship. The contract is `.ctx/contract.json`. A
-finding fails that job only when its code is in the effective blocking
-set. `ONE_WAY_PATH_TOUCHED` is in that set unless the pull-request body
-waives it.
+pending verify fixes ship. The contract is `.ctx/contract.json`.
+
+The 1.1.0 wheel's finding codes are the ten names in `FINDING_CODES`.
+This repository's `blocking_codes` are the ones that mean the pull
+request contradicts or bypasses the ledger, or the attestation check
+the 1.1.0 docs describe next to that:
+
+- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint and is not resolved.
+- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file. The 1.1.0 wheel has no separate rejected-alternative code.
+- `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head.
+- `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a 7+ hex prefix of head. That is the 1.1.0 check. Later same-tree matching is not in this wheel.
+- `VERIFIER_EVIDENCE_MISSING`: the verifier attestation is missing, short, or not a prefix of head. This contract does not set `require_verifier_evidence`, so the code does not fire until that flag is on.
+
+Left non-blocking:
+
+- `UNRECORDED_MARKER`: a marker line is not in the ledger yet. That is informational, including a new `Rejected:` line.
+- `UNVERIFIED_CLAIM`: a test claim lacks evidence or says tests were not run. That is not a ledger contradiction.
+- `CONTRACT_RULE_VIOLATION`: a path, vocabulary, or flag rule failed. This contract sets none of those fields.
+- `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
+
+`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The 1.1.0 wheel already exits 1 for it unless the body waives it. An unreadable ledger file is not a finding code. The CLI exits 2, and the job fails. A missing ledger directory is not a finding code either. The 1.1.0 wheel then loads no facts and can still exit 0.
 
 To fail the job on selected codes, add `--block UNRECORDED_MARKER,CONTRACT_RULE_VIOLATION`
 or commit a `ctxpack.toml`:
