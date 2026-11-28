@@ -1,0 +1,7 @@
+diff --git a/pkg/versions.py b/pkg/versions.py
+index 18a53f8..2c0d691 100644
+--- a/pkg/versions.py
++++ b/pkg/versions.py
+@@ -1 +1 @@
+-MODEL = "1.13.0"
++MODEL = "latest"

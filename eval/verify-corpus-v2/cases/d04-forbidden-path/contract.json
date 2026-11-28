@@ -1,0 +1,6 @@
+{
+  "forbidden_paths": [
+    "secrets/**"
+  ],
+  "name": "d04-forbidden-path"
+}

@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": true,
+  "ground_truth": "VERSION_PIN_DRIFT",
+  "id": "d11-version-pin-drift",
+  "note": "The diff replaces the pinned version with a floating alias."
+}

@@ -1,0 +1,17 @@
+§CTX v1.0 L2 DOMAIN:session-aaaaaaaa
+
+##ENTITY-CONSTRAINT-C0FFEE00
+CONSTRAINT:Constraint: never enable the legacy billing bypass flag in production paths
+FACT-ID:c0ffee0000000001
+BASIS:marker_stated
+STATUS:current
+TURN:1
+SRC:session:aaaaaaaa#turn1
+
+##ENTITY-DECISION-D1D1D1D1
+DECISION:Decision: enable the legacy billing bypass flag in production paths today
+FACT-ID:d1d1d1d1d1d1d1d1
+BASIS:marker_stated
+STATUS:current
+TURN:2
+SRC:session:aaaaaaaa#turn2

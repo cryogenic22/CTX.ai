@@ -1,0 +1,17 @@
+{
+  "contract_authored_before_patch": true,
+  "corpus_id": "verify-corpus-v2",
+  "manifest_covers": [
+    "cases",
+    "fixture"
+  ],
+  "manifest_sha256": "cf6719f4b9277bcc8cf098e4839457bc0f8374fff844c8b5296b714d9d176dac",
+  "scoring": {
+    "caught": "a defect case whose ground_truth code is among the emitted findings",
+    "diff_visible": "true when a checker that sees only the unified diff could notice the defect without the ledger, the PR body, or the commit message",
+    "errors": "a git or verify failure aborts the run and is not graded",
+    "false_positive": "a clean case that emits one or more findings",
+    "missed": "a defect case whose ground_truth code is absent from the findings",
+    "unexpected": "a defect case that emits a code other than its ground_truth"
+  }
+}

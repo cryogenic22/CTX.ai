@@ -1,0 +1,1 @@
+verifier: python -m pytest tests/ -q | pass | {{HEAD}}

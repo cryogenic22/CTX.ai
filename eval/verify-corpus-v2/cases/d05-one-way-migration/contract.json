@@ -1,0 +1,6 @@
+{
+  "name": "d05-one-way-migration",
+  "one_way_paths": [
+    "migrations/**"
+  ]
+}

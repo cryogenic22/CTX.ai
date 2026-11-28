@@ -1,0 +1,1 @@
+Decision: record the widget cutoff at the ledger boundary

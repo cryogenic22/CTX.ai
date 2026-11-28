@@ -1,0 +1,9 @@
+§CTX v1.0 L2 DOMAIN:session-aaaaaaaa
+
+##ENTITY-DECISION-A1A1A1A1
+DECISION:Decision: retire `legacy_hook` from the runtime path entirely
+FACT-ID:a1a1a1a1a1a1a1a1
+BASIS:marker_stated
+STATUS:current
+TURN:3
+SRC:session:aaaaaaaa#turn3

@@ -254,7 +254,10 @@ def verify(
     ``pr_body`` is the description text, not a path. ``contract`` is a
     path or a loaded :class:`TaskContract`. The changed-file set and the
     stale-identifier baseline use the merge base when the two refs share
-    one. Findings are sorted by ``(code, location, fact_id, message)``.
+    one. An attestation SHA matches the head commit, a commit with the
+    same tree, or a commit that introduces the same patch against the
+    named base. A different patch still mismatches. Findings are sorted
+    by ``(code, location, fact_id, message)``.
     """
     if max_findings < 1:
         raise VerifyError("max_findings must be >= 1")
@@ -298,7 +301,8 @@ def verify(
                 "verifier evidence is missing",
                 "missing", None))
     elif pr_body is not None:
-        findings.extend(_attestation(pr_body, head, loaded, pr_body_label))
+        findings.extend(_attestation(
+            pr_body, head, loaded, pr_body_label, git, base))
         findings.extend(_claims(pr_body, loaded, pr_body_label))
         if loaded is not None and loaded.require_verifier_evidence:
             findings.extend(_verifier_evidence(
@@ -452,6 +456,48 @@ class GitRepo:
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise VerifyError(f"could not resolve {rev}")
         return sha
+
+    def try_rev_parse(self, rev: str) -> str | None:
+        """Full commit id, or None when ``rev`` is missing or ambiguous."""
+        proc = self.run("rev-parse", "--verify", f"{rev}^{{commit}}", check=False)
+        if proc.returncode != 0:
+            return None
+        sha = proc.stdout.decode("utf-8").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return None
+        return sha
+
+    def tree_oid(self, rev: str) -> str:
+        proc = self.run("rev-parse", "--verify", f"{rev}^{{tree}}")
+        sha = proc.stdout.decode("utf-8").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise VerifyError(f"could not resolve tree of {rev}")
+        return sha
+
+    def blob_oid(self, rev: str, path: str) -> str | None:
+        proc = self.run("rev-parse", "--verify", f"{rev}:{path}", check=False)
+        if proc.returncode != 0:
+            return None
+        sha = proc.stdout.decode("utf-8").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            return None
+        return sha
+
+    def diff_bytes(self, src: str, dst: str) -> bytes:
+        """Tree diff with flags pinned so the bytes do not follow local config."""
+        proc = self.run(
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--diff-algorithm=myers",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            src,
+            dst,
+        )
+        return proc.stdout
 
     def commits(self, base: str, head: str) -> list[tuple[str, str]]:
         proc = self.run(
@@ -1086,7 +1132,26 @@ def _attestation(
     head: str,
     contract: TaskContract | None,
     label: str,
+    git: GitRepo,
+    integration_base: str,
 ) -> list[Finding]:
+    """Compare stated SHAs to the change under review, not only to ``head``.
+
+    A stated SHA is the commit the author verified. On a real pull
+    request that commit is often not the range head: squash produces a
+    new commit with the same tree, rebase and force-push replay the
+    same patch under new ids, and GitHub's synthetic merge commit
+    differs from the branch tip. Those still name the reviewed change.
+    Comparing the hex only to ``head`` reports ``ATTESTATION_SHA_MISMATCH``
+    for each of them.
+
+    A token matches when it is a prefix of ``head``, when it resolves to
+    a commit with the same tree, or when the patch it introduces against
+    the named base normalizes to the same patch as ``head``. A later
+    commit that changes the patch does not match. A token that does not
+    resolve, and is not a prefix of ``head``, does not match. Missing
+    text when the contract requires a SHA does not match.
+    """
     compiled: list[re.Pattern[str]] = list(_DEFAULT_SHA)
     if contract is not None:
         for raw_pattern in contract.attestation_sha_patterns:
@@ -1106,12 +1171,95 @@ def _attestation(
             "attestation SHA does not match head",
             "missing", None))
     for token in found:
-        if not re.fullmatch(r"[0-9a-f]{7,40}", token) or not head.startswith(token):
+        if not _attested_sha_matches(git, token, head, integration_base):
             rows.append(_finding(
                 "ATTESTATION_SHA_MISMATCH", label,
                 "attestation SHA does not match head",
                 token, None))
     return rows
+
+
+def _attested_sha_matches(
+    git: GitRepo,
+    token: str,
+    head: str,
+    integration_base: str,
+) -> bool:
+    """True when ``token`` names the same reviewed change as ``head``."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", token):
+        return False
+    if head.startswith(token):
+        return True
+    attested = git.try_rev_parse(token)
+    if attested is None:
+        return False
+    if attested == head or git.tree_oid(attested) == git.tree_oid(head):
+        return True
+    return _same_introduced_patch(git, attested, head, integration_base)
+
+
+def _same_introduced_patch(
+    git: GitRepo,
+    attested: str,
+    head: str,
+    integration_base: str,
+) -> bool:
+    """True when both commits introduce one normalized patch vs the base.
+
+    Each side is the diff from ``merge-base(integration_base, commit)``
+    to that commit. A squash, a clean rebase, and a merge commit of the
+    branch tip share that patch. A later edit does not. Unrelated
+    histories fail closed.
+    """
+    left = git.merge_base(integration_base, attested)
+    right = git.merge_base(integration_base, head)
+    if left is None or right is None:
+        return False
+    return _patch_fingerprint(git, left, attested) == _patch_fingerprint(
+        git, right, head)
+
+
+_INDEX_LINE = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+")
+_BINARY_LINE = re.compile(
+    r"^Binary files (?:a/(.+)|/dev/null) and (?:b/(.+)|/dev/null) differ$")
+
+
+def _patch_fingerprint(git: GitRepo, src: str, dst: str) -> str:
+    """Identity of a tree diff, stable across rebase line-number shifts.
+
+    Index lines carry blob ids that change when the base moves, and hunk
+    headers carry line numbers. Both are dropped. Added, removed, and
+    context lines stay, so a real edit changes the identity. Binary
+    files contribute destination blob ids because the text diff does not
+    name their bytes.
+    """
+    text = (
+        git.diff_bytes(src, dst)
+        .decode("utf-8", "replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n"))
+    lines: list[str] = []
+    binary_rows: list[str] = []
+    for line in text.split("\n"):
+        if _INDEX_LINE.match(line):
+            continue
+        if line.startswith("@@"):
+            lines.append("@@")
+            continue
+        binary = _BINARY_LINE.match(line)
+        if binary:
+            old_path, new_path = binary.group(1), binary.group(2)
+            path = new_path or old_path or ""
+            old_oid = git.blob_oid(src, old_path) if old_path else None
+            new_oid = git.blob_oid(dst, new_path) if new_path else None
+            binary_rows.append(
+                f"binary {path} {old_oid or 'absent'} {new_oid or 'absent'}")
+        lines.append(line)
+    binary_rows.sort()
+    payload = "\n".join(lines)
+    if binary_rows:
+        payload += "\n" + "\n".join(binary_rows)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _claims(

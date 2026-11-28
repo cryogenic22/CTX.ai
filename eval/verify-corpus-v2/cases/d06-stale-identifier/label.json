@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "STALE_IDENTIFIER",
+  "id": "d06-stale-identifier",
+  "note": "A live ledger fact names a file the diff deletes."
+}

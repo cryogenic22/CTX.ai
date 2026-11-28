@@ -14,6 +14,10 @@ tests/fixtures/replay/** text eol=lf
 ctxpack/benchmarks/** text eol=lf
 scorecards/** text eol=lf
 
+# Verify corpus v2 is hashed from the working tree. Force LF so the
+# manifest and the patches stay byte-identical on every checkout.
+eval/verify-corpus-v2/** text eol=lf
+
 # The one genuinely non-UTF-8 benchmark artifact (a frozen NIAH run-log,
 # sha-bound in the PF-16 allowlist as detector `non_utf8`): exclude it from
 # line-ending normalization so git never alters its exact bytes.

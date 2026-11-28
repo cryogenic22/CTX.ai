@@ -1,0 +1,4 @@
+{
+  "name": "c03-clean-attestation",
+  "require_attestation_sha": true
+}
