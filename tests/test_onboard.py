@@ -239,13 +239,22 @@ def test_onboard_refuses_unreadable_pr_template(tmp_path):
 # when a vendored stale ctxpack shadowed the installed one)
 
 
-def test_hook_never_exits_nonzero_on_bad_event():
+def test_hook_never_exits_nonzero_on_bad_event(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     assert main(["hook", "some-future-event"]) == 0
+    text = (tmp_path / ".claude" / "ctx" / "hook-failures.jsonl").read_text(
+        encoding="utf-8")
+    assert "hook_error" in text
+    assert "some-future-event" in text
 
 
-def test_hook_never_exits_nonzero_on_missing_args():
+def test_hook_never_exits_nonzero_on_missing_args(tmp_path, monkeypatch):
     # argparse would sys.exit(2) here without the guard
+    monkeypatch.chdir(tmp_path)
     assert main(["hook"]) == 0
+    text = (tmp_path / ".claude" / "ctx" / "hook-failures.jsonl").read_text(
+        encoding="utf-8")
+    assert "hook_error" in text
 
 
 def test_non_hook_commands_still_fail_normally(tmp_path, capsys):

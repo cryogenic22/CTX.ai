@@ -5,6 +5,8 @@ against `fixture/`. `contract.json` was written before `patch.diff`.
 `label.json` records the ground truth (`clean` or one finding code) and
 whether a checker that sees only the unified diff could notice the
 defect without the ledger, the PR body, or the commit message.
+`verify-mode.json` is optional. `"ci": true` passes CI mode.
+`"ledger": "missing"` does not invent an empty ledger directory.
 
 `preregistration.json` pins the manifest hash of `fixture/` and `cases/`.
 The scorer aborts when that hash does not match. A git or verify failure

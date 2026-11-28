@@ -59,6 +59,8 @@ def test_toml_matches_fallback_and_loads(tmp_path: Path) -> None:
     assert contract.require_verifier_evidence is False
     assert contract.verifier_command == ""
     assert contract.one_way_paths == ()
+    assert contract.require_milestone_capture is False
+    assert contract.milestone_pattern == ""
 
 
 def test_json_round_trip(tmp_path: Path) -> None:
@@ -157,6 +159,20 @@ one_way_paths = ["migrations/**"]
     bad_paths.write_text(json.dumps({"one_way_paths": [""]}), encoding="utf-8")
     with pytest.raises(ContractError, match="one_way_paths"):
         load_contract(bad_paths)
+    milestone = tmp_path / "milestone.json"
+    milestone.write_text(json.dumps({
+        "name": "milestone",
+        "require_milestone_capture": True,
+        "milestone_pattern": "(?i)^Ship:",
+        "blocking_codes": ["MILESTONE_UNRECORDED", "SUPERSEDED_REASSERTED"],
+    }), encoding="utf-8")
+    armed = load_contract(milestone)
+    assert armed.require_milestone_capture is True
+    assert armed.milestone_pattern == "(?i)^Ship:"
+    broken = tmp_path / "bad-milestone.json"
+    broken.write_text(json.dumps({"milestone_pattern": "("}), encoding="utf-8")
+    with pytest.raises(ContractError, match="milestone_pattern"):
+        load_contract(broken)
 
 
 def test_pyproject_jev_extra_is_empty_and_not_in_all() -> None:

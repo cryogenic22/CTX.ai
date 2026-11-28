@@ -78,7 +78,8 @@ That merges `sessionStart`, `sessionEnd`, `preCompact`, and `stop` into
 `stop`, and `sessionEnd` checkpoint. Cursor cloud agents do not run
 `sessionStart`, so they do not get that brief automatically. Checkpoint
 still runs on `preCompact` and `stop` when the transcript file is readable.
-Pass the output of `ctxpack brief` into the cloud agent's prompt. The
+The orchestrator prepends `ctxpack prompt-wrap` to the cloud agent's
+prompt. The protocol is [`docs/orchestrator.md`](orchestrator.md). The
 event list and the gaps are in
 [`docs/cursor-integration.md`](cursor-integration.md).
 

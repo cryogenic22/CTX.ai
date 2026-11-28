@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "SUPERSEDED_REASSERTED",
+  "id": "d15-superseded-reasserted",
+  "note": "The ledger replaced SQLite cache with JSON cache. The patch restates SQLite without a backtick identifier."
+}

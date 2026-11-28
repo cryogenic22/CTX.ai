@@ -167,6 +167,9 @@ class BriefResult:
     live: dict[str, int] = field(default_factory=dict)
     ack_token: str = ""
     diagnostics: tuple = ()
+    # Record ids that did not fit. Not part of to_json(): brief JSON
+    # stays the briefing. prompt-wrap prints these ids.
+    omitted_ids: tuple[str, ...] = ()
 
     def to_json(self) -> str:
         """JSON whose ``text`` field is the markdown briefing."""
@@ -261,7 +264,7 @@ def brief_result(
     live = _counts(items, order)
     reserve = _map_reserve(
         ledger_dir, items, resolved_budget, use_map, share, floor)
-    text, shown, dropped = _fit(
+    text, shown, dropped, omitted = _fit(
         items, live, resolved_budget, resolved_unit, order,
         ack_token=token, reserve=reserve)
     if use_map and share > 0:
@@ -271,7 +274,7 @@ def brief_result(
     return BriefResult(
         text=text, unit=resolved_unit, budget=resolved_budget,
         shown=shown, dropped=dropped, live=live, ack_token=token,
-        diagnostics=tuple(diagnostics))
+        diagnostics=tuple(diagnostics), omitted_ids=omitted)
 
 
 def _config_from_file(path: str) -> BriefConfig:
@@ -922,21 +925,39 @@ def _stabilize(items, select, budget, unit, priority, live):
     return chosen, ""
 
 
+def _omitted_record_ids(
+    items: Sequence[_Item], chosen: Sequence[_Item],
+) -> tuple[str, ...]:
+    """Sorted record ids that were not kept. Set order is not used."""
+    kept = {item.record_id for item in chosen if item.record_id}
+    found: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        rid = item.record_id
+        if not rid or rid in kept or rid in found:
+            continue
+        found.add(rid)
+        out.append(rid)
+    out.sort()
+    return tuple(out)
+
+
 def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
          priority: Sequence[str], *, ack_token: str,
-         reserve: int = 0) -> tuple[str, dict[str, int], dict[str, int]]:
+         reserve: int = 0) -> tuple[str, dict[str, int], dict[str, int], tuple[str, ...]]:
     """Keep whole facts. The omission tail is part of the measured text.
 
     One oversized fact does not hide a smaller fact behind it. When even
     the tail does not fit, the result is empty. The code-map reserve is
-    freed after the tail, same as before this tail existed.
+    freed after the tail. ``omitted_ids`` is every record id not kept,
+    sorted, for ``prompt-wrap``.
     """
     ack = _ack_block(ack_token) if ack_token else ""
     items = place_linked(items)
     items = _with_dead_end_reserve(items, budget, unit, priority)
     zeros = {name: 0 for name in priority}
     if budget == 0:
-        return "", zeros, dict(live)
+        return "", zeros, dict(live), _omitted_record_ids(items, [])
 
     def select(tail: str) -> list[_Item]:
         def assemble(shown):
@@ -947,9 +968,9 @@ def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
     text, shown_counts, dropped = _assemble(
         chosen, tail, live=live, priority=priority, ack=ack)
     if count_budget(text, unit) <= budget:
-        return text, shown_counts, dropped
+        return text, shown_counts, dropped, _omitted_record_ids(items, chosen)
     text, shown_counts, dropped = _assemble(
         chosen, "", live=live, priority=priority, ack=ack)
     if count_budget(text, unit) <= budget:
-        return text, shown_counts, dropped
-    return "", zeros, dict(live)
+        return text, shown_counts, dropped, _omitted_record_ids(items, chosen)
+    return "", zeros, dict(live), _omitted_record_ids(items, [])

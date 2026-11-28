@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "MILESTONE_UNRECORDED",
+  "id": "d16-milestone-unrecorded",
+  "note": "A Milestone commit changes src/app.py and has no Decision, Rejected, or Supersedes line."
+}

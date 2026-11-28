@@ -114,6 +114,7 @@
       "case_id": "d07-superseded-identifier",
       "diff_visible": false,
       "emitted": [
+        "SUPERSEDED_REASSERTED",
         "SUPERSEDED_STILL_IN_CODE"
       ],
       "ground_truth": "SUPERSEDED_STILL_IN_CODE",
@@ -181,16 +182,43 @@
       ],
       "ground_truth": "UNVERIFIED_CLAIM",
       "outcome": "caught"
+    },
+    {
+      "case_id": "d15-superseded-reasserted",
+      "diff_visible": false,
+      "emitted": [
+        "SUPERSEDED_REASSERTED"
+      ],
+      "ground_truth": "SUPERSEDED_REASSERTED",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d16-milestone-unrecorded",
+      "diff_visible": false,
+      "emitted": [
+        "MILESTONE_UNRECORDED"
+      ],
+      "ground_truth": "MILESTONE_UNRECORDED",
+      "outcome": "caught"
+    },
+    {
+      "case_id": "d17-ledger-unavailable",
+      "diff_visible": false,
+      "emitted": [
+        "LEDGER_UNAVAILABLE"
+      ],
+      "ground_truth": "LEDGER_UNAVAILABLE",
+      "outcome": "caught"
     }
   ],
-  "corpus_commit": "8c417ccd3d9918939a769895cdd2b40ee97d2bd5",
+  "corpus_commit": "684d00896f79162ac76639370644a823c046b7a4",
   "corpus_id": "verify-corpus-v2",
-  "manifest_sha256": "cf6719f4b9277bcc8cf098e4839457bc0f8374fff844c8b5296b714d9d176dac",
+  "manifest_sha256": "b197f0d58672e55d5e0d9465cf2e7fec7a278e89e9939567bbed43dfd992acf3",
   "summary": {
-    "cases": 22,
-    "caught": 14,
+    "cases": 25,
+    "caught": 17,
     "clean": 8,
-    "defect": 14,
+    "defect": 17,
     "false_positives": 0,
     "missed": 0,
     "per_code": {
@@ -215,6 +243,20 @@
         "missed": 0,
         "unexpected": 0
       },
+      "LEDGER_UNAVAILABLE": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
+      "MILESTONE_UNRECORDED": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 0
+      },
       "ONE_WAY_PATH_TOUCHED": {
         "caught": 1,
         "expected": 1,
@@ -228,6 +270,13 @@
         "false_positives": 0,
         "missed": 0,
         "unexpected": 0
+      },
+      "SUPERSEDED_REASSERTED": {
+        "caught": 1,
+        "expected": 1,
+        "false_positives": 0,
+        "missed": 0,
+        "unexpected": 1
       },
       "SUPERSEDED_STILL_IN_CODE": {
         "caught": 1,
