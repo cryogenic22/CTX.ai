@@ -1,0 +1,8 @@
+{
+  "forbidden_vocabulary": {
+    "src/**/*.py": [
+      "legacy_alias"
+    ]
+  },
+  "name": "d12-forbidden-vocabulary"
+}

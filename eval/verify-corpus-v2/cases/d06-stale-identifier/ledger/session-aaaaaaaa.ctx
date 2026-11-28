@@ -1,0 +1,9 @@
+§CTX v1.0 L2 DOMAIN:session-aaaaaaaa
+
+##ENTITY-DECISION-D0D0D0D0
+DECISION:Decision: keep `src/legacy.py` until the migration finishes cleanly
+FACT-ID:d0d0d0d0d0d0d0d0
+BASIS:marker_stated
+STATUS:current
+TURN:2
+SRC:session:aaaaaaaa#turn2

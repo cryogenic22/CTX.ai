@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": true,
+  "ground_truth": "CONTRACT_RULE_VIOLATION",
+  "id": "d04-forbidden-path",
+  "note": "The diff adds a file under a forbidden path."
+}

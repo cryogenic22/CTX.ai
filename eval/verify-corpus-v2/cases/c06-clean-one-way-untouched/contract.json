@@ -1,0 +1,6 @@
+{
+  "name": "c06-clean-one-way-untouched",
+  "one_way_paths": [
+    "migrations/**"
+  ]
+}

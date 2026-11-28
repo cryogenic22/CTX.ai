@@ -276,6 +276,23 @@ Source: [Hooks, configuration sources](https://cursor.com/docs/hooks#configurati
 
 ## What ctxpack does
 
+Cursor IDE, the Cursor CLI, and self-hosted workers are supported through
+`.cursor/hooks.json`. `sessionStart` prints the brief. `preCompact`,
+`stop`, and `sessionEnd` checkpoint.
+
+Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when
+`transcript_path` (or `CURSOR_TRANSCRIPT_PATH`) names a file the adapter
+can read. Cloud agents do not run `sessionStart`, so there is no automatic
+brief at the start of a cloud agent session. The caller should pass the
+output of `ctxpack brief` into the agent's prompt.
+
+That brief is the same text as `ctxpack brief`, Claude Code session start,
+and MCP `ctx/brief`. It includes a code map of touched Python and
+TypeScript files when the code extra is installed and the ledger names
+files the parser can read. The default floor is 0.1 of the budget
+(10 percent) and the default cap is 0.2 (20 percent). `--no-code-map`
+omits the map. Open constraints and decisions are not dropped to fund it.
+
 `ctxpack install --harness cursor` (and `ctxpack install-hooks --harness
 cursor`) merges four command hooks into `.cursor/hooks.json`:
 

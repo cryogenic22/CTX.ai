@@ -9,6 +9,14 @@ Priority (highest first, overridable from ``[brief]`` in ``ctxpack.toml``):
 5. plan — ``plan.md`` or ``plan.json`` in the ledger, when present
 6. files — names only, scratch/temp/generated paths left out
 
+A code map of those files may follow: top-level symbols and one-line
+signatures from the structural graph. It uses at most
+``code_map_share`` of the budget (default 0.2). A floor
+(``code_map_floor``, default 0.1) is reserved first, taken from the
+lowest-priority fact sections. Open constraints and decisions are
+never dropped to fund it. The map drops whole files, lowest priority
+first, and never cuts a line. ``code_map=False`` omits it.
+
 Inside a kind, newest first. Ties break by record id ascending.
 Plan steps stay in file order.
 Near-duplicates (whitespace, case, punctuation) collapse before the
@@ -36,6 +44,13 @@ from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
 from ..core.tokens import count_budget, normalize_newlines
+from .code_map import (
+    DEFAULT_CODE_MAP_FLOOR,
+    DEFAULT_CODE_MAP_SHARE,
+    attach_code_map,
+    collect_files,
+    section_allowance,
+)
 from .ledger import (
     _kind_of,
     _kv,
@@ -103,6 +118,9 @@ _NOISE_SUFFIXES = (".pyc", ".pyo", ".tmp", ".bak", ".swp", ".log", ".orig")
 _SCRATCH_STEMS = ("tmp", "temp")
 _SCRATCH_SEPARATORS = "_-."
 _ACK_TOKEN_RE = re.compile(r"^[^\s]+$")
+# The map floor may shrink these sections. Conflicts, constraints, and
+# decisions stay at the full budget.
+_MAP_PROTECTED = frozenset({"conflicts", "constraints", "decisions"})
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,9 @@ class BriefConfig:
     budget: int = DEFAULT_BRIEF_BUDGET
     unit: str = DEFAULT_UNIT
     priority: tuple[str, ...] = DEFAULT_PRIORITY
+    code_map: bool = True
+    code_map_share: float = DEFAULT_CODE_MAP_SHARE
+    code_map_floor: float = DEFAULT_CODE_MAP_FLOOR
 
 
 @dataclass(frozen=True)
@@ -181,6 +202,9 @@ def brief(
     ack_token: Optional[str] = None,
     done_milestones: Iterable[str] = (),
     priority: Optional[Sequence[str]] = None,
+    code_map: Optional[bool] = None,
+    code_map_share: Optional[float] = None,
+    code_map_floor: Optional[float] = None,
 ) -> str:
     """Budgeted briefing text for ``ledger_dir``.
 
@@ -196,6 +220,9 @@ def brief(
         ack_token=ack_token,
         done_milestones=done_milestones,
         priority=priority,
+        code_map=code_map,
+        code_map_share=code_map_share,
+        code_map_floor=code_map_floor,
     ).text
 
 
@@ -208,39 +235,33 @@ def brief_result(
     ack_token: Optional[str] = None,
     done_milestones: Iterable[str] = (),
     priority: Optional[Sequence[str]] = None,
+    code_map: Optional[bool] = None,
+    code_map_share: Optional[float] = None,
+    code_map_floor: Optional[float] = None,
 ) -> BriefResult:
     """Compose the briefing and the per-kind shown/dropped/live counts."""
-    settings = load_brief_settings(ledger_dir)
-    resolved_budget = settings.budget if budget is None else int(budget)
-    resolved_unit = settings.unit if unit is None else str(unit)
-    if resolved_unit not in ("chars", "tokens"):
-        raise ValueError(
-            f"unknown brief unit {resolved_unit!r}; expected chars or tokens")
-    if resolved_budget < 0:
-        raise ValueError("brief budget must be >= 0")
-    order = _resolve_priority(priority if priority is not None
-                              else settings.priority)
-    token = ""
-    if ack:
-        token = ack_token if ack_token else secrets.token_hex(8)
-        if not _ACK_TOKEN_RE.fullmatch(token):
-            raise ValueError("ack token must be a single token with no whitespace")
+    resolved_budget, resolved_unit, use_map, share, floor, order, token = (
+        _brief_controls(
+            ledger_dir, budget=budget, unit=unit, ack=ack,
+            ack_token=ack_token, priority=priority, code_map=code_map,
+            code_map_share=code_map_share, code_map_floor=code_map_floor))
     collected, diagnostics = _collect_items(
         ledger_dir, done_milestones=done_milestones)
     items = _collapse(collected, order)
     live = _counts(items, order)
+    reserve = _map_reserve(
+        ledger_dir, items, resolved_budget, use_map, share, floor)
     text, shown, dropped = _fit(
-        items, live, resolved_budget, resolved_unit, order, ack_token=token)
+        items, live, resolved_budget, resolved_unit, order,
+        ack_token=token, reserve=reserve)
+    if use_map and share > 0:
+        text = attach_code_map(
+            text, ledger_dir, _file_rows(items),
+            budget=resolved_budget, unit=resolved_unit, share=share)
     return BriefResult(
-        text=text,
-        unit=resolved_unit,
-        budget=resolved_budget,
-        shown=shown,
-        dropped=dropped,
-        live=live,
-        ack_token=token,
-        diagnostics=tuple(diagnostics),
-    )
+        text=text, unit=resolved_unit, budget=resolved_budget,
+        shown=shown, dropped=dropped, live=live, ack_token=token,
+        diagnostics=tuple(diagnostics))
 
 
 def _config_from_file(path: str) -> BriefConfig:
@@ -270,7 +291,117 @@ def _config_from_file(path: str) -> BriefConfig:
     priority = DEFAULT_PRIORITY
     if "priority" in table:
         priority = _resolve_priority(table.get("priority"))
-    return BriefConfig(budget=budget, unit=unit, priority=priority)
+    enabled, share, floor = _code_map_settings(table)
+    return BriefConfig(
+        budget=budget, unit=unit, priority=priority,
+        code_map=enabled, code_map_share=share, code_map_floor=floor)
+
+
+def _require_share(raw: object) -> float:
+    """``code_map_share`` must be a number in ``(0, 1]``."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}")
+    try:
+        share = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}") from exc
+    if not (share > 0 and share <= 1):
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}")
+    return share
+
+
+def _brief_controls(
+    ledger_dir: str, *, budget, unit, ack: bool, ack_token, priority,
+    code_map, code_map_share, code_map_floor,
+) -> tuple:
+    """Resolve budget, unit, map knobs, priority, and the ack token."""
+    settings = load_brief_settings(ledger_dir)
+    resolved_budget = settings.budget if budget is None else int(budget)
+    resolved_unit = settings.unit if unit is None else str(unit)
+    use_map = settings.code_map if code_map is None else bool(code_map)
+    share = (settings.code_map_share if code_map_share is None
+             else _require_share(code_map_share))
+    floor = (settings.code_map_floor if code_map_floor is None
+             else _require_floor(code_map_floor))
+    if resolved_unit not in ("chars", "tokens"):
+        raise ValueError(
+            f"unknown brief unit {resolved_unit!r}; expected chars or tokens")
+    if resolved_budget < 0:
+        raise ValueError("brief budget must be >= 0")
+    order = _resolve_priority(priority if priority is not None
+                              else settings.priority)
+    token = ""
+    if ack:
+        token = ack_token if ack_token else secrets.token_hex(8)
+        if not _ACK_TOKEN_RE.fullmatch(token):
+            raise ValueError("ack token must be a single token with no whitespace")
+    return (resolved_budget, resolved_unit, use_map, share, floor, order, token)
+
+
+def _require_floor(raw: object) -> float:
+    """``code_map_floor`` must be a number in ``[0, 1]``. Zero reserves nothing."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError(
+            f"code_map_floor must be >= 0 and <= 1, got {raw!r}")
+    try:
+        floor = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"code_map_floor must be >= 0 and <= 1, got {raw!r}") from exc
+    if floor < 0 or floor > 1:
+        raise ValueError(
+            f"code_map_floor must be >= 0 and <= 1, got {raw!r}")
+    return floor
+
+
+def _code_map_settings(table: dict) -> tuple[bool, float, float]:
+    """``code_map``, ``code_map_share``, and ``code_map_floor``."""
+    enabled = True
+    if "code_map" in table:
+        raw = table.get("code_map")
+        if not isinstance(raw, bool):
+            raise ValueError(
+                f"code_map must be true or false, got {raw!r}")
+        enabled = raw
+    share = DEFAULT_CODE_MAP_SHARE
+    if "code_map_share" in table:
+        share = _require_share(table.get("code_map_share"))
+    floor = DEFAULT_CODE_MAP_FLOOR
+    if "code_map_floor" in table:
+        floor = _require_floor(table.get("code_map_floor"))
+    return enabled, share, floor
+
+
+def _map_reserve(
+    ledger_dir: str, items: Sequence[_Item], budget: int,
+    enabled: bool, share: float, floor: float,
+) -> int:
+    """Chars held for the map before lower-priority facts are fitted.
+
+    Zero when the map is off, the floor is zero, or no source file resolves.
+    The reserve never exceeds the share cap.
+    """
+    if not enabled or share <= 0 or floor <= 0 or budget <= 0:
+        return 0
+    if not collect_files(ledger_dir, _file_rows(items)):
+        return 0
+    cap = section_allowance(budget, share)
+    ask = section_allowance(budget, floor)
+    return min(ask, cap)
+
+
+def _file_rows(items: Sequence[_Item]) -> tuple[tuple[int, int, str, str], ...]:
+    """Touched-file rows in explicit priority order (newest first)."""
+    rows = [
+        (it.session_ord, it.turn, it.record_id, it.text)
+        for it in items if it.kind == "files"
+    ]
+    rows.sort(key=lambda row: (
+        -row[0], -row[1], row[3].replace("\\", "/"), row[2]))
+    return tuple(rows)
 
 
 def _resolve_priority(raw: object) -> tuple[str, ...]:
@@ -682,8 +813,59 @@ def _with_dead_end_reserve(items: list[_Item], budget: int, unit: str,
     return sequence
 
 
+def _take(
+    items: Sequence[_Item], assemble, limit: int, unit: str,
+) -> list[_Item]:
+    """Add whole facts, in order, while the rendered text fits."""
+    picked: list[_Item] = []
+    for item in items:
+        text, _, _ = assemble(picked + [item])
+        if count_budget(text, unit) <= limit:
+            picked.append(item)
+    return picked
+
+
+def _lowest_yieldable(
+    chosen: Sequence[_Item], priority: Sequence[str],
+) -> Optional[_Item]:
+    """Last item of the lowest-priority kind that the map may shrink."""
+    rank = {name: i for i, name in enumerate(priority)}
+    kinds = sorted(
+        {it.kind for it in chosen if it.kind not in _MAP_PROTECTED},
+        key=lambda kind: rank.get(kind, 99))
+    if not kinds:
+        return None
+    lowest = kinds[-1]
+    for item in reversed(list(chosen)):
+        if item.kind == lowest:
+            return item
+    return None
+
+
+def _select(items: Sequence[_Item], assemble, budget: int, unit: str,
+            reserve: int, priority: Sequence[str]) -> list[_Item]:
+    """Fit every fact, then drop yieldable facts until ``reserve`` is free.
+
+    Conflicts, constraints, and decisions are never removed.
+    """
+    chosen = _take(items, assemble, budget, unit)
+    if reserve <= 0:
+        return chosen
+    target = max(0, budget - reserve)
+    while chosen:
+        text, _, _ = assemble(chosen)
+        if count_budget(text, unit) <= target:
+            return chosen
+        victim = _lowest_yieldable(chosen, priority)
+        if victim is None:
+            return chosen
+        chosen = [item for item in chosen if item is not victim]
+    return chosen
+
+
 def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
-         priority: Sequence[str], *, ack_token: str) -> tuple[str, dict[str, int], dict[str, int]]:
+         priority: Sequence[str], *, ack_token: str,
+         reserve: int = 0) -> tuple[str, dict[str, int], dict[str, int]]:
     """Keep whole facts in priority order. A fact that does not fit is dropped.
 
     Later facts are still considered, so one oversized fact does not
@@ -714,11 +896,7 @@ def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
     if budget == 0:
         return "", zeros, dict(live)
 
-    chosen: list[_Item] = []
-    for item in items:
-        text, _, _ = assemble(chosen + [item])
-        if count_budget(text, unit) <= budget:
-            chosen.append(item)
+    chosen = _select(items, assemble, budget, unit, reserve, priority)
     text, shown_counts, dropped = assemble(chosen)
     if count_budget(text, unit) <= budget:
         return text, shown_counts, dropped

@@ -2135,3 +2135,48 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` on this branch: 1836 passed / 38 skipped / 57 deselected. Same command on this checkout's `main` before the change: 1821 passed / 38 skipped / 57 deselected. Delta +15 passed. Claims gate OK (16 pre-existing warnings, none in the new doc). Capability registry OK.
 - **Risks:** the hook `.jsonl` line schema is not published beyond Claude Code-compatible JSONL and the SDK stream. Other shapes fail loud. Cloud session-start injection is not available. `preCompact` cannot change the summary.
 - **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — budgeted code map on ctxpack brief
+
+- **Branch:** `cursor/brief-code-map-0c8e` off `origin/main` `fe75faf`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `ctxpack brief` appends a code map of ledger-touched Python and TS/TSX files. Symbols and one-line signatures come from `ctxpack.core.code`. The map cap is 0.2 of the budget (`--code-map-share` or `[brief] code_map_share`) and only room left after the existing facts, so decisions and constraints are not dropped to make room. Whole files drop lowest-priority first. `--no-code-map` and `[brief] code_map = false` keep the previous briefing. A missing code extra omits the section.
+- **Files:** `ctxpack/agent/code_map.py`, `ctxpack/agent/code_map_symbols.py`, `ctxpack/agent/brief.py`, `ctxpack/cli/main.py`, `ctxpack/integrations/mcp_server.py`, `tests/test_brief_code_map.py`, `tests/code/test_brief_code_map.py`, `SUPPORTED.md`, `CHANGELOG.md`, `docs/session-memory-onboarding.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1831 passed / 34 skipped / 57 deselected. `python3 -m pytest tests/code -q -m "not slow"` 318 passed (includes the new hash-seed brief test). Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` byte for byte. ruff F 0. `scripts/check_mypy_ratchet.py` current=0 baseline=0. `lint-imports` 2 kept, 0 broken.
+- **Pinned fixture:** unchanged. The synthetic replay sessions record no source files the map can read, so briefing bytes stay the same.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — code map floor on long sessions
+
+- **Branch:** `cursor/brief-code-map-0c8e`. Not merged.
+- **What changed:** the code map now reserves `code_map_floor` (default 0.1) before lower-priority facts are kept. The share cap stays 0.2. Room is taken from files, then plan, then dead ends. Conflicts, open constraints, and decisions are not removed. A measured ledger of 24 constraints, 48 decisions, and 36 Python/TS files at budget 12000 went from 725 map characters (floor 0) to 1126 (default floor). The next file did not fit whole, so the map stops 74 characters under the 1200-character floor. Replay `expected.json` is unchanged.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 34 skipped / 57 deselected. Replay bytes match. ruff F 0. mypy current=0 baseline=0.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — attestation SHA match and verify corpus v2
+
+- **Branch:** `cursor/verify-attestation-corpus-7c4d` off `origin/main`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `ATTESTATION_SHA_MISMATCH` was comparing the stated SHA only to the range head, so a squash, a rebase, or a merge commit of the same change was a mismatch. A stated SHA now matches a prefix of head, a commit with the same tree, or a commit that introduces the same normalized patch against the named base. A later commit that changes the patch, and a SHA that does not resolve or names a different change, still mismatch. Verifier evidence and the one-way waiver still require a prefix of head.
+- **Corpus:** `eval/verify-corpus-v2` preregistered at `8c417ccd3d9918939a769895cdd2b40ee97d2bd5` before the scored run. Manifest `cf6719f4b9277bcc8cf098e4839457bc0f8374fff844c8b5296b714d9d176dac`. Results: `eval/verify-corpus-v2/results/verify-corpus-v2.json` and `table.txt`. 22 cases, 8 clean, 14 defect, caught 14, missed 0, false positives 0.
+- **Files:** `ctxpack/agent/verify.py`, `tests/test_verify.py`, `tests/test_verify_corpus_v2.py`, `docs/verify-ci.md`, `CHANGELOG.md`, `.gitattributes`, `eval/verify-corpus-v2/**`, `AGENT_COORDINATION.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 38 skipped / 57 deselected. ruff F 0. claims OK (16 pre-existing warnings). doc-privacy OK. mypy was not re-run with tree-sitter installed; the local ratchet miss was only the missing `tree_sitter` stubs.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — Windows corpus table bytes
+
+- **Branch:** `cursor/verify-attestation-corpus-7c4d`. CI run `46149485782`: `test (windows-latest py3.10)` and `test (windows-latest py3.13)` failed; `ci-required` failed because those jobs failed. Other cells were green.
+- **Cause:** `test_corpus_table_is_stable_across_hash_seeds` wrote the table through text-mode stdout. On Windows that pipe is CRLF, so the byte check for a carriage return failed. The scored cases matched (1 failed, 1820 passed on that job).
+- **Fix:** the child writes `sys.stdout.buffer` UTF-8, the same pattern as `test_determinism_across_hash_seeds`. Corpus cases and the preregistered results file are unchanged.
+
+### 2026-11-28 — Cursor agent — merge main into the code map branch
+
+- **Branch:** `cursor/brief-code-map-0c8e`. Not merged.
+- **What changed:** merged `origin/main` (`600caba`, including the squash of PR #45 at `223d1ea`) into the code map branch. Conflicts were only `CHANGELOG.md` and `AGENT_COORDINATION.md`. Both Unreleased notes and both handoffs are kept. `docs/session-memory-onboarding.md` auto-merged with the code map paragraph and the verify-era wording. PR #44 is still open and is not in this merge.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow"` 2160 passed / 35 skipped / 57 deselected. Replay report matches `expected.json`. Hash-seed brief tests and `test_corpus_table_is_stable_across_hash_seeds` passed.
+- **Next:** wait for CI. Do not merge from this note.
+
+### 2026-11-28 — Cursor cloud agent — merge main into the Cursor harness branch
+
+- **Branch:** `cursor/cursor-harness-6685`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** merged `origin/main` (`61511d0`, which includes PR #45 `223d1ea`, PR #42 `600caba`, and PR #43 `61511d0`) into the Cursor harness branch. The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept. `ctxpack/cli/main.py` auto-merged: Cursor hook stdout stays `additional_context`, Claude Code stays `hookSpecificOutput.additionalContext`, and both call `brief()`, which includes the code map. README, SUPPORTED, the onboarding note, the changelog, and `docs/cursor-integration.md` now say what Cursor install actually does, including the cloud-agent gap and the instruction to pass `ctxpack brief` into that prompt.
+- **Tests:** `python3 -m pytest tests/ -q` with the code extra installed: 2172 passed / 95 skipped. Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` (10630 bytes). `tests/test_p0_trust_repairs.py`, `tests/test_negation_preservation.py`, `tests/test_brief_code_map.py`, `tests/test_cursor_hooks.py`, and `tests/test_transcript_adapters.py`: 46 passed. ruff F 0. mypy current=0 baseline=0. `lint-imports` 2 kept, 0 broken. Claims gate OK (13 warnings, none new in README).
+- **Next:** wait for CI. Do not merge from this note.

@@ -1,0 +1,7 @@
+diff --git a/secrets/token.txt b/secrets/token.txt
+new file mode 100644
+index 0000000..cc65f4b
+--- /dev/null
++++ b/secrets/token.txt
+@@ -0,0 +1 @@
++synthetic-token

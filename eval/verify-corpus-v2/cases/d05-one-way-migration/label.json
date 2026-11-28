@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": true,
+  "ground_truth": "ONE_WAY_PATH_TOUCHED",
+  "id": "d05-one-way-migration",
+  "note": "The diff edits a one-way migration and the body has no acknowledgement."
+}

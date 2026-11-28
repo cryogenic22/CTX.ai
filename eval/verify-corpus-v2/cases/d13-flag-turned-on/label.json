@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": true,
+  "ground_truth": "CONTRACT_RULE_VIOLATION",
+  "id": "d13-flag-turned-on",
+  "note": "The diff turns a default-off flag on."
+}

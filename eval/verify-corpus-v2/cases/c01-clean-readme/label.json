@@ -1,0 +1,7 @@
+{
+  "contract_authored_before_patch": true,
+  "diff_visible": false,
+  "ground_truth": "clean",
+  "id": "c01-clean-readme",
+  "note": "Readme wording only, with an empty contract and no ledger."
+}

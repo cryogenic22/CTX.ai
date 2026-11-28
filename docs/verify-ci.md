@@ -88,6 +88,30 @@ acknowledgement removes the block.
 Globs strip one leading `./` and nothing else. `.github/**` matches
 `.github/workflows/ci.yml` and does not match `github/x.yml`.
 
+## Attestation SHA
+
+`verified-sha:`, `attested-sha:`, and `head-sha:` (plus any contract
+`attestation_sha_patterns`) are read from the PR body. A stated SHA
+matches the range when any of these is true:
+
+- it is a hex prefix of the range head, including a short prefix of
+  that commit
+- it resolves to a commit whose tree is the same as the range head,
+  such as a squash merge or a cherry-pick of the identical result
+- it resolves to a commit that introduces the same normalized patch
+  against the named base as the range head does, such as a rebase onto
+  a moved base, or a synthetic merge commit versus the branch tip
+
+The normalized patch drops index lines and hunk line numbers so a
+replayed change still matches, and it keeps added, removed, and context
+lines. A later commit that changes the patch still emits
+`ATTESTATION_SHA_MISMATCH`. A SHA that does not resolve, and is not a
+prefix of head, still emits it. `require_attestation_sha` still fails
+closed when the body has no SHA.
+
+The one-way waiver and `verifier:` evidence still require a hex prefix
+of the range head. Those checks are unchanged.
+
 `ctxpack onboard` creates or appends this block to
 `.github/pull_request_template.md`. A re-run sees the markers and
 does not duplicate them or replace other template text:

@@ -1,0 +1,7 @@
+diff --git a/src/legacy.py b/src/legacy.py
+deleted file mode 100644
+index 48c399c..0000000
+--- a/src/legacy.py
++++ /dev/null
+@@ -1 +0,0 @@
+-legacy_hook = 1

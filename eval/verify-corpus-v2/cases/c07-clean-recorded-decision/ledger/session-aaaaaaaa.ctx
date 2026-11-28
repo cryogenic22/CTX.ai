@@ -1,0 +1,9 @@
+§CTX v1.0 L2 DOMAIN:session-aaaaaaaa
+
+##ENTITY-DECISION-EEEEEEEE
+DECISION:Decision: keep the readme title stable for the release notes
+FACT-ID:eeeeeeeeeeeeeeee
+BASIS:marker_stated
+STATUS:current
+TURN:1
+SRC:session:aaaaaaaa#turn1
