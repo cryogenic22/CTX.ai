@@ -2214,3 +2214,17 @@ or untracked document state belongs in the release manifest by implication.
 
 - **Branch:** `cursor/orchestrator-ledger-lock-09a8`. Merged `origin/main` `d20831c` (PR #46, required `CTX Verify / verify`). The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept.
 - **Next:** update the PR body so `verified-sha` prefixes this merge commit, then wait for CI. Do not merge from this note.
+
+### 2026-11-28 — Cursor cloud agent — superseded re-assertion and milestone capture
+
+- **Branch:** `cursor/superseded-reassert-milestone-85d9` off `main` `1d3406e7`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `SUPERSEDED_REASSERTED` flags added lines, commit messages, and the PR body when they restate a superseded or retracted fact. Terms are casefolded, stopword-filtered, and sorted. With `--ledger-dir` omitted, the ledger is the named base commit's `.claude/ctx`. `--ci` emits `LEDGER_UNAVAILABLE` and blocks when that ledger is missing or unreadable. `require_milestone_capture` is opt-in. A `Milestone:` commit that changes non-doc code and lacks `Decision:`, `Rejected:`, or `Supersedes:` fails verify.
+- **Corpus:** new cases only, preregistered at `684d00896f79162ac76639370644a823c046b7a4`. Cases from `8c417ccd` were not edited. Manifest `b197f0d58672e55d5e0d9465cf2e7fec7a278e89e9939567bbed43dfd992acf3`. d07 also emits `SUPERSEDED_REASSERTED` because the added line still contains `legacy_hook`. That case file was not edited. Outcome stays caught. `SUPERSEDED_REASSERTED` unexpected is 1.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1869 passed / 37 skipped / 57 deselected. Collection is 1906 selected versus 1892 on `main` (plus 14). Replay `expected.json` matches (10630 bytes). ruff F 0. mypy current=0 baseline=0 with the code extra installed. `lint-imports` 2 kept, 0 broken. Claims gate OK (13 warnings, none new in README). Registry OK. Doc-privacy OK.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — merge orchestrator main into verify branch
+
+- **Branch:** `cursor/superseded-reassert-milestone-85d9`. Merged `origin/main` `ff7dadf` (PR #47). The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept. `SUPERSEDED_REASSERTED` stays non-blocking.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1881 passed / 37 skipped / 57 deselected. Corpus summary `cases=25 clean=8 defect=17 caught=17 missed=0 false_positives=0`. Replay report is 10630 bytes and matches `expected.json`.
+- **Next:** update `verified-sha` to this merge commit and wait for CI. Do not merge from this note.

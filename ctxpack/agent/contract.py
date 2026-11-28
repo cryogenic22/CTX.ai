@@ -25,8 +25,11 @@ FINDING_CODES = frozenset({
     "ATTESTATION_SHA_MISMATCH",
     "CONSTRAINT_CONFLICT",
     "CONTRACT_RULE_VIOLATION",
+    "LEDGER_UNAVAILABLE",
+    "MILESTONE_UNRECORDED",
     "ONE_WAY_PATH_TOUCHED",
     "STALE_IDENTIFIER",
+    "SUPERSEDED_REASSERTED",
     "SUPERSEDED_STILL_IN_CODE",
     "UNRECORDED_MARKER",
     "UNVERIFIED_CLAIM",
@@ -41,10 +44,12 @@ _CONTRACT_KEYS = frozenset({
     "flag_off_invariants",
     "forbidden_paths",
     "forbidden_vocabulary",
+    "milestone_pattern",
     "name",
     "one_way_paths",
     "pinned_versions",
     "require_attestation_sha",
+    "require_milestone_capture",
     "require_test_evidence",
     "require_verifier_evidence",
     "required_vocabulary",
@@ -71,6 +76,10 @@ class TaskContract:
     attestation. ``verifier_command`` is the command or label that
     attestation must name (empty means any command). ``one_way_paths``
     are globs for irreversible surfaces such as ``migrations/**``.
+    ``require_milestone_capture`` flags a milestone commit that changes
+    non-doc code and has no ``Decision:``, ``Rejected:``, or
+    ``Supersedes:`` line. ``milestone_pattern`` replaces the built-in
+    ``Milestone:`` line when it is non-empty.
     """
 
     name: str
@@ -89,6 +98,8 @@ class TaskContract:
     require_verifier_evidence: bool = False
     verifier_command: str = ""
     one_way_paths: tuple[str, ...] = ()
+    require_milestone_capture: bool = False
+    milestone_pattern: str = ""
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "TaskContract":
@@ -128,6 +139,7 @@ class TaskContract:
                 data.get("verifier_command", ""), "verifier_command").strip(),
             one_way_paths=_str_tuple(data.get("one_way_paths", []),
                                      "one_way_paths"),
+            **_milestone_fields(data),
         )
 
 
@@ -283,6 +295,28 @@ def _codes(value: Any) -> tuple[str, ...]:
             raise ContractError(f"unknown blocking code: {item}")
         codes.append(item)
     return tuple(sorted(set(codes)))
+
+
+def _milestone_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "require_milestone_capture": _bool(
+            data.get("require_milestone_capture", False),
+            "require_milestone_capture"),
+        "milestone_pattern": _milestone_pattern(
+            data.get("milestone_pattern", "")),
+    }
+
+
+def _milestone_pattern(value: Any) -> str:
+    text = _string(value, "milestone_pattern").strip()
+    if not text:
+        return ""
+    try:
+        re.compile(text)
+    except re.error as exc:
+        raise ContractError(
+            f"milestone_pattern invalid regex: {exc}") from exc
+    return text
 
 
 def _sha_patterns(value: Any) -> tuple[str, ...]:

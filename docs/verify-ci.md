@@ -8,6 +8,8 @@ exits 0 unless a finding code is listed in `--block`, in
 
 JSON output uses sorted keys and `\n` newlines. The same range, body,
 contract, and ledger produce the same bytes on every operating system.
+Pass `--ci` when a missing or unreadable ledger must fail the job.
+Without `--ci`, a missing ledger is an empty fact set.
 
 ```yaml
 - name: Ledger and contract check
@@ -32,10 +34,19 @@ contract, and ledger produce the same bytes on every operating system.
 to `main`. The workflow name is `CTX Verify` and the job name is
 `verify`, so the GitHub check is `CTX Verify / verify`. The job fails
 when the command exits non-zero. It installs the published 1.1.0 wheel
-and checks the wheel sha256. The pin moves to the next release once the
-pending verify fixes ship. The contract is `.ctx/contract.json`.
+and checks the wheel sha256. The pin stays on 1.1.0 in this change.
+The pin bump and `--ci` follow the next release. The contract is
+`.ctx/contract.json`.
 
-The 1.1.0 wheel's finding codes are the ten names in `FINDING_CODES`.
+The published 1.1.0 wheel's finding codes are the ten names in that
+wheel's `FINDING_CODES`. It has no `--ci` flag and no
+`LEDGER_UNAVAILABLE` code. Loading a contract whose `blocking_codes`
+names `LEDGER_UNAVAILABLE` exits 2 with `unknown blocking code`.
+This repository's workflow therefore does not pass `--ci`, and
+`.ctx/contract.json` does not list `LEDGER_UNAVAILABLE` yet. The pin
+bump, `--ci` on the verify step, and adding `LEDGER_UNAVAILABLE` to
+`blocking_codes` follow the next release, in one change.
+
 This repository's `blocking_codes` are the ones that mean the pull
 request contradicts or bypasses the ledger, or the attestation check
 the 1.1.0 docs describe next to that:
@@ -48,12 +59,14 @@ the 1.1.0 docs describe next to that:
 
 Left non-blocking:
 
+- `SUPERSEDED_REASSERTED`: added text restates a superseded or retracted fact. The matcher ignores negation and has no waiver, so its false-positive rate has to be measured before this code blocks.
 - `UNRECORDED_MARKER`: a marker line is not in the ledger yet. That is informational, including a new `Rejected:` line.
 - `UNVERIFIED_CLAIM`: a test claim lacks evidence or says tests were not run. That is not a ledger contradiction.
 - `CONTRACT_RULE_VIOLATION`: a path, vocabulary, or flag rule failed. This contract sets none of those fields.
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
+- `MILESTONE_UNRECORDED`: only when a contract sets `require_milestone_capture`. This repository's contract does not.
 
-`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The 1.1.0 wheel already exits 1 for it unless the body waives it. An unreadable ledger file is not a finding code. The CLI exits 2, and the job fails. A missing ledger directory is not a finding code either. The 1.1.0 wheel then loads no facts and can still exit 0.
+`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The 1.1.0 wheel already exits 1 for it unless the body waives it. On that wheel an unreadable ledger file is not a finding code. The CLI exits 2, and the job fails. A missing ledger directory is not a finding code either. The 1.1.0 wheel then loads no facts and can still exit 0. The code that replaces that gap is `LEDGER_UNAVAILABLE`, emitted by `--ci`. It is not in this contract until the wheel pin moves.
 
 To fail the job on selected codes, add `--block UNRECORDED_MARKER,CONTRACT_RULE_VIOLATION`
 or commit a `ctxpack.toml`:
@@ -151,6 +164,89 @@ verified-sha: <7+ char head sha>
 verifier: <command> | pass | <head-sha>
 <!-- ctxpack:attestation:end -->
 ```
+
+## Base ledger
+
+When `--ledger-dir` is omitted, facts come from `.claude/ctx` on the
+named base commit (the current tip of `A` in `A..B`), not from the
+merge base and not from the pull-request work tree. A supersession
+that lands on the base branch after the pull request opened is
+visible. Pass `--ledger-dir` to read a directory instead. Outside
+`--ci`, a base commit with no `.claude/ctx` falls back to the work
+tree. In `--ci`, a missing or unreadable ledger emits
+`LEDGER_UNAVAILABLE` (severity `error`) and that code blocks even when
+the blocking list omits it. The evidence is `missing` or `unreadable`.
+
+## Superseded re-assertion
+
+`SUPERSEDED_REASSERTED` (severity `warning`) fires when added diff
+lines, the commit message, or the pull-request body restate a fact
+the ledger marks superseded or retracted. It stays out of
+`blocking_codes`. The matcher ignores negation and has no waiver, so
+its false-positive rate has to be measured before it blocks.
+`SUPERSEDED_STILL_IN_CODE` still looks for identifiers in the whole
+changed file. This code looks for key terms on the added text and the
+prose surfaces.
+
+The matcher is deterministic. It casefolds text, drops fenced regions
+in the message and the pull-request body, and sorts terms. A term is
+a `[a-z0-9]` token of at least 4 characters that is not in a fixed
+stopword list, or a backtick span that is one identifier (letters,
+digits, `_`, `.`, `/`, `+`, `-`). Terms that also occur in the cover
+text are removed. For a superseded fact the cover is the successor
+text. For a retracted fact the cover is the text of the facts that
+are still live. A plain term matches a token, so `sqlite_cache`
+contains `sqlite` and `sqlitemode` does not. An identifier term
+matches only as that whole string.
+
+Known false negatives:
+
+- A paraphrase that never uses a distinctive token does not match.
+- Tokens shorter than 4 characters do not match.
+- A term that also appears in the cover text is not distinctive. If
+  the successor repeats the old term, restating it is missed. If the
+  successor body is absent, the cover is empty and this subtraction
+  does not happen.
+- Deleted lines and unchanged lines are not added code.
+- Fenced text in the message or the pull-request body is ignored.
+
+Known false positives:
+
+- The match is polarity-blind. `do not use SQLite` still matches
+  `sqlite`.
+- With an empty cover, ordinary words from the old fact match too.
+- A 4 character token that is not a stopword can match (`path`,
+  `hook`) when the cover does not contain it.
+- Ledger field values (fact ids, session ids) are terms when they are
+  not in the cover.
+
+## Milestone capture
+
+Capture of a decision still requires a marker line. `ctxpack verify`
+does not invent that line. A contract can require one on milestone
+commits:
+
+```json
+{
+  "require_milestone_capture": true
+}
+```
+
+The default milestone line is `Milestone:` with a non-empty value.
+`milestone_pattern` is an optional regex that replaces that line. An
+invalid regex fails contract load. The check is off when
+`require_milestone_capture` is false, including contracts that omit
+the key, so an existing advisory rollout does not start failing.
+
+A milestone commit that changes a non-doc path and whose message has
+no unfenced `Decision:`, `Rejected:`, or `Supersedes:` line with a
+non-empty value emits `MILESTONE_UNRECORDED` (severity `error`). That
+code blocks while the contract enables the check. A doc-only commit
+does not. Doc paths are `docs/`, `doc/`, `documentation/`, the
+extensions `.md`, `.rst`, `.txt`, `.adoc`, and `.asciidoc`, and file
+names whose stem is `readme`, `changelog`, `license`, `licence`,
+`copying`, `authors`, or `contributing`. A marker or a milestone line
+inside a fence does not count.
 
 ## Findings log
 

@@ -85,13 +85,17 @@ acknowledges it. Exit 2 means the command could not run. On this
 repository, `.ctx/contract.json` blocks `CONSTRAINT_CONFLICT`,
 `SUPERSEDED_STILL_IN_CODE`, `STALE_IDENTIFIER`,
 `ATTESTATION_SHA_MISMATCH`, and `VERIFIER_EVIDENCE_MISSING`.
-`UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, and
-`VERSION_PIN_DRIFT` stay non-blocking. Each reason is in
+`SUPERSEDED_REASSERTED`, `UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`,
+`CONTRACT_RULE_VIOLATION`, and `VERSION_PIN_DRIFT` stay non-blocking.
+`SUPERSEDED_REASSERTED` stays non-blocking because its matcher ignores
+negation and has no waiver. Each reason is in
 [`docs/verify-ci.md`](docs/verify-ci.md).
 `.github/workflows/ctx-verify.yml` runs the published 1.1.0 wheel on pull
 requests to `main` and fails the job when the process exits non-zero. The
-check name is `CTX Verify / verify`. The wheel pin moves to the next
-release once the pending verify fixes ship.
+check name is `CTX Verify / verify`. That wheel has no `--ci` flag.
+`LEDGER_UNAVAILABLE` is not in `blocking_codes` until the pin moves,
+because this wheel exits 2 on an unknown blocking code. The pin bump,
+`--ci` on the verify step, and that blocking code follow the next release.
 
 ### Brief
 

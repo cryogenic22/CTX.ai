@@ -181,6 +181,15 @@ def test_pattern_keys_drop_shas_and_keep_globs() -> None:
     assert "abcdef1234567890" not in finding_pattern(
         "UNRECORDED_MARKER", "abcdef1234567890", "Decision: keep the cutoff",
     )
+    assert finding_pattern(
+        "SUPERSEDED_REASSERTED", "src/app.py", "sqlite",
+    ) == "superseded_reasserted"
+    assert finding_pattern(
+        "MILESTONE_UNRECORDED", "abc1234def56789", "milestone",
+    ) == "milestone_unrecorded"
+    assert finding_pattern(
+        "LEDGER_UNAVAILABLE", ".claude/ctx", "missing",
+    ) == "ledger_unavailable"
 
 
 def test_append_is_sorted_bounded_and_round_trips(tmp_path: Path) -> None:

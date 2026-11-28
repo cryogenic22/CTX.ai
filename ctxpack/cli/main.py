@@ -608,6 +608,9 @@ def _run(argv: list[str]) -> int:
                           help="Output format (default: json)")
     p_verify.add_argument("--block", default=None,
                           help="Comma-separated finding codes that exit 1")
+    p_verify.add_argument(
+        "--ci", action="store_true",
+        help="Fail closed when the ledger is missing or unreadable")
     p_verify.add_argument("--repo", default=".",
                           help="Repository root (default: current directory). "
                                "A relative findings log is written under it")

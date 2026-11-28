@@ -153,6 +153,12 @@ def finding_pattern(
         return "unrecorded_marker"
     if kind == "CONSTRAINT_CONFLICT":
         return "constraint_conflict"
+    if kind == "SUPERSEDED_REASSERTED":
+        return "superseded_reasserted"
+    if kind == "MILESTONE_UNRECORDED":
+        return "milestone_unrecorded"
+    if kind == "LEDGER_UNAVAILABLE":
+        return "ledger_unavailable"
     stable = _strip_volatile(ev) or kind.lower()
     return _clip(stable or "finding", PATTERN_CHARS)
 

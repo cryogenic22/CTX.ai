@@ -159,8 +159,28 @@ def _case_dirs() -> list[Path]:
     return sorted(dirs, key=lambda path: path.name)
 
 
+def _verify_mode(case_dir: Path) -> tuple[bool, str]:
+    """``(ci, ledger)`` from ``verify-mode.json``. Ledger is present or missing."""
+    path = case_dir / "verify-mode.json"
+    if not path.is_file():
+        return False, "present"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CorpusError(f"{case_dir.name}: cannot read verify-mode: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CorpusError(f"{case_dir.name}: verify-mode root must be an object")
+    if data.get("ci") not in (None, True, False):
+        raise CorpusError(f"{case_dir.name}: verify-mode ci must be a boolean")
+    ledger = data.get("ledger", "present")
+    if ledger not in {"present", "missing"}:
+        raise CorpusError(f"{case_dir.name}: verify-mode ledger must be present or missing")
+    return data.get("ci") is True, str(ledger)
+
+
 def _score_case(case_dir: Path) -> dict[str, Any]:
     label = _read_label(case_dir)
+    ci, ledger_mode = _verify_mode(case_dir)
     for name in ("contract.json", "patch.diff", "message.txt"):
         if not (case_dir / name).is_file():
             raise CorpusError(f"{case_dir.name}: missing {name}")
@@ -194,7 +214,9 @@ def _score_case(case_dir: Path) -> dict[str, Any]:
             pr_body = pr_path.read_text(encoding="utf-8").replace("\r\n", "\n")
             pr_body = pr_body.replace("{{HEAD7}}", head[:7]).replace("{{HEAD}}", head)
         ledger_src = case_dir / "ledger"
-        if ledger_src.is_dir():
+        if ledger_mode == "missing":
+            ledger = Path(name) / "missing-ledger"
+        elif ledger_src.is_dir():
             ledger = Path(name) / "ledger"
             shutil.copytree(ledger_src, ledger)
         else:
@@ -208,6 +230,7 @@ def _score_case(case_dir: Path) -> dict[str, Any]:
                 pr_body_label="pr_body.md",
                 contract=case_dir / "contract.json",
                 ledger_dir=ledger,
+                ci=ci,
             )
         except VerifyError as exc:
             raise CorpusError(f"{case_dir.name}: verify failed: {exc}") from exc
