@@ -2181,6 +2181,20 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests:** `python3 -m pytest tests/ -q` with the code extra installed: 2172 passed / 95 skipped. Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` (10630 bytes). `tests/test_p0_trust_repairs.py`, `tests/test_negation_preservation.py`, `tests/test_brief_code_map.py`, `tests/test_cursor_hooks.py`, and `tests/test_transcript_adapters.py`: 46 passed. ruff F 0. mypy current=0 baseline=0. `lint-imports` 2 kept, 0 broken. Claims gate OK (13 warnings, none new in README).
 - **Next:** wait for CI. Do not merge from this note.
 
+### 2026-11-28 — Cursor cloud agent — required CTX Verify check
+
+- **Branch:** `cursor/ctx-verify-required-94a4` off `origin/main` `1d3406e`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `.github/workflows/ctx-verify-advisory.yml` is now `.github/workflows/ctx-verify.yml`. Workflow name `CTX Verify`, job name `verify`. `continue-on-error` is gone, so a non-zero `ctxpack verify` fails the job. The published 1.1.0 wheel and its sha256 check stay. README, SUPPORTED, CHANGELOG, and `docs/verify-ci.md` say this repository's job fails on a non-zero exit. The CLI default is still report-only except `ONE_WAY_PATH_TOUCHED`.
+- **Exit codes (from `ctxpack/agent/verify.py` `run_cli` and the CLI `--block` help):** 0 when no finding code is in the effective blocking set, 1 when one is, 2 when verify cannot run. No `--fail-on` or `--strict` flag. `.ctx/contract.json` still has an empty `blocking_codes` list.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — ledger blocking codes on the verify contract
+
+- **Branch:** `cursor/ctx-verify-required-94a4`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `.ctx/contract.json` `blocking_codes` is now `ATTESTATION_SHA_MISMATCH`, `CONSTRAINT_CONFLICT`, `STALE_IDENTIFIER`, `SUPERSEDED_STILL_IN_CODE`, and `VERIFIER_EVIDENCE_MISSING`. `UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, and `VERSION_PIN_DRIFT` stay out of that list. Reasons are in `docs/verify-ci.md`. The 1.1.0 wheel has no finding code for a missing or unreadable ledger. An unreadable ledger file exits 2. A missing ledger directory loads no facts.
+- **Wheel replay of merged PRs with that contract and each PR head's ledger:** #42 `fe75faf...55665f5` exit 0, no findings. #43 `600caba...2f573a5` exit 1, blocking `ATTESTATION_SHA_MISMATCH` evidence `b0679ad20aead51897e802bf2a260fdd7a7463f1`. #44 `61511d0...766c8b5` exit 0, one non-blocking `ONE_WAY_PATH_TOUCHED` on `tests/test_public_surface.py`. #45 `fe75faf...6cf4d59` exit 0, no findings.
+- **Next:** review the PR. Do not merge it from this note.
+
 ### 2026-11-28 — Cursor cloud agent — superseded re-assertion and milestone capture
 
 - **Branch:** `cursor/superseded-reassert-milestone-85d9` off `main` `1d3406e7`. Not merged. Does not take the capture-fidelity owner role.

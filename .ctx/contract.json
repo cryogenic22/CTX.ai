@@ -7,5 +7,11 @@
     "scripts/check_version.py",
     "tests/test_public_surface.py"
   ],
-  "blocking_codes": []
+  "blocking_codes": [
+    "ATTESTATION_SHA_MISMATCH",
+    "CONSTRAINT_CONFLICT",
+    "STALE_IDENTIFIER",
+    "SUPERSEDED_STILL_IN_CODE",
+    "VERIFIER_EVIDENCE_MISSING"
+  ]
 }
