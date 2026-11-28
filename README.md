@@ -1,6 +1,6 @@
 # CtxPack
 
-CtxPack packs a coding-agent transcript into a ledger you can commit, and packs domain corpora into a `.ctx` file. Package version 1.1.0 (`ctxpack/__init__.py` and `pyproject.toml`). This page states what the code does.
+CtxPack packs a coding-agent transcript into a ledger you can commit, and packs domain corpora into a `.ctx` file. Package version 1.2.0 (`ctxpack/__init__.py` and `pyproject.toml`). This page states what the code does.
 
 ## What CTX claims
 
