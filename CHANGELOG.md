@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `ctxpack brief` appends a code map of the files touched in the ledger: top-level symbols and one-line signatures from the structural code graph. The map uses at most 20% of the brief budget (`--code-map-share`, or `[brief] code_map_share`) and only room left after decisions and constraints. It drops whole files, lowest priority first. `--no-code-map` (or `[brief] code_map = false`) keeps the previous briefing.
+
 ## [1.1.0] - 2026-11-26
 
 ### Changed

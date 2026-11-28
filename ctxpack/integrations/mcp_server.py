@@ -544,7 +544,9 @@ _SESSION_TOOLS = [
         description=(
             "Budgeted ledger briefing, the same text as `ctxpack brief` "
             "and the SessionStart hook. Conflicts, constraints, decisions, "
-            "dead ends, plan, then file names. States what the budget dropped."
+            "dead ends, plan, then file names, then a code map of touched "
+            "source files capped at 20% of the budget. States what the "
+            "budget dropped. Set code_map false to omit the map."
         ),
         inputSchema={
             "type": "object",
@@ -573,6 +575,15 @@ _SESSION_TOOLS = [
                     "type": "boolean",
                     "description": "Append a CTX-Ack token. Omit for deterministic text.",
                     "default": False,
+                },
+                "code_map": {
+                    "type": "boolean",
+                    "description": "Include the code map. False matches --no-code-map.",
+                    "default": True,
+                },
+                "code_map_share": {
+                    "type": "number",
+                    "description": "Max fraction of the budget for the code map (default 0.2).",
                 },
             },
         },
@@ -1081,11 +1092,19 @@ def handle_brief(arguments: dict[str, Any]) -> str:
     if budget is not None:
         budget = int(budget)
     unit = arguments.get("unit") or None
+    code_map = arguments.get("code_map", None)
+    if code_map is not None:
+        code_map = bool(code_map)
+    share = arguments.get("code_map_share", None)
+    if share is not None:
+        share = float(share)
     result = brief_result(
         arguments.get("ledger_dir") or ".claude/ctx",
         budget=budget,
         unit=unit,
         ack=bool(arguments.get("ack")),
+        code_map=code_map,
+        code_map_share=share,
     )
     if str(arguments.get("format") or "md") == "json":
         return result.to_json()

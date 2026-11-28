@@ -9,6 +9,13 @@ Priority (highest first, overridable from ``[brief]`` in ``ctxpack.toml``):
 5. plan — ``plan.md`` or ``plan.json`` in the ledger, when present
 6. files — names only, scratch/temp/generated paths left out
 
+A code map of those files may follow: top-level symbols and one-line
+signatures from the structural graph. It uses at most
+``code_map_share`` of the budget (default 0.2) and only room left
+after the facts above. Decisions and constraints are not dropped to
+make room. The map drops whole files, lowest priority first, and
+never cuts a line. ``code_map=False`` omits it.
+
 Inside a kind, newest first. Ties break by record id ascending.
 Plan steps stay in file order.
 Near-duplicates (whitespace, case, punctuation) collapse before the
@@ -36,6 +43,7 @@ from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
 from ..core.tokens import count_budget, normalize_newlines
+from .code_map import DEFAULT_CODE_MAP_SHARE, attach_code_map
 from .ledger import (
     _kind_of,
     _kv,
@@ -112,6 +120,8 @@ class BriefConfig:
     budget: int = DEFAULT_BRIEF_BUDGET
     unit: str = DEFAULT_UNIT
     priority: tuple[str, ...] = DEFAULT_PRIORITY
+    code_map: bool = True
+    code_map_share: float = DEFAULT_CODE_MAP_SHARE
 
 
 @dataclass(frozen=True)
@@ -181,6 +191,8 @@ def brief(
     ack_token: Optional[str] = None,
     done_milestones: Iterable[str] = (),
     priority: Optional[Sequence[str]] = None,
+    code_map: Optional[bool] = None,
+    code_map_share: Optional[float] = None,
 ) -> str:
     """Budgeted briefing text for ``ledger_dir``.
 
@@ -196,6 +208,8 @@ def brief(
         ack_token=ack_token,
         done_milestones=done_milestones,
         priority=priority,
+        code_map=code_map,
+        code_map_share=code_map_share,
     ).text
 
 
@@ -208,11 +222,16 @@ def brief_result(
     ack_token: Optional[str] = None,
     done_milestones: Iterable[str] = (),
     priority: Optional[Sequence[str]] = None,
+    code_map: Optional[bool] = None,
+    code_map_share: Optional[float] = None,
 ) -> BriefResult:
     """Compose the briefing and the per-kind shown/dropped/live counts."""
     settings = load_brief_settings(ledger_dir)
     resolved_budget = settings.budget if budget is None else int(budget)
     resolved_unit = settings.unit if unit is None else str(unit)
+    use_map = settings.code_map if code_map is None else bool(code_map)
+    share = (settings.code_map_share if code_map_share is None
+             else _require_share(code_map_share))
     if resolved_unit not in ("chars", "tokens"):
         raise ValueError(
             f"unknown brief unit {resolved_unit!r}; expected chars or tokens")
@@ -231,6 +250,10 @@ def brief_result(
     live = _counts(items, order)
     text, shown, dropped = _fit(
         items, live, resolved_budget, resolved_unit, order, ack_token=token)
+    if use_map and share > 0:
+        text = attach_code_map(
+            text, ledger_dir, _file_rows(items),
+            budget=resolved_budget, unit=resolved_unit, share=share)
     return BriefResult(
         text=text,
         unit=resolved_unit,
@@ -270,7 +293,52 @@ def _config_from_file(path: str) -> BriefConfig:
     priority = DEFAULT_PRIORITY
     if "priority" in table:
         priority = _resolve_priority(table.get("priority"))
-    return BriefConfig(budget=budget, unit=unit, priority=priority)
+    enabled, share = _code_map_settings(table)
+    return BriefConfig(
+        budget=budget, unit=unit, priority=priority,
+        code_map=enabled, code_map_share=share)
+
+
+def _require_share(raw: object) -> float:
+    """``code_map_share`` must be a number in ``(0, 1]``."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}")
+    try:
+        share = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}") from exc
+    if not (share > 0 and share <= 1):
+        raise ValueError(
+            f"code_map_share must be > 0 and <= 1, got {raw!r}")
+    return share
+
+
+def _code_map_settings(table: dict) -> tuple[bool, float]:
+    """``code_map`` and ``code_map_share`` from a ``[brief]`` table."""
+    enabled = True
+    if "code_map" in table:
+        raw = table.get("code_map")
+        if not isinstance(raw, bool):
+            raise ValueError(
+                f"code_map must be true or false, got {raw!r}")
+        enabled = raw
+    share = DEFAULT_CODE_MAP_SHARE
+    if "code_map_share" in table:
+        share = _require_share(table.get("code_map_share"))
+    return enabled, share
+
+
+def _file_rows(items: Sequence[_Item]) -> tuple[tuple[int, int, str, str], ...]:
+    """Touched-file rows in explicit priority order (newest first)."""
+    rows = [
+        (it.session_ord, it.turn, it.record_id, it.text)
+        for it in items if it.kind == "files"
+    ]
+    rows.sort(key=lambda row: (
+        -row[0], -row[1], row[3].replace("\\", "/"), row[2]))
+    return tuple(rows)
 
 
 def _resolve_priority(raw: object) -> tuple[str, ...]:
