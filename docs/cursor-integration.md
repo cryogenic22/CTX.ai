@@ -283,8 +283,9 @@ Cursor IDE, the Cursor CLI, and self-hosted workers are supported through
 Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when
 `transcript_path` (or `CURSOR_TRANSCRIPT_PATH`) names a file the adapter
 can read. Cloud agents do not run `sessionStart`, so there is no automatic
-brief at the start of a cloud agent session. The caller should pass the
-output of `ctxpack brief` into the agent's prompt.
+brief at the start of a cloud agent session. The orchestrator prepends
+`ctxpack prompt-wrap` on launch and on every later reply. The protocol
+is [`docs/orchestrator.md`](orchestrator.md).
 
 That brief is the same text as `ctxpack brief`, Claude Code session start,
 and MCP `ctx/brief`. It includes a code map of touched Python and

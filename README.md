@@ -43,7 +43,7 @@ Transcript adapters live in `ctxpack/agent/transcript_adapters.py`.
 
 Cursor IDE, the Cursor CLI, and self-hosted workers: `ctxpack install --harness cursor` merges hooks into `.cursor/hooks.json`. `sessionStart` prints the brief. `preCompact`, `stop`, and `sessionEnd` checkpoint. The mechanism, the event names, and the gaps are in [`docs/cursor-integration.md`](docs/cursor-integration.md).
 
-Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when the transcript path on the hook is a file this adapter can read. Cloud agents do not run `sessionStart`, so there is no automatic brief at the start of a cloud agent session. Pass the output of `ctxpack brief` into the agent's prompt.
+Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when the transcript path on the hook is a file this adapter can read. Cloud agents do not run `sessionStart`, so there is no automatic brief at the start of a cloud agent session. The orchestrator prepends `ctxpack prompt-wrap`. See [`docs/orchestrator.md`](docs/orchestrator.md).
 
 `ctxpack onboard` writes Claude Code hooks into `.claude/settings.json` (PreCompact, SessionStart, SessionEnd, Stop). It does not install Cursor hooks. Use `ctxpack install --harness cursor` for `.cursor/hooks.json`. Codex support is the transcript adapter, not a hook install.
 
@@ -52,7 +52,7 @@ Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when the tra
 - A reduction in tokens, cost, or prompt size compared with native compaction, grep, retrieval, or raw stuffing.
 - A speed-up of packing, hooks, or resume.
 - Higher decision recall than native compaction, or than grep over the transcript.
-- An automatic brief at the start of a Cursor cloud agent session. Cloud agents do not run `sessionStart`. Pass `ctxpack brief` into the prompt. See [`docs/cursor-integration.md`](docs/cursor-integration.md).
+- An automatic brief at the start of a Cursor cloud agent session. Cloud agents do not run `sessionStart`. The orchestrator prepends `ctxpack prompt-wrap`. See [`docs/orchestrator.md`](docs/orchestrator.md).
 - That `preCompact` changes the summary Cursor builds. The hook checkpoints. It does not edit the summary.
 - Support for any harness other than Claude Code, Codex, the Cursor surfaces named above, and the explicit generic spec.
 - That `ctxpack verify` finds logic bugs or runtime bugs.

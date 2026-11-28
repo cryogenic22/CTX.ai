@@ -373,8 +373,14 @@ def test_hook_mode_stays_fail_open_on_hollow(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(payload))
     rc = main(["hook", "pre-compact", "--out", str(tmp_path / "ctx")])
     assert rc == 0                                   # session unaffected
-    assert "checkpoint failed" in capsys.readouterr().err
-    assert not (tmp_path / "ctx").exists()           # nothing written
+    err = capsys.readouterr().err
+    assert "checkpoint failed" in err
+    # No session ledger. The only file is the bounded failure row.
+    ctx = tmp_path / "ctx"
+    assert sorted(p.name for p in ctx.iterdir()) == ["hook-failures.jsonl"]
+    text = (ctx / "hook-failures.jsonl").read_text(encoding="utf-8")
+    assert "checkpoint_failed" in text
+    assert "HollowTranscript" not in text
 
 
 def test_small_or_empty_transcripts_still_checkpoint(tmp_path):

@@ -20,7 +20,7 @@ import os
 import re
 import sys
 import tempfile
-from typing import Optional
+from typing import Callable, Optional
 
 from ..core.errors import ParseError, classify_exception
 from ..core.model import CTXDocument, KeyValue, Section
@@ -322,8 +322,64 @@ def atomic_write_text(path: str, text: str) -> None:
     """Write ``text`` via a temp file in the same directory, then replace.
 
     ``newline="\\n"`` so the bytes do not depend on the platform. A crash
-    before :func:`os.replace` leaves the previous file intact.
+    before :func:`os.replace` leaves the previous file intact. The replace
+    holds the ledger lock.
     """
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    from .filelock import ledger_lock
+    with ledger_lock(directory):
+        _replace_text(path, text)
+
+
+def rewrite_text(path: str, transform: Callable[[str], str]) -> None:
+    """Replace ``path`` with ``transform(current)`` under the ledger lock.
+
+    ``current`` is the file text, or ``""`` when the file is missing.
+    The read and the replace are one critical section. ``events.jsonl``
+    uses this so two checkpoints cannot drop each other's rows.
+    """
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    from .filelock import ledger_lock
+    with ledger_lock(directory):
+        _replace_text(path, transform(_read_text(path)))
+
+
+def append_text(path: str, text: str) -> None:
+    """Append UTF-8 ``text`` under the ledger lock.
+
+    ``os.write`` leaves ``\\n`` as ``\\n`` on every platform.
+    """
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    data = text.encode("utf-8")
+    from .filelock import ledger_lock
+    with ledger_lock(directory):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            _write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _read_text(path: str) -> str:
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", newline="\n") as handle:
+        return handle.read()
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("failed to append ledger file")
+        view = view[written:]
+
+
+def _replace_text(path: str, text: str) -> None:
+    """Replace ``path`` without taking the lock. Callers hold it."""
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".ctxpack-", suffix=".tmp", dir=directory)
