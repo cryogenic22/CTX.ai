@@ -720,8 +720,9 @@ def parse_transcript(
 ) -> ParsedTranscript:
     """Parse an agent session transcript into IR.
 
-    Format handling lives in ``transcript_adapters``: Claude Code and
-    Codex rollouts are auto-detected; any other agent's JSONL parses
+    Format handling lives in ``transcript_adapters``: Claude Code,
+    Codex, and Cursor (documented shapes) are auto-detected; any other
+    agent's JSONL parses
     through the generic field-map adapter via ``format_spec``. An
     unrecognized format raises TranscriptFormatError (fail-loud) —
     it never silently parses to an empty corpus.

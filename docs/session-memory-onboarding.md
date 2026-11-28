@@ -69,6 +69,19 @@ server when prompted. This step is not optional: Claude Code snapshots
 hook/MCP config at process startup, so until you restart, nothing fires
 (`/clear` is not a restart).
 
+### Cursor
+
+`ctxpack onboard` does not install Cursor hooks. For the Cursor IDE, the
+Cursor CLI, and self-hosted workers, run `ctxpack install --harness cursor`.
+That merges `sessionStart`, `sessionEnd`, `preCompact`, and `stop` into
+`.cursor/hooks.json`. `sessionStart` prints the same brief. `preCompact`,
+`stop`, and `sessionEnd` checkpoint. Cursor cloud agents do not run
+`sessionStart`, so they do not get that brief automatically. Checkpoint
+still runs on `preCompact` and `stop` when the transcript file is readable.
+Pass the output of `ctxpack brief` into the cloud agent's prompt. The
+event list and the gaps are in
+[`docs/cursor-integration.md`](cursor-integration.md).
+
 **Already onboarded before?** Re-run `ctxpack onboard` after ctxpack
 upgrades — it's idempotent: it picks up new hook entries (e.g. the Stop
 hook) and **refreshes an older CLAUDE.md conventions block in place**

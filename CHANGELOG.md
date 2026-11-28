@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `ctxpack install --harness cursor` merges `sessionStart`, `sessionEnd`, `preCompact`, and `stop` into `.cursor/hooks.json`. Cursor IDE, CLI, and self-hosted workers get the brief on `sessionStart` and a checkpoint on `preCompact`, `stop`, and `sessionEnd`. Cursor cloud agents checkpoint on `preCompact` and `stop` when the transcript file is readable. They do not run `sessionStart`, so there is no automatic brief at the start of a cloud agent session. Pass `ctxpack brief` into that prompt. See `docs/cursor-integration.md`.
 - `ctxpack brief` appends a code map of the files touched in the ledger: top-level symbols and one-line signatures from the structural code graph. The map uses at most 20% of the brief budget (`--code-map-share`, or `[brief] code_map_share`) and reserves 10% (`--code-map-floor`, or `[brief] code_map_floor`) by shrinking the lowest-priority fact sections first. Open constraints and decisions are never dropped to fund it. The map drops whole files, lowest priority first. `--no-code-map` (or `[brief] code_map = false`) keeps the previous briefing.
 
 ### Fixed

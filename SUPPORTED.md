@@ -48,8 +48,9 @@ version.
 | Command | Job |
 |---|---|
 | `ctxpack checkpoint` | Pack the live transcript into the ledger (`.claude/ctx` by default). |
-| `ctxpack hook pre-compact\|session-start\|session-end\|stop` | Hook entry points `onboard` wires into Claude Code. |
-| `ctxpack install-hooks` | Write those hooks into `.claude/settings.json`. |
+| `ctxpack hook pre-compact\|session-start\|session-end\|stop` | Hook entry points. Claude Code uses the default harness. `--harness cursor` prints `additional_context` and reads Cursor payload fields. |
+| `ctxpack install-hooks` | Write Claude Code hooks into `.claude/settings.json`. `--harness cursor` writes `.cursor/hooks.json` instead. `--uninstall` removes the ctxpack commands for that harness. |
+| `ctxpack install` | Same installer as `install-hooks`. `--harness cursor` is the Cursor IDE, CLI, and self-hosted worker install. |
 | `ctxpack onboard` | Hooks, MCP server entry, CLAUDE.md conventions block, ledger directory. Idempotent. |
 | `ctxpack identity` | Print the running package version and root. This is what `onboard --check` executes. |
 | `ctxpack session resume` | One-call resume: gist, decisions, constraints, literals. |

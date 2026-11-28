@@ -18,7 +18,7 @@ CI job `replay-byte-pin` in `.github/workflows/ci.yml` runs `python -m ctxpack.b
 
 ### 2. Marked decisions are packed and re-injected at session start
 
-`ctxpack/agent/checkpoint.py` packs the transcript from the PreCompact, SessionEnd, and Stop hooks. `ctxpack/agent/live_set.py` drops superseded, retracted, and stale facts from the live set. Stale here means a fact whose milestone scope is listed in `done_milestones`. An empty list drops nothing for staleness. There is no wall-clock expiry on this path. Those facts stay in the ledger. The brief can still name a replacement or a withdrawal under conflicts. It does not restate the old fact as the current decision. `ctxpack/agent/brief.py` composes the brief. The SessionStart handler in `ctxpack/cli/main.py` (`_cmd_hook`, event `session-start`) prints that brief as Claude Code `additionalContext`.
+`ctxpack/agent/checkpoint.py` packs the transcript from the PreCompact, SessionEnd, and Stop hooks. `ctxpack/agent/live_set.py` drops superseded, retracted, and stale facts from the live set. Stale here means a fact whose milestone scope is listed in `done_milestones`. An empty list drops nothing for staleness. There is no wall-clock expiry on this path. Those facts stay in the ledger. The brief can still name a replacement or a withdrawal under conflicts. It does not restate the old fact as the current decision. `ctxpack/agent/brief.py` composes the brief. The SessionStart handler in `ctxpack/cli/main.py` (`_cmd_hook`, event `session-start`) prints that brief. Claude Code receives it as `additionalContext`. Cursor (`--harness cursor`) receives the same text as `additional_context`. The brief includes a code map of touched Python and TypeScript files when the code extra is installed and the ledger names files the parser can read. The default floor is 0.1 of the budget (10 percent) and the default cap is 0.2 (20 percent). `--no-code-map` omits the map. Open constraints and decisions are not dropped to fund the map.
 
 Capture of a decision or a constraint requires an explicit marker. The line must start with `Decision:` or `Constraint:`. A bullet or bold marker may sit in front of the word. A mention inside backticks does not count. Unmarked prose is not the capture contract. The parser also has verb patterns for some decision-shaped sentences. Those patterns are not a guarantee, and this page does not claim they recover unmarked decisions.
 
@@ -38,18 +38,23 @@ Transcript adapters live in `ctxpack/agent/transcript_adapters.py`.
 
 - Claude Code session JSONL (`ClaudeCodeAdapter`) is auto-detected.
 - Codex rollout JSONL (`CodexAdapter`) is auto-detected.
+- Cursor transcripts (`CursorAdapter`) are auto-detected when they match a shape in [`docs/cursor-integration.md`](docs/cursor-integration.md): Claude Code-compatible JSONL under `agent-transcripts`, or SDK stream events (`user`, `assistant`, `tool_call`).
 - Any other JSONL shape is read only by `GenericJSONLAdapter`, and only when the caller passes an explicit field-map spec (`--format-spec`). An unrecognized file raises `TranscriptFormatError`.
 
-Cursor is not supported. There is no Cursor adapter.
+Cursor IDE, the Cursor CLI, and self-hosted workers: `ctxpack install --harness cursor` merges hooks into `.cursor/hooks.json`. `sessionStart` prints the brief. `preCompact`, `stop`, and `sessionEnd` checkpoint. The mechanism, the event names, and the gaps are in [`docs/cursor-integration.md`](docs/cursor-integration.md).
 
-`ctxpack onboard` writes Claude Code hooks into `.claude/settings.json` (PreCompact, SessionStart, SessionEnd, Stop). It does not install hooks for Codex or for Cursor. Codex support is the transcript adapter, not a hook install.
+Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when the transcript path on the hook is a file this adapter can read. Cloud agents do not run `sessionStart`, so there is no automatic brief at the start of a cloud agent session. Pass the output of `ctxpack brief` into the agent's prompt.
+
+`ctxpack onboard` writes Claude Code hooks into `.claude/settings.json` (PreCompact, SessionStart, SessionEnd, Stop). It does not install Cursor hooks. Use `ctxpack install --harness cursor` for `.cursor/hooks.json`. Codex support is the transcript adapter, not a hook install.
 
 ## What CTX does not claim yet
 
 - A reduction in tokens, cost, or prompt size compared with native compaction, grep, retrieval, or raw stuffing.
 - A speed-up of packing, hooks, or resume.
 - Higher decision recall than native compaction, or than grep over the transcript.
-- Support for Cursor, or for any harness other than the Claude Code adapter, the Codex adapter, and the explicit generic spec.
+- An automatic brief at the start of a Cursor cloud agent session. Cloud agents do not run `sessionStart`. Pass `ctxpack brief` into the prompt. See [`docs/cursor-integration.md`](docs/cursor-integration.md).
+- That `preCompact` changes the summary Cursor builds. The hook checkpoints. It does not edit the summary.
+- Support for any harness other than Claude Code, Codex, the Cursor surfaces named above, and the explicit generic spec.
 - That `ctxpack verify` finds logic bugs or runtime bugs.
 - That unmarked decisions in free prose are captured.
 
@@ -158,7 +163,7 @@ python -m pytest tests/ -q
 
 The full suite is slow. Scope pytest to the files you changed before running all of `tests/`.
 
-On tag `v1.1.0` (this tree; `pyproject.toml` version 1.1.0), this command:
+On tag `v1.1.0` (`pyproject.toml` version 1.1.0 at that tag), this command:
 
 ```bash
 python3 -m pytest tests/ --collect-only -q
@@ -173,7 +178,7 @@ Eval result files under `ctxpack/benchmarks/**/results/` are immutable. A new ru
 ## Limitations
 
 - Assistant decisions and constraints are captured from `Decision:` and `Constraint:` lines. Do not assume unmarked prose was stored.
-- `ctxpack onboard` installs Claude Code hooks. Codex transcripts can be packed with the Codex adapter. Cursor transcripts cannot.
+- `ctxpack onboard` installs Claude Code hooks. Cursor IDE, CLI, and self-hosted workers use `ctxpack install --harness cursor` ([`docs/cursor-integration.md`](docs/cursor-integration.md)). Cursor cloud agents do not get an automatic brief at session start. Codex transcripts can be packed with the Codex adapter.
 - SessionStart writes the brief to the hook's stdout. This repo does not measure whether that text reached the model.
 - `ctxpack verify` is report-only by default, with the one-way-path exception above. It does not execute tests, and it does not catch logic bugs or runtime bugs.
 - The ledger directory belongs to one repo. Other machines see it when the directory is committed.

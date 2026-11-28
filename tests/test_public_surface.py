@@ -22,6 +22,7 @@ EXPECTED_COMMANDS = {
     "hook",
     "hydrate",
     "identity",
+    "install",
     "install-hooks",
     "lessons",
     "onboard",
