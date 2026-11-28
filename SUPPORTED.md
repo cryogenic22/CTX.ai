@@ -82,7 +82,7 @@ not a verify command.
 The supported v1.0 briefing API is `ctxpack.agent.brief`, live on this
 tree:
 
-- CLI `ctxpack brief` (`--budget`, `--unit`, `--format`, `--ack`, `--no-code-map`, `--code-map-share`)
+- CLI `ctxpack brief` (`--budget`, `--unit`, `--format`, `--ack`, `--no-code-map`, `--code-map-share`, `--code-map-floor`)
 - Python `ctxpack.brief(...)`, which calls `ctxpack.agent.brief.brief`
 - MCP `ctx/brief`
 - CLI `ctxpack ack check --token T` for the delivery acknowledgement

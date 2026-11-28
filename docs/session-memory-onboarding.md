@@ -105,11 +105,13 @@ project's accumulated decisions, not just yesterday's.
   plan progress when `plan.md` or `plan.json` is in the ledger, then file
   names, then a code map of the touched Python and TypeScript files
   (top-level symbols and one-line signatures, at most 20% of the
-  budget, whole files dropped lowest-priority first). A fact that does
+  budget, with 10% reserved from lower-priority facts, never from
+  open constraints or decisions, whole files dropped lowest-priority
+  first). A fact that does
   not fit is omitted whole, and the last line names how many of each
   kind were omitted. `ctxpack brief --no-code-map` leaves the map out.
   Set `[brief]` `budget`, `unit` (`chars` or `tokens`), `priority`,
-  `code_map`, and `code_map_share` in `ctxpack.toml`.
+  `code_map`, `code_map_share`, and `code_map_floor` in `ctxpack.toml`.
   `ctxpack brief --ack` adds a `CTX-Ack:` line to echo back;
   `ctxpack ack check --token T` reports whether a later transcript turn
   or commit body contains it. Need the full ledger? `ctxpack session resume` (or MCP

@@ -2,7 +2,8 @@
 
 The map lists files touched in the ledger with one symbol per line.
 It never cuts a line: a file that does not fit is dropped whole,
-lowest priority first. The share is a cap, not a reservation.
+lowest priority first. ``share`` is the cap. The brief reserves
+``floor`` (default 0.1) by shrinking lower-priority fact sections.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from ..core.tokens import count_budget, normalize_newlines
 from .code_map_symbols import load_symbol_files
 
 DEFAULT_CODE_MAP_SHARE = 0.2
+DEFAULT_CODE_MAP_FLOOR = 0.1
 _MILLION = 1_000_000
 FileRow = tuple[int, int, str, str]
 

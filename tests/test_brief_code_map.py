@@ -147,6 +147,69 @@ def test_map_uses_only_leftover_room_under_the_share(monkeypatch, tmp_path):
     assert "Code map dropped 1 file." in on.text
 
 
+def _map_chars(text: str) -> int:
+    start = text.find("## Code map")
+    if start < 0:
+        return 0
+    rest = text[start:]
+    for marker in ("\nOmitted by budget:", "\nCTX-Ack:"):
+        idx = rest.find(marker)
+        if idx != -1:
+            rest = rest[:idx]
+    return count_budget(rest, "chars")
+
+
+def test_floor_reserves_room_without_dropping_decisions(monkeypatch, tmp_path):
+    """A full fact budget used to leave the map a scrap. The floor takes
+    file lines first and leaves every decision and constraint in place."""
+    params = ", ".join(f"p{n}: int" for n in range(24))
+    line = f"  - `def handle({params}) -> int:`"
+
+    def fake(_ledger, rows):
+        return tuple(
+            (path.replace("\\", "/"), session_ord, turn, record_id, (line,))
+            for session_ord, turn, record_id, path in rows
+        )
+
+    monkeypatch.setattr("ctxpack.agent.code_map.load_symbol_files", fake)
+    blocks = []
+    for i in range(24):
+        blocks.append({"type": "text", "text": (
+            f"Constraint: keep policy p{i:02d} on the parser path because "
+            f"the session must not drop negation or reorder the live set "
+            f"for module m{i:02d}."
+        )})
+    for i in range(48):
+        blocks.append({"type": "text", "text": (
+            f"Decision: module m{i:02d} uses strategy s{i:02d} because "
+            f"constraint c{i:02d} applies to the parser path and the cache "
+            f"key must stay stable across the briefing budget."
+        )})
+    for i in range(36):
+        blocks.append({
+            "type": "tool_use", "name": "Edit",
+            "input": {"file_path": f"pkg/mod_{i:02d}.py"},
+        })
+    ledger = _pack(tmp_path, [_entry("assistant", blocks)])
+    before = brief_result(ledger, code_map_floor=0)
+    after = brief_result(ledger)
+    assert before.live["decisions"] == 48
+    assert before.live["constraints"] == 24
+    assert before.live["files"] == 36
+    assert after.shown["decisions"] == before.shown["decisions"] == 48
+    assert after.shown["constraints"] == before.shown["constraints"] == 24
+    assert after.shown["files"] < before.shown["files"]
+    assert count_budget(after.text, "chars") <= 12000
+    starved = _map_chars(before.text)
+    reserved = _map_chars(after.text)
+    assert starved < section_allowance(12000, 0.1)
+    assert reserved > starved
+    # A file that does not fit whole is omitted, so the map can stop
+    # short of the floor by less than one file block.
+    one_file = len("- `pkg/mod_00.py`\n") + len(line) + 1
+    assert reserved + one_file >= section_allowance(12000, 0.1)
+
+
 def test_disabled_map_matches_a_missing_parser(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "ctxpack.agent.code_map.load_symbol_files",

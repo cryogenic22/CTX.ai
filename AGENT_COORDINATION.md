@@ -2135,3 +2135,10 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1831 passed / 34 skipped / 57 deselected. `python3 -m pytest tests/code -q -m "not slow"` 318 passed (includes the new hash-seed brief test). Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` byte for byte. ruff F 0. `scripts/check_mypy_ratchet.py` current=0 baseline=0. `lint-imports` 2 kept, 0 broken.
 - **Pinned fixture:** unchanged. The synthetic replay sessions record no source files the map can read, so briefing bytes stay the same.
 - **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — code map floor on long sessions
+
+- **Branch:** `cursor/brief-code-map-0c8e`. Not merged.
+- **What changed:** the code map now reserves `code_map_floor` (default 0.1) before lower-priority facts are kept. The share cap stays 0.2. Room is taken from files, then plan, then dead ends. Conflicts, open constraints, and decisions are not removed. A measured ledger of 24 constraints, 48 decisions, and 36 Python/TS files at budget 12000 went from 725 map characters (floor 0) to 1126 (default floor). The next file did not fit whole, so the map stops 74 characters under the 1200-character floor. Replay `expected.json` is unchanged.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 34 skipped / 57 deselected. Replay bytes match. ruff F 0. mypy current=0 baseline=0.
+- **Next:** review the PR. Do not merge it from this note.

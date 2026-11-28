@@ -535,6 +535,10 @@ def _run(argv: list[str]) -> int:
     p_brief.add_argument("--code-map-share", type=float, default=None,
                          help="Max fraction of the budget for the code "
                               "map (default: 0.2, or [brief] in ctxpack.toml)")
+    p_brief.add_argument("--code-map-floor", type=float, default=None,
+                         help="Fraction reserved for the code map before "
+                              "lower-priority facts (default: 0.1). "
+                              "Never taken from constraints or decisions")
 
     p_ack = sub.add_parser(
         "ack", help="Check whether a briefing delivery token was echoed")
@@ -1414,6 +1418,7 @@ def _cmd_brief(args: argparse.Namespace) -> int:
             ack=bool(args.ack),
             code_map=False if args.no_code_map else None,
             code_map_share=args.code_map_share,
+            code_map_floor=args.code_map_floor,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
