@@ -33,29 +33,21 @@ Without `--ci`, a missing ledger is an empty fact set.
 `.github/workflows/ctx-verify.yml` runs `ctxpack verify` on pull requests
 to `main`. The workflow name is `CTX Verify` and the job name is
 `verify`, so the GitHub check is `CTX Verify / verify`. The job fails
-when the command exits non-zero. It installs the published 1.1.0 wheel
-and checks the wheel sha256. The pin stays on 1.1.0 in this change.
-The pin bump and `--ci` follow the next release. The contract is
-`.ctx/contract.json`.
-
-The published 1.1.0 wheel's finding codes are the ten names in that
-wheel's `FINDING_CODES`. It has no `--ci` flag and no
-`LEDGER_UNAVAILABLE` code. Loading a contract whose `blocking_codes`
-names `LEDGER_UNAVAILABLE` exits 2 with `unknown blocking code`.
-This repository's workflow therefore does not pass `--ci`, and
-`.ctx/contract.json` does not list `LEDGER_UNAVAILABLE` yet. The pin
-bump, `--ci` on the verify step, and adding `LEDGER_UNAVAILABLE` to
-`blocking_codes` follow the next release, in one change.
+when the command exits non-zero. It installs the published 1.2.0 wheel
+from `https://github.com/cryogenic22/CTX.ai/releases/download/v1.2.0/ctxpack-1.2.0-py3-none-any.whl`
+and checks sha256 `5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12`.
+The verify step passes `--ci`. The contract is `.ctx/contract.json`.
 
 This repository's `blocking_codes` are the ones that mean the pull
 request contradicts or bypasses the ledger, or the attestation check
-the 1.1.0 docs describe next to that:
+cannot be read:
 
 - `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint and is not resolved.
-- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file. The 1.1.0 wheel has no separate rejected-alternative code.
+- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file.
 - `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head.
-- `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a 7+ hex prefix of head. That is the 1.1.0 check. Later same-tree matching is not in this wheel.
+- `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a prefix of head, a commit with the same tree, or a commit that introduces the same patch against the named base.
 - `VERIFIER_EVIDENCE_MISSING`: the verifier attestation is missing, short, or not a prefix of head. This contract does not set `require_verifier_evidence`, so the code does not fire until that flag is on.
+- `LEDGER_UNAVAILABLE`: `--ci` found the named base commit's `.claude/ctx` missing or unreadable. The workflow passes `--ci`, and this code is in `blocking_codes`, so that case exits 1.
 
 Left non-blocking:
 
@@ -66,7 +58,7 @@ Left non-blocking:
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
 - `MILESTONE_UNRECORDED`: only when a contract sets `require_milestone_capture`. This repository's contract does not.
 
-`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The 1.1.0 wheel already exits 1 for it unless the body waives it. On that wheel an unreadable ledger file is not a finding code. The CLI exits 2, and the job fails. A missing ledger directory is not a finding code either. The 1.1.0 wheel then loads no facts and can still exit 0. The code that replaces that gap is `LEDGER_UNAVAILABLE`, emitted by `--ci`. It is not in this contract until the wheel pin moves.
+`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The published wheel exits 1 for it unless the body waives it. `LEDGER_UNAVAILABLE` is in `blocking_codes`. With `--ci`, a missing or unreadable ledger exits 1.
 
 To fail the job on selected codes, add `--block UNRECORDED_MARKER,CONTRACT_RULE_VIOLATION`
 or commit a `ctxpack.toml`:
