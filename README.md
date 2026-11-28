@@ -28,7 +28,7 @@ The hook records that it wrote bytes to its own stdout. It does not record wheth
 
 `ctxpack verify` is `ctxpack/agent/verify.py`. It compares a commit range, an optional pull-request body, the ledger, and an optional task contract (`ctxpack/agent/contract.py`). `ctxpack/agent/findings_log.py` appends a findings log only when `--record-findings` or `--findings-log` is set. `verify()` itself does not write the ledger.
 
-The check flags path problems and claim problems. Codes include `ONE_WAY_PATH_TOUCHED`, `STALE_IDENTIFIER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, `SUPERSEDED_STILL_IN_CODE`, and `UNRECORDED_MARKER`. The default blocking list is empty, so the process exits 0 unless a code is named in `--block`, in `ctxpack.toml` under `[verify] block`, or in the contract's `blocking_codes`. `ONE_WAY_PATH_TOUCHED` still blocks when the list omits it, unless the pull-request body has `one-way-ack:` and a `verified-sha:` that prefixes the head commit.
+The check flags path problems and claim problems. Codes include `ONE_WAY_PATH_TOUCHED`, `STALE_IDENTIFIER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, `SUPERSEDED_STILL_IN_CODE`, `SUPERSEDED_REASSERTED`, `UNRECORDED_MARKER`, `MILESTONE_UNRECORDED`, and `LEDGER_UNAVAILABLE`. The default blocking list is empty, so the process exits 0 unless a code is named in `--block`, in `ctxpack.toml` under `[verify] block`, or in the contract's `blocking_codes`. `ONE_WAY_PATH_TOUCHED` still blocks when the list omits it, unless the pull-request body has `one-way-ack:` and a `verified-sha:` that prefixes the head commit. `SUPERSEDED_REASSERTED` reports when added code, a commit message, or the pull-request body restates a superseded or retracted fact. With `--ledger-dir` omitted, that check reads `.claude/ctx` from the named base commit. `--ci` emits `LEDGER_UNAVAILABLE` and fails when that ledger is missing or unreadable. `MILESTONE_UNRECORDED` runs only when the contract sets `require_milestone_capture` to true: a `Milestone:` commit that changes non-doc code and has no `Decision:`, `Rejected:`, or `Supersedes:` line then fails the check.
 
 Verify does not run the program. It does not catch logic bugs or runtime bugs.
 
@@ -56,7 +56,7 @@ Cursor cloud agents are partial. `preCompact` and `stop` checkpoint when the tra
 - That `preCompact` changes the summary Cursor builds. The hook checkpoints. It does not edit the summary.
 - Support for any harness other than Claude Code, Codex, the Cursor surfaces named above, and the explicit generic spec.
 - That `ctxpack verify` finds logic bugs or runtime bugs.
-- That unmarked decisions in free prose are captured.
+- That unmarked decisions in free prose are captured. A contract can require a marker on a milestone commit. It does not capture a decision the commit never wrote down.
 
 Files under `paper/` and result files under `ctxpack/benchmarks/**/results/` are research records. This README does not repeat their numbers. Those numbers are not product claims.
 

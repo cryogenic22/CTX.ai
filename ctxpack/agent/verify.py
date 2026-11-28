@@ -15,10 +15,13 @@ writes nothing. The CLI appends a findings log only when
 Exit status is 0 unless a finding's code is in the blocking list. The
 list comes from ``--block``, then ``ctxpack.toml`` ``[verify] block``,
 then the contract's ``blocking_codes``. The default list is empty
-(report-only). ``ONE_WAY_PATH_TOUCHED`` is the exception: it blocks
-even when the list omits it, unless the PR body has ``one-way-ack:``
-and a ``verified-sha:`` that prefixes head. A contract or git error
-exits 2 from the CLI.
+(report-only). ``ONE_WAY_PATH_TOUCHED`` blocks even when the list omits
+it, unless the PR body has ``one-way-ack:`` and a ``verified-sha:``
+that prefixes head. ``LEDGER_UNAVAILABLE`` blocks when ``--ci`` emits
+it. ``MILESTONE_UNRECORDED`` blocks when the contract asks for milestone
+capture and a commit trips it. A contract or git error exits 2 from the
+CLI. When ``--ledger-dir`` is omitted, facts are read from the named
+base commit's ``.claude/ctx``.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -37,6 +41,10 @@ from typing import Any, Iterable, Mapping, Sequence
 from ..core.model import KeyValue
 from ..core.parser import parse
 from .conflict_lint import lint_decisions
+from .diff_text import added_by_path
+from .ledger_at import prepare_ledger
+from .milestone import milestone_shas
+from .reassert import reassert_hits
 from .contract import (
     FINDING_CODES,
     ContractError,
@@ -55,8 +63,11 @@ SEVERITY = {
     "ATTESTATION_SHA_MISMATCH": "error",
     "CONSTRAINT_CONFLICT": "warning",
     "CONTRACT_RULE_VIOLATION": "error",
+    "LEDGER_UNAVAILABLE": "error",
+    "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
     "STALE_IDENTIFIER": "warning",
+    "SUPERSEDED_REASSERTED": "warning",
     "SUPERSEDED_STILL_IN_CODE": "warning",
     "UNRECORDED_MARKER": "warning",
     "UNVERIFIED_CLAIM": "warning",
@@ -208,6 +219,7 @@ class _Fact:
     texts: tuple[str, ...]
     source: str
     superseded: bool
+    retracted: bool
     live: bool
     successor_text: str
 
@@ -248,6 +260,7 @@ def verify(
     ledger_dir: str | os.PathLike[str] | None = None,
     block: Sequence[str] | None = None,
     max_findings: int = MAX_FINDINGS,
+    ci: bool = False,
 ) -> VerifyReport:
     """Verify ``range_spec`` (``A..B`` or ``A...B``) against the ledger and contract.
 
@@ -268,66 +281,239 @@ def verify(
     head = git.rev_parse(head_rev)
     loaded = _load_contract(contract)
     blocking = _resolve_block(root, block, loaded)
-    ledger = Path(ledger_dir) if ledger_dir is not None else root / ".claude/ctx"
-    facts = _load_facts(ledger)
-    # One merge-base for the diff and for stale identifiers. Commit
-    # messages stay on the named base (``git log base..head``).
+    ledger, problem, cleanup = prepare_ledger(git, root, base, ledger_dir, ci)
+    try:
+        return _report(
+            range_spec, root, git, base, head, loaded, blocking,
+            ledger, problem, ledger_dir, ci, pr_body, pr_body_label,
+            max_findings)
+    finally:
+        if cleanup is not None:
+            shutil.rmtree(os.fspath(cleanup), ignore_errors=True)
+
+
+def _report(
+    range_spec: str,
+    root: Path,
+    git: GitRepo,
+    base: str,
+    head: str,
+    loaded: TaskContract | None,
+    blocking: tuple[str, ...],
+    ledger: Path,
+    problem: str,
+    ledger_dir: str | os.PathLike[str] | None,
+    ci: bool,
+    pr_body: str | None,
+    pr_label: str,
+    max_findings: int,
+) -> VerifyReport:
+    """Findings for one range. ``problem`` is empty or a ledger gap."""
+    if problem == "unreadable" and not ci and ledger_dir is None:
+        raise VerifyError("cannot read the base ledger")
+    facts, problem = _facts_or_problem(ledger, ci, problem)
     effective_base = git.merge_base(base, head) or base
     commits = git.commits(base, head)
     changed = git.changed(effective_base, head)
     trees = {effective_base: git.tree(effective_base), head: git.tree(head)}
-    blobs = _BlobCache(git)
+    findings = _all_findings(
+        git, root, base, head, effective_base, commits, changed, trees,
+        facts, problem, ledger, loaded, pr_body, pr_label)
+    return _pack(
+        range_spec, base, head, findings, blocking, pr_body, loaded,
+        max_findings)
 
+
+def _facts_or_problem(
+    ledger: Path,
+    ci: bool,
+    problem: str,
+) -> tuple[list[_Fact], str]:
+    """Load facts, or keep ``problem`` when the ledger cannot be used."""
+    if problem:
+        return [], problem
+    try:
+        return _load_facts(ledger), ""
+    except (VerifyError, UnicodeError, OSError):
+        if ci:
+            return [], "unreadable"
+        raise
+
+
+def _all_findings(
+    git: GitRepo,
+    root: Path,
+    base: str,
+    head: str,
+    effective_base: str,
+    commits: list[tuple[str, str]],
+    changed: list[str],
+    trees: dict[str, set[str]],
+    facts: list[_Fact],
+    problem: str,
+    ledger: Path,
+    loaded: TaskContract | None,
+    pr_body: str | None,
+    pr_label: str,
+) -> list[Finding]:
+    blobs = _BlobCache(git)
     findings: list[Finding] = []
-    marked = _collect_markers(commits, pr_body, pr_body_label)
-    findings.extend(_unrecorded(marked, facts, ledger))
+    if problem:
+        findings.append(_ledger_gap(problem))
+    readable = ledger if not problem else ledger.with_name(ledger.name + "-gap")
+    marked = _collect_markers(commits, pr_body, pr_label)
+    findings.extend(_unrecorded(marked, facts, readable))
     findings.extend(_stale(facts, git, effective_base, head, trees))
     findings.extend(_superseded_in_code(facts, changed, blobs, head))
-    findings.extend(_conflicts(marked, facts, ledger, changed, root))
+    findings.extend(_reasserted(
+        facts, git, effective_base, head, commits, pr_body, pr_label))
+    findings.extend(_milestone_rows(loaded, commits, git))
+    findings.extend(_conflicts(marked, facts, readable, changed, root))
+    findings.extend(_body_findings(
+        pr_body, pr_label, loaded, head, git, base, changed, blobs))
+    return findings
+
+
+def _body_findings(
+    pr_body: str | None,
+    pr_label: str,
+    loaded: TaskContract | None,
+    head: str,
+    git: GitRepo,
+    base: str,
+    changed: list[str],
+    blobs: _BlobCache,
+) -> list[Finding]:
+    findings: list[Finding] = []
     if pr_body is None and loaded is not None:
-        if loaded.require_attestation_sha:
-            findings.append(_finding(
-                "ATTESTATION_SHA_MISMATCH", pr_body_label,
-                "attestation SHA does not match head",
-                "missing", None))
-        if loaded.require_test_evidence:
-            findings.append(_finding(
-                "UNVERIFIED_CLAIM", pr_body_label,
-                "claim lacks required test evidence",
-                "missing", None))
-        if loaded.require_verifier_evidence:
-            findings.append(_finding(
-                "VERIFIER_EVIDENCE_MISSING", pr_body_label,
-                "verifier evidence is missing",
-                "missing", None))
+        findings.extend(_missing_body(loaded, pr_label))
     elif pr_body is not None:
-        findings.extend(_attestation(
-            pr_body, head, loaded, pr_body_label, git, base))
-        findings.extend(_claims(pr_body, loaded, pr_body_label))
-        if loaded is not None and loaded.require_verifier_evidence:
-            findings.extend(_verifier_evidence(
-                pr_body, head, loaded, pr_body_label))
+        findings.extend(_present_body(
+            pr_body, pr_label, loaded, head, git, base))
     if loaded is not None:
         findings.extend(_contract_rules(loaded, changed, blobs, base, head))
         findings.extend(_version_pins(loaded, changed, blobs, head))
         findings.extend(_one_way_paths(loaded, changed))
+    return findings
 
+
+def _missing_body(loaded: TaskContract, label: str) -> list[Finding]:
+    rows: list[Finding] = []
+    if loaded.require_attestation_sha:
+        rows.append(_finding(
+            "ATTESTATION_SHA_MISMATCH", label,
+            "attestation SHA does not match head", "missing", None))
+    if loaded.require_test_evidence:
+        rows.append(_finding(
+            "UNVERIFIED_CLAIM", label,
+            "claim lacks required test evidence", "missing", None))
+    if loaded.require_verifier_evidence:
+        rows.append(_finding(
+            "VERIFIER_EVIDENCE_MISSING", label,
+            "verifier evidence is missing", "missing", None))
+    return rows
+
+
+def _present_body(
+    pr_body: str,
+    pr_label: str,
+    loaded: TaskContract | None,
+    head: str,
+    git: GitRepo,
+    base: str,
+) -> list[Finding]:
+    rows: list[Finding] = []
+    rows.extend(_attestation(pr_body, head, loaded, pr_label, git, base))
+    rows.extend(_claims(pr_body, loaded, pr_label))
+    if loaded is not None and loaded.require_verifier_evidence:
+        rows.extend(_verifier_evidence(pr_body, head, loaded, pr_label))
+    return rows
+
+
+def _pack(
+    range_spec: str,
+    base: str,
+    head: str,
+    findings: list[Finding],
+    blocking: tuple[str, ...],
+    pr_body: str | None,
+    loaded: TaskContract | None,
+    max_findings: int,
+) -> VerifyReport:
     ordered = _dedupe_sort(findings)
+    milestone = loaded is not None and loaded.require_milestone_capture
     effective = _effective_blocking(
-        blocking, ordered, pr_body, head)
+        blocking, ordered, pr_body, head, milestone=milestone)
     exit_code = 1 if any(row.code in effective for row in ordered) else 0
     dropped = max(0, len(ordered) - max_findings)
-    kept = tuple(ordered[:max_findings])
     return VerifyReport(
         range_spec=range_spec,
         base=base,
         head=head,
-        findings=kept,
+        findings=tuple(ordered[:max_findings]),
         blocking=effective,
         exit_code=exit_code,
         contract=loaded.name if loaded is not None else None,
         dropped=dropped,
     )
+
+
+def _ledger_gap(problem: str) -> Finding:
+    return _finding(
+        "LEDGER_UNAVAILABLE", ".claude/ctx",
+        "ledger is missing or unreadable", problem, None)
+
+
+def _reasserted(
+    facts: Sequence[_Fact],
+    git: GitRepo,
+    base: str,
+    head: str,
+    commits: Sequence[tuple[str, str]],
+    pr_body: str | None,
+    label: str,
+) -> list[Finding]:
+    diff = git.diff_bytes(base, head).decode("utf-8", "replace")
+    diff = diff.replace("\r\n", "\n").replace("\r", "\n")
+    surfaces = list(added_by_path(diff))
+    for sha, message in commits:
+        surfaces.append((sha, _unfenced(message)))
+    if pr_body is not None:
+        surfaces.append((label, _unfenced(pr_body)))
+    hits = reassert_hits(_retired_rows(facts), surfaces)
+    return [_finding(
+        "SUPERSEDED_REASSERTED", hit.location,
+        "pull request re-asserts a superseded or retracted fact",
+        hit.term, hit.fact_id or None) for hit in hits]
+
+
+def _retired_rows(facts: Sequence[_Fact]) -> list[tuple[str, str, str]]:
+    live = "\n".join(
+        text for fact in facts if fact.live for text in fact.texts)
+    rows: list[tuple[str, str, str]] = []
+    for fact in facts:
+        if not fact.superseded and not fact.retracted:
+            continue
+        cover = fact.successor_text if fact.superseded else live
+        rows.append((fact.fact_id, "\n".join(fact.texts), cover))
+    return rows
+
+
+def _milestone_rows(
+    loaded: TaskContract | None,
+    commits: Sequence[tuple[str, str]],
+    git: GitRepo,
+) -> list[Finding]:
+    if loaded is None or not loaded.require_milestone_capture:
+        return []
+    rows = [
+        (sha, message, tuple(git.commit_paths(sha)))
+        for sha, message in commits]
+    found = milestone_shas(rows, loaded.milestone_pattern)
+    return [_finding(
+        "MILESTONE_UNRECORDED", sha,
+        "milestone commit changes code without a decision marker",
+        "milestone", None) for sha in found]
 
 
 def render_json(report: VerifyReport) -> str:
@@ -385,6 +571,7 @@ def run_cli(args: argparse.Namespace) -> int:
             contract=getattr(args, "contract", None),
             ledger_dir=ledger_dir,
             block=block,
+            ci=bool(getattr(args, "ci", False)),
         )
         text = render_markdown(report) if args.format == "md" else render_json(report)
         sys.stdout.buffer.write(text.encode("utf-8"))
@@ -536,6 +723,17 @@ class GitRepo:
             if not raw:
                 continue
             names.append(raw.decode("utf-8").replace("\\", "/"))
+        return sorted(set(names))
+
+    def commit_paths(self, sha: str) -> list[str]:
+        """Paths this commit changes, including a parentless root commit."""
+        proc = self.run(
+            "diff-tree", "--no-commit-id", "--name-only", "-z",
+            "-r", "--root", "-m", sha)
+        names: list[str] = []
+        for raw in proc.stdout.split(b"\0"):
+            if raw:
+                names.append(raw.decode("utf-8").replace("\\", "/"))
         return sorted(set(names))
 
     def tree(self, rev: str) -> set[str]:
@@ -729,6 +927,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             texts=text_values,
             source=source,
             superseded=is_superseded,
+            retracted=bool(fid) and fid in retracted_ids and not is_superseded,
             live=not dropped,
             successor_text=successor_by_old.get(fid, ""),
         ))
@@ -1485,6 +1684,8 @@ def _effective_blocking(
     findings: Sequence[Finding],
     pr_body: str | None,
     head: str,
+    *,
+    milestone: bool = False,
 ) -> tuple[str, ...]:
     """Blocking codes, with one-way paths always blocking unless waived.
 
@@ -1501,6 +1702,11 @@ def _effective_blocking(
         codes.discard("ONE_WAY_PATH_TOUCHED")
     elif touched:
         codes.add("ONE_WAY_PATH_TOUCHED")
+    if any(row.code == "LEDGER_UNAVAILABLE" for row in findings):
+        codes.add("LEDGER_UNAVAILABLE")
+    if milestone and any(
+            row.code == "MILESTONE_UNRECORDED" for row in findings):
+        codes.add("MILESTONE_UNRECORDED")
     return tuple(sorted(codes))
 
 

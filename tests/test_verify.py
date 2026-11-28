@@ -258,8 +258,9 @@ def test_superseded_still_in_code(tmp_path: Path) -> None:
         ),
     )
     report = verify(f"{base}..{head}", repo=repo, ledger_dir=ledger)
-    row = _finding(report)
-    assert row.to_dict() == {
+    rows = [row for row in report.findings if row.code == "SUPERSEDED_STILL_IN_CODE"]
+    assert len(rows) == 1
+    assert rows[0].to_dict() == {
         "code": "SUPERSEDED_STILL_IN_CODE",
         "evidence": "legacy_hook",
         "fact_id": "a1a1a1a1a1a1a1a1",
@@ -267,6 +268,9 @@ def test_superseded_still_in_code(tmp_path: Path) -> None:
         "message": "superseded fact identifier still appears in a changed file",
         "severity": "warning",
     }
+    reasserted = [
+        row for row in report.findings if row.code == "SUPERSEDED_REASSERTED"]
+    assert [row.evidence for row in reasserted] == ["legacy_hook"]
 
 
 def test_constraint_conflict(tmp_path: Path) -> None:
