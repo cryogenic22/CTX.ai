@@ -34,14 +34,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install ctxpack 1.1.0 into an isolated venv
-        # Pin stays on the published 1.1.0 wheel. The pin moves to the
-        # next release once the pending verify fixes ship.
+      - name: Install ctxpack 1.2.0 into an isolated venv
+        # Pin is the wheel attached to the v1.2.0 GitHub Release.
+        # expected is the sha256 of that downloaded file.
         run: |
           set -euo pipefail
-          wheel="/tmp/ctxpack-1.1.0-py3-none-any.whl"
-          url="https://github.com/cryogenic22/CTX.ai/releases/download/v1.1.0/ctxpack-1.1.0-py3-none-any.whl"
-          expected="5a5ee753c65cf83a508dd51805fa8817d10835e8bcbea492eb8c8154d6372d1e"
+          wheel="/tmp/ctxpack-1.2.0-py3-none-any.whl"
+          url="https://github.com/cryogenic22/CTX.ai/releases/download/v1.2.0/ctxpack-1.2.0-py3-none-any.whl"
+          expected="5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12"
           curl -fsSL -o "${wheel}" "${url}"
           printf '%s  %s\n' "${expected}" "${wheel}" | sha256sum -c -
           python -m venv /tmp/ctx-venv
@@ -67,6 +67,7 @@ jobs:
             --range "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" \
             --pr-body /tmp/pr_body.md \
             --findings-log /tmp/ctx-findings.jsonl \
+            --ci \
             --format md \
             | tee "${GITHUB_STEP_SUMMARY}"
 
