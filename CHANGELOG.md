@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `ctxpack brief` appends a code map of the files touched in the ledger: top-level symbols and one-line signatures from the structural code graph. The map uses at most 20% of the brief budget (`--code-map-share`, or `[brief] code_map_share`) and reserves 10% (`--code-map-floor`, or `[brief] code_map_floor`) by shrinking the lowest-priority fact sections first. Open constraints and decisions are never dropped to fund it. The map drops whole files, lowest priority first. `--no-code-map` (or `[brief] code_map = false`) keeps the previous briefing.
+
 ### Fixed
 - `ctxpack verify` no longer emits `ATTESTATION_SHA_MISMATCH` when the stated SHA names the same change as the range head under a different commit id: a squash of that tree, a rebase that replays the same patch, or a merge commit versus the branch tip. A later commit that changes the patch, and a SHA that names a different change or does not resolve, still mismatch. Verifier evidence and the one-way waiver still require a hex prefix of the range head.
 

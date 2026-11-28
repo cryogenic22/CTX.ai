@@ -2127,6 +2127,22 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests:** `python3 scripts/check_version.py --tag v1.1.0` OK; `ruff check --select F ctxpack --exclude ctxpack/benchmarks` 0; `python3 scripts/check_mypy_ratchet.py` current=0 baseline=0; `lint-imports` 2 kept, 0 broken; `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1822 passed / 37 skipped / 57 deselected.
 - **Next:** review the PR. Do not merge it and do not push `v1.1.0` from this note.
 
+### 2026-11-28 — Cursor agent — budgeted code map on ctxpack brief
+
+- **Branch:** `cursor/brief-code-map-0c8e` off `origin/main` `fe75faf`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `ctxpack brief` appends a code map of ledger-touched Python and TS/TSX files. Symbols and one-line signatures come from `ctxpack.core.code`. The map cap is 0.2 of the budget (`--code-map-share` or `[brief] code_map_share`) and only room left after the existing facts, so decisions and constraints are not dropped to make room. Whole files drop lowest-priority first. `--no-code-map` and `[brief] code_map = false` keep the previous briefing. A missing code extra omits the section.
+- **Files:** `ctxpack/agent/code_map.py`, `ctxpack/agent/code_map_symbols.py`, `ctxpack/agent/brief.py`, `ctxpack/cli/main.py`, `ctxpack/integrations/mcp_server.py`, `tests/test_brief_code_map.py`, `tests/code/test_brief_code_map.py`, `SUPPORTED.md`, `CHANGELOG.md`, `docs/session-memory-onboarding.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1831 passed / 34 skipped / 57 deselected. `python3 -m pytest tests/code -q -m "not slow"` 318 passed (includes the new hash-seed brief test). Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` byte for byte. ruff F 0. `scripts/check_mypy_ratchet.py` current=0 baseline=0. `lint-imports` 2 kept, 0 broken.
+- **Pinned fixture:** unchanged. The synthetic replay sessions record no source files the map can read, so briefing bytes stay the same.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor agent — code map floor on long sessions
+
+- **Branch:** `cursor/brief-code-map-0c8e`. Not merged.
+- **What changed:** the code map now reserves `code_map_floor` (default 0.1) before lower-priority facts are kept. The share cap stays 0.2. Room is taken from files, then plan, then dead ends. Conflicts, open constraints, and decisions are not removed. A measured ledger of 24 constraints, 48 decisions, and 36 Python/TS files at budget 12000 went from 725 map characters (floor 0) to 1126 (default floor). The next file did not fit whole, so the map stops 74 characters under the 1200-character floor. Replay `expected.json` is unchanged.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` 1832 passed / 34 skipped / 57 deselected. Replay bytes match. ruff F 0. mypy current=0 baseline=0.
+- **Next:** review the PR. Do not merge it from this note.
+
 ### 2026-11-28 — Cursor agent — attestation SHA match and verify corpus v2
 
 - **Branch:** `cursor/verify-attestation-corpus-7c4d` off `origin/main`. Not merged. Does not take the capture-fidelity owner role.
@@ -2141,3 +2157,10 @@ or untracked document state belongs in the release manifest by implication.
 - **Branch:** `cursor/verify-attestation-corpus-7c4d`. CI run `46149485782`: `test (windows-latest py3.10)` and `test (windows-latest py3.13)` failed; `ci-required` failed because those jobs failed. Other cells were green.
 - **Cause:** `test_corpus_table_is_stable_across_hash_seeds` wrote the table through text-mode stdout. On Windows that pipe is CRLF, so the byte check for a carriage return failed. The scored cases matched (1 failed, 1820 passed on that job).
 - **Fix:** the child writes `sys.stdout.buffer` UTF-8, the same pattern as `test_determinism_across_hash_seeds`. Corpus cases and the preregistered results file are unchanged.
+
+### 2026-11-28 — Cursor agent — merge main into the code map branch
+
+- **Branch:** `cursor/brief-code-map-0c8e`. Not merged.
+- **What changed:** merged `origin/main` (`600caba`, including the squash of PR #45 at `223d1ea`) into the code map branch. Conflicts were only `CHANGELOG.md` and `AGENT_COORDINATION.md`. Both Unreleased notes and both handoffs are kept. `docs/session-memory-onboarding.md` auto-merged with the code map paragraph and the verify-era wording. PR #44 is still open and is not in this merge.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow"` 2160 passed / 35 skipped / 57 deselected. Replay report matches `expected.json`. Hash-seed brief tests and `test_corpus_table_is_stable_across_hash_seeds` passed.
+- **Next:** wait for CI. Do not merge from this note.

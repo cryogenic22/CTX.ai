@@ -101,9 +101,15 @@ or a withdrawal. It does not restate the old fact as the current decision.
   is `ctxpack brief`, `ctxpack.brief()`, and MCP `ctx/brief`. Order is
   conflicts and changed choices, open constraints, decisions, dead ends,
   plan progress when `plan.md` or `plan.json` is in the ledger, then file
-  names. A fact that does not fit is omitted whole, and the last line
-  names how many of each kind were omitted. Set `[brief]` `budget`,
-  `unit` (`chars` or `tokens`), and `priority` in `ctxpack.toml`.
+  names, then a code map of the touched Python and TypeScript files
+  (top-level symbols and one-line signatures, at most 20% of the
+  budget, with 10% reserved from lower-priority facts, never from
+  open constraints or decisions, whole files dropped lowest-priority
+  first). A fact that does
+  not fit is omitted whole, and the last line names how many of each
+  kind were omitted. `ctxpack brief --no-code-map` leaves the map out.
+  Set `[brief]` `budget`, `unit` (`chars` or `tokens`), `priority`,
+  `code_map`, `code_map_share`, and `code_map_floor` in `ctxpack.toml`.
   `ctxpack brief --ack` adds a `CTX-Ack:` line to echo back;
   `ctxpack ack check --token T` reports whether a later transcript turn
   or commit body contains it. Need the full ledger? `ctxpack session resume` (or MCP
