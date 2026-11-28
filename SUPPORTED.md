@@ -106,6 +106,13 @@ tree:
 - Python `ctxpack.brief(...)`, which calls `ctxpack.agent.brief.brief`
 - MCP `ctx/brief`
 - CLI `ctxpack ack check --token T` for the delivery acknowledgement
+- CLI `ctxpack prompt-wrap` for the orchestrator block (brief, omission
+  ids, ledger head). The code map is off in that block.
+- CLI `ctxpack commit-ledger` to commit the ledger directory
+- CLI `ctxpack status` to list recent hook failures
+
+Cloud-agent launch and reply injection is the orchestrator's job.
+`docs/orchestrator.md` is the protocol.
 
 The same ledger and the same arguments produce the same markdown from
 the CLI, the Python function, and the MCP tool when ack is off. The

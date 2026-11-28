@@ -37,6 +37,7 @@ from ..core.serializer import serialize
 from .capture_config import CaptureConfig, load_capture_config
 from .ledger import (
     UnsafeSessionId,
+    append_text,
     atomic_write_text,
     ctx_path as ledger_ctx_path,
     gist_path as ledger_gist_path,
@@ -46,6 +47,7 @@ from .ledger import (
     matching_stems,
     read_session_document,
     stem_on_disk,
+    rewrite_text,
     write_stem,
     _kind_of,
     _kv,
@@ -416,28 +418,6 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
     events_path = os.path.join(out_dir, "events.jsonl")
     sid = parsed.session_id
 
-    # Split the existing file around this session's previous block so the
-    # regenerated block lands in the same position (other sessions' rows
-    # are preserved byte-for-byte, order untouched).
-    before: list = []
-    after: list = []
-    target = before
-    if os.path.exists(events_path):
-        with open(events_path, encoding="utf-8") as f:
-            for line in f:
-                raw = line.rstrip("\n")
-                if not raw.strip():
-                    continue
-                try:
-                    row_sid = json.loads(raw).get("session")
-                except json.JSONDecodeError:
-                    target.append(raw)  # unparseable line: keep in place
-                    continue
-                if row_sid == sid:
-                    target = after  # drop old block; regenerating below
-                    continue
-                target.append(raw)
-
     def _field(entity, key: str) -> str:
         return next((f.value for f in entity.fields if f.key == key), "")
 
@@ -520,15 +500,39 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
     ev("retrieval", ledger_reads=parsed.stats.ledger_reads,
        transcript_greps=parsed.stats.transcript_greps)
 
-    parts: list[str] = []
-    for raw in before:
-        parts.append(raw + "\n")
-    for row in rows:
-        parts.append(json.dumps(row) + "\n")
-    for raw in after:
-        parts.append(raw + "\n")
-    atomic_write_text(events_path, "".join(parts))
+    def _merge(current: str) -> str:
+        before, after = _split_event_text(current, sid)
+        return _join_event_lines(before, rows, after)
+
+    rewrite_text(events_path, _merge)
     return len(rows)
+
+
+def _split_event_text(current: str, sid: str) -> tuple[list[str], list[str]]:
+    """Lines before and after this session's block. Other lines stay raw."""
+    before: list[str] = []
+    after: list[str] = []
+    target = before
+    for raw in current.split("\n"):
+        if not raw.strip():
+            continue
+        try:
+            row_sid = json.loads(raw).get("session")
+        except json.JSONDecodeError:
+            target.append(raw)
+            continue
+        if row_sid == sid:
+            target = after
+            continue
+        target.append(raw)
+    return before, after
+
+
+def _join_event_lines(before: list[str], rows: list, after: list[str]) -> str:
+    parts = [raw + "\n" for raw in before]
+    parts.extend(json.dumps(row) + "\n" for row in rows)
+    parts.extend(raw + "\n" for raw in after)
+    return "".join(parts)
 
 
 def _literal_fidelity(corpus, ledger_text: str) -> "tuple[float, int, int]":
@@ -876,9 +880,9 @@ def run_checkpoint(
         **({"archive": True} if archive else {}),
         "stats": parsed.stats.to_dict(),
     }
-    with open(os.path.join(out_dir, "checkpoints.jsonl"), "a",
-              encoding="utf-8") as f:
-        f.write(json.dumps(journal_entry) + "\n")
+    append_text(
+        os.path.join(out_dir, "checkpoints.jsonl"),
+        json.dumps(journal_entry) + "\n")
 
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that

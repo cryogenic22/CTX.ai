@@ -41,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
         except BaseException as e:  # noqa: BLE001 — hooks must never fail the session
             print(f"ctxpack hook error (fail-open, session unaffected): {e}",
                   file=sys.stderr)
+            try:
+                from ..agent.hook_failures import record_argv_failure
+                record_argv_failure(args_list, e)
+            except Exception:
+                pass
             return 0
     return _run(args_list)
 
@@ -618,6 +623,9 @@ def _run(argv: list[str]) -> int:
         help="Append each finding to this JSONL path (implies recording). "
              "Relative paths are under --repo. Parent directories are created")
 
+    from .orchestrator import register_commands
+    register_commands(sub)
+
     args = ap.parse_args(argv)
 
     try:
@@ -673,6 +681,9 @@ def _run(argv: list[str]) -> int:
             return _cmd_ack(args)
         elif args.command == "verify":
             return _cmd_verify(args)
+        elif args.command in ("prompt-wrap", "commit-ledger", "status"):
+            from .orchestrator import dispatch
+            return dispatch(args)
     except ParseError as e:
         print(f"Parse error: {e}", file=sys.stderr)
         return 1
@@ -1662,9 +1673,14 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                 # TM-14: hook stderr is a diagnostic channel the
                 # scanners never see — stable code + bounded category
                 # only, never the message payload or a class name a
-                # caller can mint (TC-17)
+                # caller can mint (TC-17). The same bounded row is
+                # appended to hook-failures.jsonl.
                 print("ctxpack checkpoint failed: checkpoint_failed "
                       f"({classify_exception(e)})", file=sys.stderr)
+                from ..agent.hook_failures import record_hook_failure
+                record_hook_failure(
+                    out_dir, event=str(args.event), code="checkpoint_failed",
+                    exc=e, session=_session_id())
         if harness == "cursor" and packed and project_dir:
             _refresh_cursor_brief_rule(project_dir, out_dir)
         return 0
@@ -1760,6 +1776,11 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     # ctxpack.core.states.Delivery.
     receipt_sid = (_session_id() if harness == "cursor"
                    else str(payload.get("session_id", "")))
+    if outcome == FAILED:
+        from ..agent.hook_failures import record_hook_failure
+        record_hook_failure(
+            out_dir, event=str(args.event), code=error or "hook_error",
+            exc=exc, session=receipt_sid)
     record_injection(out_dir, session_id=receipt_sid,
                      context=gist, outcome=outcome, error=error,
                      exc=exc, gap_warning=bool(warning),
