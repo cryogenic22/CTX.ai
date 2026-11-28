@@ -37,6 +37,7 @@ that duplicates the ledger becomes a second, sloppy memory; keep it thin.
 
 ## Current Repo State
 
+- **2026-11-28 cloud agent:** `cursor/orchestrator-ledger-lock-09a8` off `1d3406e7` (orchestrator prompt block, ledger lock, hook-failure file). Not merged. Does not take the capture-fidelity owner role.
 - **Branch:** `capture-fidelity` (contains the complete `feat/literals-ledger` lineage; do NOT merge the two independently — the eventual release is ONE audited PR from the corrected descendant into remote `main`)
 - **Last green tests:** 2026-09-06 — **full non-slow suite 1905 passed / 35 skipped / 57 deselected in ~41s** (`python -m pytest tests/ -q -m "not slow"`); capability-registry gate OK; claims gate OK (24 warn-only doc warnings, none in touched files); `git diff --check 9275352..HEAD` clean. Prior: 2026-07-30 — **1684 passed / 35 skipped / 57 deselected in 60s**. NOTE for reviewers: a bare `pytest tests/` appears to hang on this machine at ~24%. It is not a hang — `tests/test_codebase.py` is `@pytest.mark.slow` and `skipif(not SCRIPTIVA_ROOT.exists())`, and `C:/Users/kapil/Scriptiva_SCA` DOES exist here, so it walks a large external repo. Pre-existing and environment-dependent; the non-slow sweep is this repo's convention (see the `04e5bde` handoff). Earlier affected-area sweep: 344 passed / 0 failed (`-k "checkpoint or lint or session or scorecard or dashboard or backfill or gist or cli or mcp or transcript or state or oracle or telemetry"`), incl. 21 new state-algebra property tests, 20 trust-telemetry tests, 26 H-4 oracle tests. Full suite not re-run for this packet. Historic: main — 184 passed / 6 product-gated skips across fork/resume/rank/DAG/session-reader/negation/determinism/token/claims/compactbench/fixture-privacy suites, capability-registry + claims gates green; parked (`feat/fork-surfacing-parked` @ `57321b9`) — 162 passed / 1 skipped incl. negation + determinism gates (2026-07-12, post-re-review remediation)
 - **Active owner:** Claude Code (2026-09-06, capture-fidelity reconstruction)
@@ -2181,6 +2182,20 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests:** `python3 -m pytest tests/ -q` with the code extra installed: 2172 passed / 95 skipped. Replay report for `tests/fixtures/replay/synthetic-l1` matches `expected.json` (10630 bytes). `tests/test_p0_trust_repairs.py`, `tests/test_negation_preservation.py`, `tests/test_brief_code_map.py`, `tests/test_cursor_hooks.py`, and `tests/test_transcript_adapters.py`: 46 passed. ruff F 0. mypy current=0 baseline=0. `lint-imports` 2 kept, 0 broken. Claims gate OK (13 warnings, none new in README).
 - **Next:** wait for CI. Do not merge from this note.
 
+### 2026-11-28 — Cursor cloud agent — orchestrator block, ledger lock, hook failures
+
+- **Branch:** `cursor/orchestrator-ledger-lock-09a8` off `1d3406e7`. Not merged. Does not take the capture-fidelity owner role.
+- **What changed:** `ctxpack prompt-wrap` prints a stable block (banner, ledger head hash, sorted omission ids, brief with the code map off). `ctxpack commit-ledger` commits only the ledger directory. The message is `ctxpack: commit ledger` plus `Ledger-Head`. `ctxpack status` prints the tail of `hook-failures.jsonl`. `events.jsonl` read-modify-write and the checkpoint journal append take `ctxpack.agent.filelock` (`fcntl` on POSIX, `msvcrt` on Windows, 5 second wait, `LedgerLockTimeout` on stderr). Hooks stay fail-open and append a bounded row (no exception text). Protocol: `docs/orchestrator.md`.
+- **Tests:** `python3 -m pytest tests/ -q -m "not slow" --ignore=tests/code` with the code extra installed: 1866 passed, 1 failed, 37 skipped, 57 deselected in 30.83s. The failure is `tests/test_verify_corpus_v2.py::test_corpus_commit_predates_results_when_present`. `8c417ccd` is in this clone via `origin/cursor/verify-attestation-corpus-7c4d` and is not an ancestor of `1d3406e7` or this branch. The test skips when that object is absent. Collected tests: 1904 on this branch, 1892 on `1d3406e7` (delta +12). Replay of `tests/fixtures/replay/synthetic-l1` matches `expected.json` (10630 bytes). Lock probe in that session: unlocked rewrite kept 1 of 4 lines (`row-0`); locked rewrite kept `row-0` through `row-3`. ruff F 0. mypy current=0 baseline=0. lint-imports 2 kept, 0 broken. claims OK (13 warnings, none in `docs/orchestrator.md`). capability registry OK. doc-privacy OK.
+- **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — Windows replace retry
+
+- **Branch:** `cursor/orchestrator-ledger-lock-09a8`. CI run `46169117412`: `test (windows-latest py3.13)` failed; `ci-required` failed because that job failed. Other cells were green, including replay-byte-pin.
+- **Cause:** `test_unlocked_rewrite_loses_lines_and_locked_rewrite_keeps_them` with the lock switch off. Four processes replaced `events.jsonl` at once. Windows returned `PermissionError` (WinError 5) from `os.replace`. The locked run did not get that far.
+- **Fix:** `_replace_file` retries that replace up to 40 times. The temp file's bytes do not change, so a retry still publishes the snapshot that was read. The lock remains what keeps every line.
+- **Tests:** `python3 -m pytest tests/test_ledger_lock.py tests/test_ledger_hardening.py tests/test_fact_substrate.py -q` 27 passed. ruff F 0.
+
 ### 2026-11-28 — Cursor cloud agent — required CTX Verify check
 
 - **Branch:** `cursor/ctx-verify-required-94a4` off `origin/main` `1d3406e`. Not merged. Does not take the capture-fidelity owner role.
@@ -2194,3 +2209,8 @@ or untracked document state belongs in the release manifest by implication.
 - **What changed:** `.ctx/contract.json` `blocking_codes` is now `ATTESTATION_SHA_MISMATCH`, `CONSTRAINT_CONFLICT`, `STALE_IDENTIFIER`, `SUPERSEDED_STILL_IN_CODE`, and `VERIFIER_EVIDENCE_MISSING`. `UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`, `CONTRACT_RULE_VIOLATION`, and `VERSION_PIN_DRIFT` stay out of that list. Reasons are in `docs/verify-ci.md`. The 1.1.0 wheel has no finding code for a missing or unreadable ledger. An unreadable ledger file exits 2. A missing ledger directory loads no facts.
 - **Wheel replay of merged PRs with that contract and each PR head's ledger:** #42 `fe75faf...55665f5` exit 0, no findings. #43 `600caba...2f573a5` exit 1, blocking `ATTESTATION_SHA_MISMATCH` evidence `b0679ad20aead51897e802bf2a260fdd7a7463f1`. #44 `61511d0...766c8b5` exit 0, one non-blocking `ONE_WAY_PATH_TOUCHED` on `tests/test_public_surface.py`. #45 `fe75faf...6cf4d59` exit 0, no findings.
 - **Next:** review the PR. Do not merge it from this note.
+
+### 2026-11-28 — Cursor cloud agent — merge main for required verify
+
+- **Branch:** `cursor/orchestrator-ledger-lock-09a8`. Merged `origin/main` `d20831c` (PR #46, required `CTX Verify / verify`). The only conflict was `AGENT_COORDINATION.md`. Both handoffs are kept.
+- **Next:** update the PR body so `verified-sha` prefixes this merge commit, then wait for CI. Do not merge from this note.
