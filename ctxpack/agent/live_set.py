@@ -13,15 +13,21 @@ applied. A unique prefix is not treated as a match.
 
 Staleness (until plan milestone tracking lands) is an input, not a
 clock. ``done_milestones`` names milestones or steps that are done.
-A fact is stale only when every milestone/step scope in its text is
-in that set and it has at least one such scope:
+A fact is stale only when it is explicitly scoped and every such
+scope is in that set. A mention of a milestone is not a scope.
+Explicit scope is one of:
 
-- ``until|during|in|for|within|scoped to <milestone|step> <id>``
+- ``Constraint (M3 only):`` / ``Decision (milestone 3 only):`` /
+  ``(step 4 only)`` before the colon
+- a ``Scope:`` field on the fact (a ``Scope:`` line binds to the
+  nearest preceding Decision or Constraint in the same turn)
+- ``until|during|scoped to <milestone|step> <id>``
 - ``<milestone|step> <id> will``
 
-Ids are compared case-insensitively. A leading ``milestone`` / ``step``
-word is stripped, and ``m`` plus digits (``m4``) collapses to the
-digits. A fact with no scope marker is never stale. An empty
+``in``, ``for``, and ``within`` do not scope a fact. Ids are compared
+case-insensitively. A leading ``milestone`` / ``step`` word is
+stripped, and ``m`` plus digits (``m4``) collapses to the digits. A
+fact with no explicit scope is never stale. An empty
 ``done_milestones`` drops nothing, so ledgers that never declared a
 supersession or a done milestone render as they do today.
 """
@@ -46,9 +52,14 @@ _LEADING_MARKER_RE = re.compile(
     r"(?i)^(?:decision|conclusion|verdict|confirmed|constraint|invariant|"
     r"rejected|dead end)\s*:\s*")
 _SCOPE_RE = re.compile(
-    r"(?i)\b(?:until|during|in|for|within|scoped\s+to)\s+"
+    r"(?i)\b(?:until|during|scoped\s+to)\s+"
     r"(?:milestone|step)\s+([A-Za-z0-9][A-Za-z0-9._-]*)"
     r"|\b(?:milestone|step)\s+([A-Za-z0-9][A-Za-z0-9._-]*)\s+will\b")
+_PAREN_SCOPE_RE = re.compile(
+    r"(?i)\(\s*(?:"
+    r"(?:milestone|step)\s+([A-Za-z0-9][A-Za-z0-9._-]*)"
+    r"|m(\d+[A-Za-z0-9._-]*)"
+    r")\s+only\s*\)")
 _MILESTONE_PREFIX_RE = re.compile(r"^(?:milestone|step)\s+")
 
 _PRIMARY = {
@@ -69,6 +80,8 @@ class FactView:
     turn: int
     session: str = ""
     basis: str = ""
+    scope: str = ""
+    linked_fact_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -117,29 +130,42 @@ def normalize_milestone(token: str) -> str:
     return text
 
 
-def scope_ids(text: str) -> tuple[str, ...]:
-    """Milestone/step ids the text is scoped to, in first-seen order."""
+def _add_scope(found: list[str], seen: set[str], raw: str) -> None:
+    norm = normalize_milestone(raw)
+    if norm and norm not in seen:
+        seen.add(norm)
+        found.append(norm)
+
+
+def scope_ids(text: str, scope: str = "") -> tuple[str, ...]:
+    """Explicit milestone/step ids, field first, then left to right."""
     found: list[str] = []
     seen: set[str] = set()
+    if scope:
+        _add_scope(found, seen, scope)
+    hits: list[tuple[int, str]] = []
     for match in _SCOPE_RE.finditer(text or ""):
-        raw = match.group(1) or match.group(2) or ""
-        norm = normalize_milestone(raw)
-        if norm and norm not in seen:
-            seen.add(norm)
-            found.append(norm)
+        hits.append((match.start(), match.group(1) or match.group(2) or ""))
+    for match in _PAREN_SCOPE_RE.finditer(text or ""):
+        hits.append((match.start(), match.group(1) or match.group(2) or ""))
+    hits.sort(key=lambda item: (item[0], item[1]))
+    for _, raw in hits:
+        _add_scope(found, seen, raw)
     return tuple(found)
 
 
-def is_milestone_stale(text: str, done_milestones: Iterable[str]) -> bool:
-    """True when every scope in ``text`` is a done milestone or step."""
+def is_milestone_stale(
+    text: str, done_milestones: Iterable[str], scope: str = "",
+) -> bool:
+    """True when every explicit scope is a done milestone or step."""
     done = {normalize_milestone(item) for item in done_milestones}
     done.discard("")
     if not done:
         return False
-    scopes = scope_ids(text)
+    scopes = scope_ids(text, scope=scope)
     if not scopes:
         return False
-    return all(scope in done for scope in scopes)
+    return all(item in done for item in scopes)
 
 
 def choice_was(text: str) -> str:
@@ -230,6 +256,8 @@ def select_live_set(
                 turn=_as_int(fact.turn),
                 session=_clean(fact.session),
                 basis=_clean(fact.basis),
+                scope=_clean(fact.scope),
+                linked_fact_id=_clean(fact.linked_fact_id).lower(),
             )
 
     norm_edges: list[SupersessionEdge] = []
@@ -286,7 +314,7 @@ def select_live_set(
             continue
         if fid in dropped:
             continue
-        if is_milestone_stale(fact.text, done_milestones):
+        if is_milestone_stale(fact.text, done_milestones, scope=fact.scope):
             stale.append(fact)
             continue
         live.append(fact)
@@ -363,6 +391,8 @@ def live_set_from_records(
                 turn=turn,
                 session=session,
                 basis=_clean(row.get("basis")),
+                scope=_clean(row.get("scope")),
+                linked_fact_id=_clean(row.get("linked")).lower(),
             ))
         base = _clean(row.get("supersedes")).lower()
         if base and fid and base != fid:
@@ -481,6 +511,8 @@ def records_from_entities(entities: Iterable[Any], *, session: str = "") -> list
             "retracts": _efield(entity, "RETRACTS-FACT-ID").lower(),
             "retract_reason": _efield(entity, "REASON") if kind == "RETRACT" else "",
             "ambiguous": _efield(entity, "ID-AMBIGUOUS"),
+            "scope": _efield(entity, "SCOPE"),
+            "linked": _efield(entity, "LINKED-FACT-ID").lower(),
         })
     return out
 

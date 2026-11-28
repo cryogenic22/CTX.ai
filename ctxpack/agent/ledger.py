@@ -46,6 +46,7 @@ _KIND_PRIMARY_KEY = (
     ("CONSTRAINT", "RULE"),
     ("TOOL-BASH", "RAN"),
     ("DECISION", "DECISION"),
+    ("RATIONALE", "NOTE"),
     ("LITERAL", "VALUE"),
     ("ERROR", "MESSAGE"),
     ("TASK", "TASK"),

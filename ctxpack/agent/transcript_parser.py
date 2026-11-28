@@ -14,6 +14,10 @@ deterministic-extraction contract:
                    turns (agent-stated operating rules)
 - DECISION         decision-shaped sentences from assistant text
 - FAILED-APPROACH  dead ends the assistant declared
+- RATIONALE       a ``Rationale:`` line, linked to the nearest preceding
+                  Decision or Constraint in the same turn (see
+                  ``marker_bind``). ``Rejected:`` / ``Dead end:`` use the
+                  same link. A ``Scope:`` line sets that anchor's scope.
 - ERROR            tool results flagged is_error
 - FILE-*           one entity per file edited/written (edit counts, last turn)
 - TASK-*           TodoWrite / TaskCreate items with status
@@ -40,6 +44,7 @@ from .capture_config import (
     prepare_user_turn,
     strip_blocks,
 )
+from .marker_bind import RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN, scope_token
 from .transcript_adapters import load_transcript
 
 # ── Extraction patterns ──
@@ -64,7 +69,8 @@ _CONSTRAINT_RE = re.compile(
 # _prose_of) so quoted code spans can't trigger any extractor.
 _DECISION_MARKER_RE = re.compile(
     r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
-    r"(?:decision|conclusion|verdict|confirmed)(?:\*{1,2}|_{1,2})?\s*:"
+    r"(?:decision|conclusion|verdict|confirmed)(?:\*{1,2}|_{1,2})?"
+    + SCOPE_PAREN + r"\s*:"
 )
 _MARKER_WORD_RE = re.compile(r"(?i)(decision|conclusion|verdict|confirmed)")
 
@@ -90,7 +96,8 @@ def decision_marker(text: str) -> str:
 # prose is worse than asking sessions to mark them.
 _CONSTRAINT_MARKER_RE = re.compile(
     r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
-    r"(?:constraint|invariant)(?:\*{1,2}|_{1,2})?\s*:"
+    r"(?:constraint|invariant)(?:\*{1,2}|_{1,2})?"
+    + SCOPE_PAREN + r"\s*:"
 )
 
 # Deterministic decision-override path (conflict lint, ratified
@@ -272,7 +279,9 @@ def _is_marker_start(s: str) -> bool:
                 or _CONSTRAINT_MARKER_RE.match(p)
                 or _SUPERSEDES_MARKER_RE.match(p)
                 or _FAILED_MARKER_RE.match(p)
-                or _RETRACT_MARKER_RE.match(p))
+                or _RETRACT_MARKER_RE.match(p)
+                or RATIONALE_RE.match(p)
+                or SCOPE_LINE_RE.match(p))
 
 
 # A list item: the block-start set MINUS heading/quote/table. A wrapped list
@@ -352,6 +361,7 @@ class TranscriptStats:
     decisions: int = 0
     findings: int = 0            # subagent/workflow verdicts (feedback #5)
     failed_approaches: int = 0
+    rationales: int = 0
     errors: int = 0
     files_changed: int = 0
     tasks: int = 0
@@ -524,6 +534,9 @@ def _sentences(text: str) -> list[str]:
     for raw in _SENTENCE_SPLIT_RE.split(_join_soft_wraps(text)):   # C2
         s = raw.strip()
         if len(s) < 15:
+            # ``Scope: M3`` is a binding line, not a sentence. Keep it.
+            if s and SCOPE_LINE_RE.match(_prose_of(s)):
+                out.append(s)
             continue
         if len(s) <= 300:
             out.append(s)
@@ -532,7 +545,9 @@ def _sentences(text: str) -> list[str]:
             if (_DECISION_MARKER_RE.match(prose)
                     or _CONSTRAINT_MARKER_RE.match(prose)
                     or _FAILED_MARKER_RE.match(prose)
-                    or _RETRACT_MARKER_RE.match(prose)):
+                    or _RETRACT_MARKER_RE.match(prose)
+                    or RATIONALE_RE.match(prose)
+                    or SCOPE_LINE_RE.match(prose)):
                 out.append(s)
     return out
 
@@ -1023,6 +1038,9 @@ def parse_transcript(
             mine_text = not skip_assistant_text
             skip_assistant_text = False
             blocks = content if isinstance(content, list) else []
+            # Anchor persists across text blocks in this turn. See marker_bind.
+            anchor_name = ""
+            anchor_id = ""
             for blk in blocks:
                 if not isinstance(blk, dict):
                     continue
@@ -1086,6 +1104,30 @@ def parse_transcript(
                                      source_role=(
                                          factid.SourceRole.ASSISTANT.value))
                             continue
+                        if SCOPE_LINE_RE.match(prose):
+                            raw_scope = SCOPE_LINE_RE.match(sentence)
+                            payload = sentence[raw_scope.end():] if raw_scope else ""
+                            token = scope_token(payload)
+                            if token and anchor_name:
+                                _attach(anchor_name, "scope", token,
+                                        turn=turn, ts=ts)
+                            continue
+                        if RATIONALE_RE.match(prose):
+                            noted = strip_leading_list_marker(sentence)
+                            if len(noted) < 15:
+                                continue
+                            stats.rationales += 1
+                            rname = f"RATIONALE-{_short_hash(noted)}"
+                            _add(rname, {"note": noted, "turn": str(turn)},
+                                 turn=turn, ts=ts, salience=2.3,
+                                 fact=("RATIONALE", "", noted),
+                                 basis=factid.FactBasis.MARKER_STATED.value,
+                                 source_role=(
+                                     factid.SourceRole.ASSISTANT.value))
+                            if anchor_id:
+                                _attach(rname, "linked_fact_id", anchor_id,
+                                        turn=turn, ts=ts)
+                            continue
                         banked = strip_leading_list_marker(sentence)
                         if len(banked) < 15:
                             continue
@@ -1093,22 +1135,29 @@ def parse_transcript(
                             stats.constraints += 1
                             # full sentence, same as user-path constraints:
                             # truncation could sever a trailing negation
-                            _add(f"CONSTRAINT-{_short_hash(banked)}",
+                            cname = f"CONSTRAINT-{_short_hash(banked)}"
+                            _add(cname,
                                  {"rule": banked, "stated_turn": str(turn)},
                                  turn=turn, ts=ts, salience=3.0,
                                  fact=("CONSTRAINT", "", banked),
                                  basis=factid.FactBasis.MARKER_STATED.value,
                                  source_role=(
                                      factid.SourceRole.ASSISTANT.value))
+                            anchor_name = cname
+                            anchor_id = factid.fact_id("CONSTRAINT", banked)
                         elif _FAILED_MARKER_RE.match(prose):
                             stats.failed_approaches += 1
-                            _add(f"FAILED-APPROACH-{_short_hash(banked)}",
+                            fname = f"FAILED-APPROACH-{_short_hash(banked)}"
+                            _add(fname,
                                  {"note": banked, "turn": str(turn)},
                                  turn=turn, ts=ts, salience=2.2,
                                  fact=("FAILED-APPROACH", "", banked),
                                  basis=factid.FactBasis.MARKER_STATED.value,
                                  source_role=(
                                      factid.SourceRole.ASSISTANT.value))
+                            if anchor_id:
+                                _attach(fname, "linked_fact_id", anchor_id,
+                                        turn=turn, ts=ts)
                         elif _FAILED_RE.search(prose):
                             stats.failed_approaches += 1
                             _add(f"FAILED-APPROACH-{_short_hash(banked)}",
@@ -1136,6 +1185,8 @@ def parse_transcript(
                                  source_role=(
                                      factid.SourceRole.ASSISTANT.value))
                             last_decision_name = dname
+                            anchor_name = dname
+                            anchor_id = factid.fact_id("DECISION", banked)
                     # Verbatim identifiers stated in the assistant's reasoning
                     # (commit shas, PR #s, versions, paths, domain ids).
                     # Supersedes:/Retracted: lines are excluded — a fact_id

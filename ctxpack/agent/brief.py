@@ -21,8 +21,12 @@ Inside a kind, newest first. Ties break by record id ascending.
 Plan steps stay in file order.
 Near-duplicates (whitespace, case, punctuation) collapse before the
 budget runs; a collapsed duplicate is not a live fact and is not a
-budget drop. A fact that does not fit is omitted whole. When anything
-is omitted, the last line names the count per kind.
+budget drop. A fact that does not fit is omitted whole. The omission
+tail names that count per kind, except open constraints, which are
+named one line each. Dropped fact ids are listed, sorted, in a fixed
+480-character room. ``ctxpack session why <id>`` recalls one. A
+``Rationale:`` or ``Rejected:`` line that links to a shown decision
+or constraint is indented under that anchor when it fits.
 
 ``chars`` counts code points after ``\\n`` normalization. ``tokens``
 is the offline estimate in :func:`ctxpack.core.tokens.count_budget`.
@@ -44,6 +48,10 @@ from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
 from ..core.tokens import count_budget, normalize_newlines
+from .brief_links import place_linked, render_brief
+from .brief_omit import (
+    MANIFEST_HOLD_CHARS, count_clause, dropped_facts, render_tail,
+)
 from .code_map import (
     DEFAULT_CODE_MAP_FLOOR,
     DEFAULT_CODE_MAP_SHARE,
@@ -143,6 +151,8 @@ class _Item:
     turn: int
     text: str
     subtype: str = ""
+    parent_id: str = ""
+    link_role: str = ""
 
 
 @dataclass
@@ -516,13 +526,21 @@ def _collect_items(ledger_dir: str, *,
         kind = kind_of.get(fact.kind)
         if not kind or not (fact.text or "").strip():
             continue
+        parent = ""
+        role = ""
+        if kind == "dead_ends" and fact.linked_fact_id:
+            parent = fact.linked_fact_id
+            role = "rejected"
         items.append(_Item(
             kind=kind,
             record_id=fact.fact_id or fact.text,
             session_ord=_ord(fact.session),
             turn=fact.turn,
             text=fact.text.strip(),
+            parent_id=parent,
+            link_role=role,
         ))
+    items.extend(_rationale_items(records, _ord))
     items.extend(_plan_items(ledger_dir))
     for row in files:
         path = str(row.get("text") or "").strip()
@@ -536,6 +554,28 @@ def _collect_items(ledger_dir: str, *,
             text=path,
         ))
     return items, diagnostics
+
+
+def _rationale_items(records: Sequence[dict], ord_of) -> list[_Item]:
+    """Rationale rows. They render under the anchor, not as a section."""
+    items: list[_Item] = []
+    for row in records:
+        if str(row.get("kind") or "").upper() != "RATIONALE":
+            continue
+        text = str(row.get("text") or "").strip()
+        fid = str(row.get("fact_id") or "").strip().lower()
+        if not text or not fid:
+            continue
+        items.append(_Item(
+            kind="rationales",
+            record_id=fid,
+            session_ord=ord_of(str(row.get("session") or "")),
+            turn=int(row.get("turn") or 0),
+            text=text,
+            parent_id=str(row.get("linked") or "").strip().lower(),
+            link_role="rationale",
+        ))
+    return items
 
 
 def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
@@ -567,6 +607,8 @@ def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
                 "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
                 "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
+                "scope": _kv(section, "SCOPE"),
+                "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             }
             records.append(row)
             if kind == "FILE" and text:
@@ -703,22 +745,9 @@ def _diff(live: dict[str, int], shown: dict[str, int],
 
 def _notice(dropped: dict[str, int], budget: int, unit: str,
             priority: Sequence[str]) -> str:
-    parts: list[str] = []
-    for name in priority:
-        n = int(dropped.get(name, 0))
-        if n <= 0:
-            continue
-        singular, plural = _KIND_NOUNS[name]
-        word = singular if n == 1 else plural
-        parts.append(f"dropped {n} {word}")
-    joined = ", ".join(parts)
-    larger = budget * 2 if budget > 0 else DEFAULT_BRIEF_BUDGET
-    return (
-        f"Omitted by budget: {joined}. "
-        f"Run `ctxpack brief --budget {larger} --unit {unit}` "
-        f"or `ctxpack brief --format json` "
-        f"or inspect the ledger to fetch."
-    )
+    """Count line. Open constraints are named by :func:`render_tail`."""
+    return count_clause(
+        dropped, priority, _KIND_NOUNS, budget=budget, unit=unit)
 
 
 def _ack_block(token: str) -> str:
@@ -728,43 +757,11 @@ def _ack_block(token: str) -> str:
     )
 
 
-def _render(shown: Sequence[_Item], dropped: dict[str, int], *,
-            budget: int, unit: str, priority: Sequence[str],
-            include_notice: bool) -> str:
-    by_kind: dict[str, list[_Item]] = {name: [] for name in priority}
-    for item in shown:
-        if item.kind in by_kind:
-            by_kind[item.kind].append(item)
-    lines: list[str] = []
-    for kind in priority:
-        group = by_kind[kind]
-        if not group:
-            continue
-        lines.append(f"## {_SECTION_TITLES[kind]}")
-        if kind == "conflicts":
-            for subtype, title in _CONFLICT_SUBS:
-                sub = [item for item in group if item.subtype == subtype]
-                if not sub:
-                    continue
-                if title:
-                    lines.append(f"## {title}")
-                for item in sub:
-                    lines.append(item.text)
-        else:
-            for item in group:
-                body = item.text
-                if body.startswith(("- ", "_")):
-                    lines.append(body)
-                else:
-                    lines.append(f"- {body}")
-        lines.append("")
-    body = "\n".join(lines).rstrip("\n")
-    if include_notice and any(int(v) > 0 for v in dropped.values()):
-        notice = _notice(dropped, budget, unit, priority)
-        body = f"{body}\n{notice}" if body else notice
-    if body and not body.endswith("\n"):
-        body += "\n"
-    return normalize_newlines(body)
+def _render(shown: Sequence[_Item], tail: str, *,
+            priority: Sequence[str]) -> str:
+    """Section body plus the omission tail."""
+    return normalize_newlines(render_brief(
+        shown, priority, _SECTION_TITLES, _CONFLICT_SUBS, tail))
 
 
 def _dead_end_floor(unit: str) -> int:
@@ -816,12 +813,20 @@ def _with_dead_end_reserve(items: list[_Item], budget: int, unit: str,
 def _take(
     items: Sequence[_Item], assemble, limit: int, unit: str,
 ) -> list[_Item]:
-    """Add whole facts, in order, while the rendered text fits."""
+    """Add whole facts, in order, while the rendered text fits.
+
+    A rationale is taken only after its anchor. A rejected line can
+    still be taken alone and then renders in the dead-end section.
+    """
     picked: list[_Item] = []
+    ids: set[str] = set()
     for item in items:
+        if item.link_role == "rationale" and item.parent_id not in ids:
+            continue
         text, _, _ = assemble(picked + [item])
         if count_budget(text, unit) <= limit:
             picked.append(item)
+            ids.add(item.record_id)
     return picked
 
 
@@ -863,41 +868,88 @@ def _select(items: Sequence[_Item], assemble, budget: int, unit: str,
     return chosen
 
 
+def _assemble(shown, tail, *, live, priority, ack):
+    """Rendered text, shown counts, and dropped counts for one selection."""
+    shown_counts = _counts(shown, priority)
+    dropped = _diff(live, shown_counts, priority)
+    body = _render(shown, tail, priority=priority)
+    text = body + ack if ack else body
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return normalize_newlines(text), shown_counts, dropped
+
+
+def _floor_ids(items: Sequence[_Item], budget: int, unit: str) -> set[str]:
+    """Dead ends the minimum-share rule put ahead of decisions."""
+    if budget < _dead_end_floor(unit):
+        return set()
+    found: list[str] = []
+    for item in items:
+        if item.kind != "dead_ends":
+            continue
+        found.append(item.record_id)
+        if len(found) == 2:
+            break
+    return set(found)
+
+
+def _tail_for(items, chosen, budget, unit, priority, live, hold: int) -> str:
+    _, _, dropped = _assemble(
+        chosen, "", live=live, priority=priority, ack="")
+    constraints, others = dropped_facts(
+        items, {item.record_id for item in chosen})
+    count = _notice(dropped, budget, unit, priority)
+    return render_tail(count, constraints, others, hold=hold)
+
+
+def _stabilize(items, select, budget, unit, priority, live):
+    """Refit with a tail that does not evict the dead-end floor."""
+    protected = _floor_ids(items, budget, unit)
+    chosen = select("")
+    for hold in (MANIFEST_HOLD_CHARS, 160, 80, 40, 0):
+        candidate = chosen
+        piece = ""
+        for _ in range(4):
+            new_piece = _tail_for(
+                items, candidate, budget, unit, priority, live, hold)
+            if new_piece == piece:
+                break
+            piece = new_piece
+            candidate = select(piece)
+        ids = {item.record_id for item in candidate}
+        if protected <= ids:
+            return candidate, piece
+    return chosen, ""
+
+
 def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
          priority: Sequence[str], *, ack_token: str,
          reserve: int = 0) -> tuple[str, dict[str, int], dict[str, int]]:
-    """Keep whole facts in priority order. A fact that does not fit is dropped.
+    """Keep whole facts. The omission tail is part of the measured text.
 
-    Later facts are still considered, so one oversized fact does not
-    hide a smaller fact behind it. The drop notice is part of the
-    measured text. When even the notice does not fit, the result is
-    empty — never a cut sentence.
-
-    At or above the dead-end floor, up to two live dead ends (or every
-    live dead end when fewer than two exist) are considered before
-    decisions, so decisions cannot spend the entire remaining budget.
+    One oversized fact does not hide a smaller fact behind it. When even
+    the tail does not fit, the result is empty. The code-map reserve is
+    freed after the tail, same as before this tail existed.
     """
     ack = _ack_block(ack_token) if ack_token else ""
+    items = place_linked(items)
     items = _with_dead_end_reserve(items, budget, unit, priority)
-
-    def assemble(shown: list[_Item]) -> tuple[str, dict[str, int], dict[str, int]]:
-        shown_counts = _counts(shown, priority)
-        dropped = _diff(live, shown_counts, priority)
-        body = _render(
-            shown, dropped, budget=budget, unit=unit, priority=priority,
-            include_notice=any(v > 0 for v in dropped.values()),
-        )
-        text = body + ack if ack else body
-        if text and not text.endswith("\n"):
-            text += "\n"
-        return normalize_newlines(text), shown_counts, dropped
-
     zeros = {name: 0 for name in priority}
     if budget == 0:
         return "", zeros, dict(live)
 
-    chosen = _select(items, assemble, budget, unit, reserve, priority)
-    text, shown_counts, dropped = assemble(chosen)
+    def select(tail: str) -> list[_Item]:
+        def assemble(shown):
+            return _assemble(shown, tail, live=live, priority=priority, ack=ack)
+        return _select(items, assemble, budget, unit, reserve, priority)
+
+    chosen, tail = _stabilize(items, select, budget, unit, priority, live)
+    text, shown_counts, dropped = _assemble(
+        chosen, tail, live=live, priority=priority, ack=ack)
+    if count_budget(text, unit) <= budget:
+        return text, shown_counts, dropped
+    text, shown_counts, dropped = _assemble(
+        chosen, "", live=live, priority=priority, ack=ack)
     if count_budget(text, unit) <= budget:
         return text, shown_counts, dropped
     return "", zeros, dict(live)
