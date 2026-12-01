@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
+from ..core.rank import load_events
 from ..core.tokens import count_budget, normalize_newlines
 from .brief_links import place_linked, render_brief
 from .brief_omit import (
@@ -71,6 +72,7 @@ from .ledger import (
     ctx_path,
 )
 from .live_set import choice_was, live_set_from_records
+from .unmarked import EVENT, merge_rows
 
 # When the budget is at least this many characters (or the token count of
 # that many characters), live dead ends keep a minimum share so decisions
@@ -153,6 +155,8 @@ class _Item:
     subtype: str = ""
     parent_id: str = ""
     link_role: str = ""
+    verbatim: bool = False
+    label: str = ""
 
 
 @dataclass
@@ -170,6 +174,8 @@ class BriefResult:
     # Record ids that did not fit. Not part of to_json(): brief JSON
     # stays the briefing. prompt-wrap prints these ids.
     omitted_ids: tuple[str, ...] = ()
+    dropped_context: tuple[tuple[str, str], ...] = ()
+    has_verbatim_context: bool = False
 
     def to_json(self) -> str:
         """JSON whose ``text`` field is the markdown briefing."""
@@ -183,6 +189,11 @@ class BriefResult:
         }
         if self.ack_token:
             payload["ack_token"] = self.ack_token
+        if self.dropped_context:
+            payload["dropped_context"] = [
+                {"sha256": digest, "label": label}
+                for digest, label in self.dropped_context
+            ]
         return json.dumps(
             payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
 
@@ -260,7 +271,8 @@ def brief_result(
             code_map_share=code_map_share, code_map_floor=code_map_floor))
     collected, diagnostics = _collect_items(
         ledger_dir, done_milestones=done_milestones)
-    items = _collapse(collected, order)
+    context = [item for item in collected if item.verbatim]
+    items = _collapse([item for item in collected if not item.verbatim], order)
     live = _counts(items, order)
     reserve = _map_reserve(
         ledger_dir, items, resolved_budget, use_map, share, floor)
@@ -271,10 +283,50 @@ def brief_result(
         text = attach_code_map(
             text, ledger_dir, _file_rows(items),
             budget=resolved_budget, unit=resolved_unit, share=share)
+    text, shown_context, dropped_context = _fit_context(
+        text, context, resolved_budget, resolved_unit)
+    if context:
+        live["constraints"] = live.get("constraints", 0) + len(context)
+        shown["constraints"] = shown.get("constraints", 0) + shown_context
+        dropped["constraints"] = dropped.get("constraints", 0) + len(dropped_context)
+        omitted = tuple(sorted(set(omitted).union(digest for digest, _ in dropped_context)))
     return BriefResult(
         text=text, unit=resolved_unit, budget=resolved_budget,
         shown=shown, dropped=dropped, live=live, ack_token=token,
-        diagnostics=tuple(diagnostics), omitted_ids=omitted)
+        diagnostics=tuple(diagnostics), omitted_ids=omitted,
+        has_verbatim_context=bool(context), dropped_context=dropped_context)
+
+
+def _fit_context(
+    text: str, context: Sequence[_Item], budget: int, unit: str,
+) -> tuple[str, int, tuple[tuple[str, str], ...]]:
+    """Give verbatim rows the space left by the ordinary brief."""
+    prefix = text + ("\n" if text else "")
+    heading = "## Captured context\n"
+    shown = 0
+    omitted: list[tuple[str, str]] = []
+    captured = prefix + heading
+    for item in sorted(context, key=lambda item: (
+            item.subtype != "hook_context", not item.label,
+            -item.session_ord, item.record_id)):
+        line = item.text + "\n"
+        if count_budget(captured + line, unit) <= budget:
+            captured += line
+            shown += 1
+        else:
+            omitted.append((item.record_id, item.label))
+    if shown:
+        text = captured
+    omitted.sort()
+    report = [
+        f"- `{digest}`" + (f" — {label}" if label else "") + "\n"
+        for digest, label in omitted
+    ]
+    if report:
+        tail = ("\n" if text else "") + "## Omitted context\n" + "".join(report)
+        if count_budget(text + tail, unit) <= budget:
+            text += tail
+    return text, shown, tuple(omitted)
 
 
 def _config_from_file(path: str) -> BriefConfig:
@@ -542,6 +594,22 @@ def _collect_items(ledger_dir: str, *,
             text=fact.text.strip(),
             parent_id=parent,
             link_role=role,
+        ))
+    context = merge_rows(
+        row["detail"] for row in load_events(os.path.join(ledger_dir, "events.jsonl"))
+        if isinstance(row, dict) and row.get("event") == EVENT
+        and isinstance(row.get("detail"), dict)
+    )
+    for row in context:
+        items.append(_Item(
+            kind="constraints",
+            record_id=row["sha256"],
+            session_ord=_ord(row["session"]),
+            turn=0,
+            subtype=row["source"],
+            text=row["text"],
+            verbatim=True,
+            label=row["label"],
         ))
     items.extend(_rationale_items(records, _ord))
     items.extend(_plan_items(ledger_dir))

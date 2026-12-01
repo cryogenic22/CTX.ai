@@ -1,0 +1,13 @@
+{
+  "off": {
+    "brief.md": "8d12bf9c5508cc406d1ef3761d59b230d34005506ece803cb68a2ec0263363d1",
+    "events.jsonl": "76e1647baa7c08fd38728cec2cbcc3680792215d7e7cb4c1d0386c76e77a2648",
+    "session-capture-fixture.ctx": "bedf8686cb4f48e2763aff1b934a270dbc63c3ad8eb8ca946eb35e51a5d18402"
+  },
+  "on": {
+    "brief.md": "7d57f5911b3052930cf9540b28a52d5ec9fac6e10614b4aa023e2fca132ca9ea",
+    "checkpoints.jsonl": "1e7bff997eeca62dd4185dd4a2b70d932e801976ca4c868b821f8f071a197dad",
+    "events.jsonl": "25317f3fb9c0e81515c0293672844ddaf953072e79256d906077cd7c292d7a0e",
+    "session-capture-fixture.ctx": "d176fdf56c0c172eb53f4d8846f691184e2a202a2cf1d7604c7eda59db88de77"
+  }
+}

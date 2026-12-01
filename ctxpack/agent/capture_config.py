@@ -75,6 +75,7 @@ class CaptureConfig:
     ``ignore_blocks`` entries are ``(start, end)`` delimiter pairs.
     ``capture_tool_bash`` defaults to True: one TOOL-BASH row per shell
     command, the historical behavior. Set it false to skip those rows.
+    ``unmarked`` enables selected sources of verbatim context.
     """
 
     ignore_blocks: tuple[tuple[str, str], ...] = DEFAULT_IGNORE_BLOCKS
@@ -83,6 +84,7 @@ class CaptureConfig:
     ignore_commit_subject_prefixes: tuple[str, ...] = (
         DEFAULT_IGNORE_COMMIT_SUBJECT_PREFIXES)
     capture_tool_bash: bool = True
+    unmarked: tuple[str, ...] = ()
 
 
 def default_capture_config() -> CaptureConfig:
@@ -168,6 +170,7 @@ def load_capture_config(directory: str = ".") -> CaptureConfig:
             table.get("ignore_commit_subject_prefixes"),
             DEFAULT_IGNORE_COMMIT_SUBJECT_PREFIXES),
         capture_tool_bash=bool(tool_bash),
+        unmarked=_as_str_tuple(table.get("unmarked"), ()),
     )
 
 

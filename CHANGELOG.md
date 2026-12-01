@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - `.github/workflows/ctx-verify.yml` installs the published 1.2.0 wheel from the v1.2.0 GitHub Release, checks sha256 `5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
 
+## [1.3.0]
+
+### Added
+- Opt-in capture keeps each labelled note whole, with its original label and exact text in the next brief. Capture also records hook context and session instructions with input provenance and exact SHA-256 deduplication. The JSON brief reports the hash and label of rows omitted by the budget. See [capture configuration](docs/session-memory-onboarding.md#capture-unmarked-context). (#52)
+
 ## [1.2.0] - 2026-11-28
 
 ### Added

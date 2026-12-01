@@ -86,6 +86,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package + test extra (pytest + PyYAML; NOT all)
         run: pip install ".[test]"
+      # The unmarked-capture byte pin runs 3 fresh processes per seed
+      # (0, 1, random) in each Ubuntu, macOS and Windows cell.
       - name: Run ordinary lane (no -x; report every failure)
         run: python -m pytest tests/ -q -m "not slow" --ignore=tests/code
 

@@ -22,3 +22,6 @@ eval/verify-corpus-v2/** text eol=lf
 # sha-bound in the PF-16 allowlist as detector `non_utf8`): exclude it from
 # line-ending normalization so git never alters its exact bytes.
 ctxpack/benchmarks/agentic/results/niah_full_run.log -text
+
+# Capture and brief determinism fixtures are byte-pinned.
+tests/fixtures/unmarked/** text eol=lf

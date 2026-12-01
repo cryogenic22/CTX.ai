@@ -27,7 +27,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Optional
 
 from ..core import factid, rank, redaction
 from ..core.packer.compressor import compress
@@ -64,6 +64,7 @@ from .live_set import (
     resolve_supersedes_target,
 )
 from .transcript_parser import ParsedTranscript, decision_marker, parse_transcript
+from .unmarked import EVENT, RedactCapture
 
 GIST_BPE_BUDGET = 2000
 
@@ -426,9 +427,9 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
     # eval-harness workspaces while events.jsonl stays rebuildable.
     cwd = parsed.stats.cwd
 
-    def ev(event: str, fact_id=None, turn=None, **detail) -> None:
+    def ev(event_type: str, fact_id=None, turn=None, **detail) -> None:
         rows.append({"schema": factid.EVENTS_SCHEMA, "session": sid,
-                     "checkpoint": sha[:12], "cwd": cwd, "event": event,
+                     "checkpoint": sha[:12], "cwd": cwd, "event": event_type,
                      "fact_id": fact_id, "turn": turn, "detail": detail})
 
     seen: set = set()  # one fact_asserted per fact_id within the block
@@ -437,11 +438,13 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
         if not fid:
             continue
         turn = entity.sources[0].turn if entity.sources else None
+        marker_provenance = parsed.marker_provenance.get(entity.name, {})
         if entity.name.startswith("RETRACT-"):
             retracted_id = _field(entity, "RETRACTS-FACT-ID")
             if retracted_id:
                 ev("fact_retracted", fact_id=retracted_id, turn=turn,
-                   reason=_field(entity, "REASON")[:200])
+                   reason=_field(entity, "REASON")[:200],
+                   **({"provenance": marker_provenance} if marker_provenance else {}))
             amb = _field(entity, "ID-AMBIGUOUS")
             if amb:
                 token, _, rest = amb.partition("\t")
@@ -452,7 +455,8 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
             linked = _field(entity, "LINKED-FACT-ID") or None
             ev("incident", fact_id=linked, turn=turn,
                incident_id=fid, type=_field(entity, "TYPE"),
-               parse_ok=_field(entity, "PARSE-OK"))
+               parse_ok=_field(entity, "PARSE-OK"),
+               **({"provenance": marker_provenance} if marker_provenance else {}))
             continue
         if fid in seen:
             continue
@@ -462,6 +466,8 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
         # which rank folds normalize on read
         kind = entity.name.rsplit("-", 1)[0]
         detail = {"kind": kind, "basis": _field(entity, "BASIS")}
+        if marker_provenance:
+            detail["provenance"] = marker_provenance
         if kind == "DECISION":
             # which marker word fired — the canonical "Decision:" is a
             # stronger commitment than verdict/conclusion/confirmed, and
@@ -496,6 +502,9 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
            against_fact_id=row["against_fact_id"],
            against_src=row["against_src"], phrase=row["phrase"],
            resolved=row["resolved"])
+
+    for context in parsed.captured_context:
+        ev(EVENT, **context)
 
     ev("retrieval", ledger_reads=parsed.stats.ledger_reads,
        transcript_greps=parsed.stats.transcript_greps)
@@ -723,8 +732,14 @@ def run_checkpoint(
     format_spec: Optional[str] = None,
     archive: bool = False,
     capture: Optional[CaptureConfig] = None,
+    hook_events: Iterable[dict] = (),
+    redact_capture: RedactCapture | None = None,
 ) -> CheckpointResult:
     """Pack a session transcript into the ledger + gist artifacts.
+
+    Pass the session's full hook event history in ``hook_events`` when the
+    transcript omits it. ``redact_capture(text)`` can return true to retain
+    only a SHA-256 receipt for an opted-in span.
 
     Idempotent: re-parses the full transcript every time (the transcript is
     L0 and never deleted; a full deterministic re-pack is cheaper than
@@ -749,9 +764,10 @@ def run_checkpoint(
     if capture is None:
         capture = load_capture_config(os.getcwd())
     parsed = parse_transcript(transcript_path, format_spec=format_spec,
-                              capture=capture)
+                              capture=capture, hook_events=hook_events,
+                              redact_capture=redact_capture)
     hollow = _hollow_reason(parsed)
-    if hollow:
+    if hollow and not parsed.captured_context:
         raise HollowTranscriptError(
             f"refusing to checkpoint {transcript_path}: {hollow}. "
             f"Nothing was written; any previous ledger is untouched. "
@@ -764,6 +780,12 @@ def run_checkpoint(
     _apply_id_resolution(corpus.entities, _prior_fact_ids(out_dir))
     conflicts = detect_conflicts(corpus)
     corpus.warnings.extend(conflicts)
+    if capture.unmarked and as_of is None:
+        from datetime import date
+        try:
+            as_of = date.fromisoformat(parsed.context_timestamp[:10]).isoformat()
+        except ValueError:
+            as_of = "1970-01-01"
     doc = compress(corpus, as_of=as_of)
     ledger_text = serialize(doc)
 
@@ -832,7 +854,8 @@ def run_checkpoint(
         corpus, ledger_text)
     import datetime
     journal_entry = {
-        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "ts": (parsed.context_timestamp if capture.unmarked
+               else datetime.datetime.now(datetime.timezone.utc).isoformat()),
         "session": parsed.session_id,
         "turns": parsed.last_turn,
         # turns this checkpoint added over this session's previous one —
@@ -848,7 +871,8 @@ def run_checkpoint(
         # built over receipts must be able to tell versions apart.
         "extractor": factid.EXTRACTOR_VERSION,
         "redaction": redaction.REDACTION_VERSION,
-        "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+        **({} if capture.unmarked else {
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}),
         # identifier fidelity across the fold (feedback #7): 1.0 = the
         # ledger is lossless for ids; a dip means the read path dropped one
         "literal_fidelity": lit_fidelity,
@@ -884,7 +908,7 @@ def run_checkpoint(
     }
     append_text(
         os.path.join(out_dir, "checkpoints.jsonl"),
-        json.dumps(journal_entry) + "\n")
+        json.dumps(journal_entry) + "\n", preserve_lf=bool(capture.unmarked))
 
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that
