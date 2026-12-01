@@ -346,17 +346,21 @@ def rewrite_text(path: str, transform: Callable[[str], str]) -> None:
         _replace_text(path, transform(_read_text(path)))
 
 
-def append_text(path: str, text: str) -> None:
+def append_text(path: str, text: str, *, preserve_lf: bool = False) -> None:
     """Append UTF-8 ``text`` under the ledger lock.
 
-    ``os.write`` leaves ``\\n`` as ``\\n`` on every platform.
+    With ``preserve_lf``, bypass Windows CRT newline translation.
+    The default preserves the historical append behavior.
     """
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
     data = text.encode("utf-8")
     from .filelock import ledger_lock
     with ledger_lock(directory):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if preserve_lf:
+            flags |= getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags, 0o644)
         try:
             _write_all(fd, data)
             os.fsync(fd)

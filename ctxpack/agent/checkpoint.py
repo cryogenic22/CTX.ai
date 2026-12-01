@@ -908,7 +908,7 @@ def run_checkpoint(
     }
     append_text(
         os.path.join(out_dir, "checkpoints.jsonl"),
-        json.dumps(journal_entry) + "\n")
+        json.dumps(journal_entry) + "\n", preserve_lf=bool(capture.unmarked))
 
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that
