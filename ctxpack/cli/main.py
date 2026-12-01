@@ -305,6 +305,8 @@ def _run(argv: list[str]) -> int:
                         help="Path to the session JSONL transcript "
                              "(default: auto-resolve this project's live "
                              "Claude Code session)")
+    p_ckpt.add_argument("--hook-events", default=None,
+                        help="Session hook events in JSONL (with capture.unmarked enabled)")
     p_ckpt.add_argument("--out", default=".claude/ctx",
                         help="Output directory (default: .claude/ctx)")
     p_ckpt.add_argument("--as-of", dest="as_of", default=None,
@@ -1289,7 +1291,7 @@ def _count_sections(elements) -> int:
 def _cmd_checkpoint(args: argparse.Namespace) -> int:
     from ..agent.checkpoint import (HollowTranscriptError,
                                     find_live_transcript, run_checkpoint)
-    from ..agent.transcript_adapters import TranscriptFormatError
+    from ..agent.transcript_adapters import TranscriptFormatError, read_jsonl
 
     transcript = args.transcript
     if not transcript:
@@ -1308,10 +1310,12 @@ def _cmd_checkpoint(args: argparse.Namespace) -> int:
         capture_tool_bash=False if getattr(args, "no_tool_bash", False) else None,
     )
     try:
+        path = getattr(args, "hook_events", None)
+        hook_events = read_jsonl(path) if path and capture.unmarked else ()
         result = run_checkpoint(transcript, args.out, as_of=args.as_of,
                                 format_spec=getattr(args, "format_spec", None),
-                                capture=capture)
-    except (TranscriptFormatError, HollowTranscriptError) as e:
+                                capture=capture, hook_events=hook_events)
+    except (TranscriptFormatError, HollowTranscriptError, OSError) as e:
         # fail-LOUD in manual mode: no artifact was written
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -1463,10 +1467,11 @@ def _cmd_brief(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    if args.brief_format == "json":
-        sys.stdout.write(result.to_json())
+    output = result.to_json() if args.brief_format == "json" else result.text
+    if result.has_verbatim_context and hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
     else:
-        sys.stdout.write(result.text)
+        sys.stdout.write(output)
     return 0
 
 

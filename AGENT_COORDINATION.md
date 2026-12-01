@@ -2265,3 +2265,8 @@ or untracked document state belongs in the release manifest by implication.
 - **What changed:** `ctx-verify.yml` installs that wheel, checks the sha256, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays out. `docs/verify-ci.md`, `CHANGELOG.md`, `README.md`, and `SUPPORTED.md` match that pin.
 - **Replay:** 1.2.0 wheel, `--ci`, new contract. PR #47 exit 0. PR #48 exit 0. PR #49 exit 0. Missing-ledger case exit 1, finding `LEDGER_UNAVAILABLE` evidence `missing`.
 - **Next:** review the PR. Do not merge it from this note.
+
+### 2026-12-01 — Codex — issue #52
+
+- **What changed:** Opt-in verbatim notes and hook context, whole-row brief budgeting, and a post-merge v1.3.0 wheel release with SHA-256. The 1.2.0 fixture hashes were generated from `684f3ed`.
+- **Verification:** `python -m pytest tests/test_unmarked_capture.py -q`; the ordinary CI lane runs the fixture under hash seeds 0, 1, and random on Ubuntu, macOS, and Windows. `python scripts/check_mypy_ratchet.py` reports zero product errors.

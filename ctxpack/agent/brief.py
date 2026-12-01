@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
+from ..core.rank import load_events
 from ..core.tokens import count_budget, normalize_newlines
 from .brief_links import place_linked, render_brief
 from .brief_omit import (
@@ -71,6 +72,7 @@ from .ledger import (
     ctx_path,
 )
 from .live_set import choice_was, live_set_from_records
+from .unmarked import EVENT, merge_rows
 
 # When the budget is at least this many characters (or the token count of
 # that many characters), live dead ends keep a minimum share so decisions
@@ -153,6 +155,8 @@ class _Item:
     subtype: str = ""
     parent_id: str = ""
     link_role: str = ""
+    verbatim: bool = False
+    label: str = ""
 
 
 @dataclass
@@ -170,6 +174,8 @@ class BriefResult:
     # Record ids that did not fit. Not part of to_json(): brief JSON
     # stays the briefing. prompt-wrap prints these ids.
     omitted_ids: tuple[str, ...] = ()
+    dropped_context: tuple[tuple[str, str], ...] = ()
+    has_verbatim_context: bool = False
 
     def to_json(self) -> str:
         """JSON whose ``text`` field is the markdown briefing."""
@@ -183,6 +189,11 @@ class BriefResult:
         }
         if self.ack_token:
             payload["ack_token"] = self.ack_token
+        if self.dropped_context:
+            payload["dropped_context"] = [
+                {"sha256": digest, "label": label}
+                for digest, label in self.dropped_context
+            ]
         return json.dumps(
             payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
 
@@ -271,10 +282,16 @@ def brief_result(
         text = attach_code_map(
             text, ledger_dir, _file_rows(items),
             budget=resolved_budget, unit=resolved_unit, share=share)
+    missing = set(omitted)
     return BriefResult(
         text=text, unit=resolved_unit, budget=resolved_budget,
         shown=shown, dropped=dropped, live=live, ack_token=token,
-        diagnostics=tuple(diagnostics), omitted_ids=omitted)
+        diagnostics=tuple(diagnostics), omitted_ids=omitted,
+        has_verbatim_context=any(item.verbatim for item in items),
+        dropped_context=tuple(sorted(
+            (item.record_id, item.label) for item in items
+            if item.verbatim and item.record_id in missing
+        )))
 
 
 def _config_from_file(path: str) -> BriefConfig:
@@ -543,6 +560,22 @@ def _collect_items(ledger_dir: str, *,
             parent_id=parent,
             link_role=role,
         ))
+    context = merge_rows(
+        row["detail"] for row in load_events(os.path.join(ledger_dir, "events.jsonl"))
+        if isinstance(row, dict) and row.get("event") == EVENT
+        and isinstance(row.get("detail"), dict)
+    )
+    for row in context:
+        items.append(_Item(
+            kind="constraints",
+            record_id=row["sha256"],
+            session_ord=_ord(row["session"]),
+            turn=0,
+            subtype=row["source"],
+            text=row["text"],
+            verbatim=True,
+            label=row["label"],
+        ))
     items.extend(_rationale_items(records, _ord))
     items.extend(_plan_items(ledger_dir))
     for row in files:
@@ -716,7 +749,8 @@ def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
         items,
         key=lambda it: (
             kind_rank.get(it.kind, 99),
-            _SUB_RANK.get(it.subtype, 9),
+            {"hook_context": -2, "instruction": -1}.get(
+                it.subtype, _SUB_RANK.get(it.subtype, 9)),
             -it.session_ord,
             it.turn if it.kind == "plan" else -it.turn,
             it.record_id,
@@ -725,7 +759,8 @@ def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
     seen: set[tuple[str, str]] = set()
     out: list[_Item] = []
     for item in ordered:
-        key = (item.kind, _dup_key(item.text) or item.record_id)
+        key = (item.kind, item.record_id if item.verbatim else
+               _dup_key(item.text) or item.record_id)
         if key in seen:
             continue
         seen.add(key)

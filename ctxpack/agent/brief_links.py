@@ -31,7 +31,7 @@ def child_lines(parent_id: str, shown: Sequence) -> list[str]:
 
 def _bullet(item) -> str:
     body = item.text
-    if body.startswith(("- ", "_")):
+    if item.verbatim or body.startswith(("- ", "_")):
         return body
     return f"- {body}"
 

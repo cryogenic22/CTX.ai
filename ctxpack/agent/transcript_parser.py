@@ -34,10 +34,11 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from ..core import factid
 from ..core.packer.ir import IRCorpus, IREntity, IRField, IRSource
+from ..core.tokens import normalize_newlines
 from .capture_config import (
     CaptureConfig,
     default_capture_config,
@@ -46,6 +47,7 @@ from .capture_config import (
 )
 from .marker_bind import RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN, scope_token
 from .transcript_adapters import load_transcript
+from .unmarked import RedactCapture, capture_lines, event_inputs, merge_rows, receipt
 
 # ── Extraction patterns ──
 
@@ -401,6 +403,9 @@ class ParsedTranscript:
     # normalization, and which adapter normalized them.
     raw_lines: int = 0
     adapter: str = ""
+    captured_context: list[dict] = field(default_factory=list)
+    context_timestamp: str = ""
+    marker_provenance: dict[str, dict] = field(default_factory=dict)
 
 
 def _clean(text: str, limit: int = 300) -> str:
@@ -482,7 +487,7 @@ class _FenceTracker:
         return True
 
 
-def _drop_fenced(text: str) -> str:
+def _drop_fenced(text: str, *, lf_only: bool = False) -> str:
     """Remove fenced lines before extraction (TM-8).
 
     Fenced content is QUOTED MATERIAL: a `Decision:`/`Constraint:`
@@ -496,7 +501,8 @@ def _drop_fenced(text: str) -> str:
     tracker = _FenceTracker()
     out: "list[str]" = []
     dropped = False
-    for line in text.splitlines():
+    lines = text.split("\n") if lf_only else text.splitlines()
+    for line in lines:
         if tracker.quoted(line):
             dropped = True
             continue
@@ -725,6 +731,17 @@ def _link_incidents(entities: list) -> None:
                 source=src, salience=e.salience))
 
 
+def _remove_captured_spans(line: str, spans: list[str]) -> str:
+    start = 0
+    rest = []
+    for span in spans:
+        index = line.index(span, start)
+        rest.append(line[start:index])
+        start = index + len(span)
+    rest.append(line[start:])
+    return "".join(rest)
+
+
 def parse_transcript(
     path: str,
     *,
@@ -732,6 +749,8 @@ def parse_transcript(
     since_turn: int = 0,
     format_spec: Optional[str] = None,
     capture: Optional[CaptureConfig] = None,
+    hook_events: Iterable[dict] = (),
+    redact_capture: RedactCapture | None = None,
 ) -> ParsedTranscript:
     """Parse an agent session transcript into IR.
 
@@ -757,10 +776,55 @@ def parse_transcript(
     """
     if capture is None:
         capture = default_capture_config()
-    normalized = load_transcript(path, format_spec=format_spec)
+    normalized = load_transcript(
+        path, format_spec=format_spec, unmarked=bool(capture.unmarked))
     session_id = normalized.session_id
     entries = normalized.entries
     sidechain_entries = normalized.sidechain_entries
+
+    captured: list[dict] = []
+    marker_provenance: dict[str, dict] = {}
+
+    def bank(text, label, source, event, ts):
+        captured.append(receipt(
+            text, label, source, session_id, event, ts, redact_capture))
+
+    opener = None
+    legacy_opener: str | None = None
+    if capture.unmarked:
+        inputs = normalized.capture_inputs + [
+            item for event in hook_events for item in event_inputs(event)]
+        for source, text, event, ts in inputs:
+            if source in capture.unmarked:
+                clean, _ = strip_blocks(text, capture.ignore_blocks)
+                for _, span, label in capture_lines(clean, source):
+                    bank(span, label, source, event, ts)
+
+        if "instruction" in capture.unmarked and since_turn == 0:
+            for entry in entries:
+                raw = entry.get("_raw_user_text") or _text_of(
+                    (entry.get("message") or {}).get("content"))
+                if entry.get("type") != "user" or not raw.strip():
+                    continue
+                opener = entry
+                mine, _ = prepare_user_turn(normalize_newlines(raw), capture)
+                if mine is not None:
+                    mine = _SYS_REMINDER_RE.sub("", mine)
+                    mine = _TAGGED_META_RE.sub("", mine)
+                    mine = _HARNESS_BLOCK_RE.sub("", mine)
+                    mine = _drop_fenced(mine, lf_only=True)
+                    # Preserve existing incident markers.
+                    captured_by_line: dict[int, list[str]] = {}
+                    for index, span, label in capture_lines(
+                            mine, "instruction", is_marker=_parse_incident_line):
+                        captured_by_line.setdefault(index, []).append(span)
+                        bank(span, label, "instruction", "session_opener",
+                             str(entry.get("timestamp") or ""))
+                    if captured_by_line:
+                        legacy_opener = "\n".join(
+                            _remove_captured_spans(line, captured_by_line.get(index, []))
+                            for index, line in enumerate(mine.split("\n")))
+                break
 
     # E-6 ingest boundary: redact BETWEEN normalization and extraction —
     # the single choke point every extractor sits behind, so no secret
@@ -814,6 +878,14 @@ def parse_transcript(
         nonlocal source_words
         if fact is not None:
             kind, key, value = fact
+            if capture.unmarked and basis == factid.FactBasis.MARKER_STATED.value:
+                marker_provenance.setdefault(name, {
+                    "source": "marker", "session": session_id,
+                    "event": "user" if source_role == factid.SourceRole.USER.value
+                    else "assistant",
+                    "ts": ts,
+                    "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+                })
             fields = {**fields,
                       "fact_id": factid.fact_id(kind, value, key=key),
                       "basis": basis or factid.FactBasis.STRUCTURAL.value,
@@ -974,7 +1046,12 @@ def parse_transcript(
                              basis=factid.FactBasis.STRUCTURAL.value,
                              source_role=factid.SourceRole.TOOL.value)
 
-            text = _clean_multiline(_text_of(content))
+            raw_text = _text_of(content)
+            if legacy_opener is not None and d is opener:
+                raw_text, _ = redact_tree(legacy_opener, {})
+                if not raw_text.strip() and _text_of(content).strip():
+                    stats.user_turns += 1
+            text = _clean_multiline(raw_text)
             if not text:
                 continue
             stats.user_turns += 1
@@ -1310,4 +1387,15 @@ def parse_transcript(
         last_turn=len(entries),
         raw_lines=normalized.raw_lines,
         adapter=normalized.adapter,
+        marker_provenance=marker_provenance,
+        captured_context=merge_rows(captured) + [
+            {"sha256": digest} for digest in sorted({
+                row["sha256"] for row in captured if "text" not in row
+            })
+        ],
+        context_timestamp=next((
+            ts for ts in ([str(entry.get("timestamp") or "") for entry in entries]
+                          + [row.get("ts", "") for row in captured])
+            if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T|$)", ts)
+        ), "") if capture.unmarked else "",
     )

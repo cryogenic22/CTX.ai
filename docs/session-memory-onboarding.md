@@ -244,3 +244,37 @@ runs the instruments centrally.
 - **Uninstall** — delete the three ctxpack entries from
   `.claude/settings.json`, the `ctxpack` entry from `.mcp.json`, and the
   marked block from `CLAUDE.md`. The ledger dir is yours to keep.
+
+## Capture unmarked context
+
+Add this to the project's `ctxpack.toml` to opt in:
+
+```toml
+[capture]
+unmarked = ["hook_context", "instruction"]
+```
+
+A note such as `Ops note 2: The lab printer queue is named west-3 and stays paused on weekends.`
+is one row. A label of up to six words owns the remainder of its line, including
+later sentences. The brief reproduces that row as one line. If it exceeds the
+remaining budget, `ctxpack brief --format json` reports its SHA-256 and label
+under `dropped_context`.
+
+`hook_context` captures every sentence of an event's `additionalContext`,
+including the `hookSpecificOutput.additionalContext` form. Include the hook
+event name and timestamp in the input. Events can be in the session JSONL
+or in a separate JSONL file supplied with
+`ctxpack checkpoint --transcript SESSION.jsonl --hook-events HOOKS.jsonl`.
+Supply the full session event history at each checkpoint. The `instruction`
+source captures the opener and developer, system, or segment instruction
+records. It selects labelled notes and sentences with instruction terms,
+identifiers, numbers, paths, or quoted values. Existing explicit markers
+continue through their original extraction path.
+
+Verbatim rows and provenance are in `events.jsonl`. Exact SHA-256 duplicates
+share a row per session. The brief deduplicates across sessions and gives
+hook provenance priority. With both sources disabled, checkpointing uses the
+1.2.0 capture path. Python harnesses can pass a deterministic
+`redact_capture(text)` predicate to `run_checkpoint`. A true result keeps
+only the span's SHA-256 in its receipt and excludes its text and label from
+the brief and launch payload.

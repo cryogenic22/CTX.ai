@@ -58,10 +58,11 @@ class NormalizedTranscript:
     sidechain_entries: list = field(default_factory=list)
     session_id: str = ""
     adapter: str = ""
+    capture_inputs: list[tuple[str, str, str, str]] = field(default_factory=list)
     raw_lines: int = 0  # parseable JSONL objects seen (hollow guard)
 
 
-def _read_jsonl(path: str) -> "list[dict]":
+def read_jsonl(path: str) -> "list[dict]":
     rows: list[dict] = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -129,7 +130,8 @@ class CodexAdapter:
         return (d.get("type") in _CODEX_TYPES
                 and isinstance(d.get("payload"), dict))
 
-    def normalize(self, rows: "list[dict]") -> NormalizedTranscript:
+    def normalize(self, rows: "list[dict]", *, unmarked: bool = False
+                  ) -> NormalizedTranscript:
         out = NormalizedTranscript(adapter=self.name, raw_lines=len(rows))
         cwd = ""
         for d in rows:
@@ -154,15 +156,17 @@ class CodexAdapter:
                     (payload.get("content") or [])
                     if isinstance(blk, dict)
                     and blk.get("type") in ("input_text", "output_text")
-                ).strip()
-                if not text or role not in ("user", "assistant"):
+                )
+                if not text.strip() or role not in ("user", "assistant"):
                     continue  # developer/system envelopes never bank
                 if role == "user" and _CODEX_ENVELOPE_RE.match(text):
                     continue  # instruction/environment wrapper, not the user
                 out.entries.append({
                     "type": role, "timestamp": ts,
-                    "message": {"content": [{"type": "text", "text": text}]},
+                    "message": {"content": [{"type": "text", "text": text.strip()}]},
                 })
+                if unmarked and role == "user":
+                    out.entries[-1]["_raw_user_text"] = text
             elif ptype in ("function_call", "custom_tool_call"):
                 raw_args = payload.get("arguments", payload.get("input", ""))
                 try:
@@ -492,12 +496,18 @@ def detect_adapter(rows: "list[dict]", *, path: str = ""):
 
 def load_transcript(path: str, *,
                     format_spec: Optional[str] = None,
+                    unmarked: bool = False,
                     ) -> NormalizedTranscript:
     """Read + normalize a transcript of ANY supported format into
     canonical Claude-Code-shaped entries (the single parser input)."""
-    rows = _read_jsonl(path)
+    rows = read_jsonl(path)
     if format_spec:
         adapter = load_format_spec(format_spec)
     else:
         adapter = detect_adapter(rows, path=path)
-    return adapter.normalize(rows)
+    out = (adapter.normalize(rows, unmarked=unmarked)
+           if isinstance(adapter, CodexAdapter) else adapter.normalize(rows))
+    if unmarked:
+        from .unmarked import event_inputs
+        out.capture_inputs = [item for row in rows for item in event_inputs(row)]
+    return out
