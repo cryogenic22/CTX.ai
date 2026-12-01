@@ -271,7 +271,8 @@ def brief_result(
             code_map_share=code_map_share, code_map_floor=code_map_floor))
     collected, diagnostics = _collect_items(
         ledger_dir, done_milestones=done_milestones)
-    items = _collapse(collected, order)
+    context = [item for item in collected if item.verbatim]
+    items = _collapse([item for item in collected if not item.verbatim], order)
     live = _counts(items, order)
     reserve = _map_reserve(
         ledger_dir, items, resolved_budget, use_map, share, floor)
@@ -282,16 +283,50 @@ def brief_result(
         text = attach_code_map(
             text, ledger_dir, _file_rows(items),
             budget=resolved_budget, unit=resolved_unit, share=share)
-    missing = set(omitted)
+    text, shown_context, dropped_context = _fit_context(
+        text, context, resolved_budget, resolved_unit)
+    if context:
+        live["constraints"] = live.get("constraints", 0) + len(context)
+        shown["constraints"] = shown.get("constraints", 0) + shown_context
+        dropped["constraints"] = dropped.get("constraints", 0) + len(dropped_context)
+        omitted = tuple(sorted(set(omitted).union(digest for digest, _ in dropped_context)))
     return BriefResult(
         text=text, unit=resolved_unit, budget=resolved_budget,
         shown=shown, dropped=dropped, live=live, ack_token=token,
         diagnostics=tuple(diagnostics), omitted_ids=omitted,
-        has_verbatim_context=any(item.verbatim for item in items),
-        dropped_context=tuple(sorted(
-            (item.record_id, item.label) for item in items
-            if item.verbatim and item.record_id in missing
-        )))
+        has_verbatim_context=bool(context), dropped_context=dropped_context)
+
+
+def _fit_context(
+    text: str, context: Sequence[_Item], budget: int, unit: str,
+) -> tuple[str, int, tuple[tuple[str, str], ...]]:
+    """Give verbatim rows the space left by the ordinary brief."""
+    prefix = text + ("\n" if text else "")
+    heading = "## Captured context\n"
+    shown = 0
+    omitted: list[tuple[str, str]] = []
+    captured = prefix + heading
+    for item in sorted(context, key=lambda item: (
+            item.subtype != "hook_context", not item.label,
+            -item.session_ord, item.record_id)):
+        line = item.text + "\n"
+        if count_budget(captured + line, unit) <= budget:
+            captured += line
+            shown += 1
+        else:
+            omitted.append((item.record_id, item.label))
+    if shown:
+        text = captured
+    omitted.sort()
+    report = [
+        f"- `{digest}`" + (f" — {label}" if label else "") + "\n"
+        for digest, label in omitted
+    ]
+    if report:
+        tail = ("\n" if text else "") + "## Omitted context\n" + "".join(report)
+        if count_budget(text + tail, unit) <= budget:
+            text += tail
+    return text, shown, tuple(omitted)
 
 
 def _config_from_file(path: str) -> BriefConfig:
@@ -749,8 +784,7 @@ def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
         items,
         key=lambda it: (
             kind_rank.get(it.kind, 99),
-            {"hook_context": -2, "instruction": -1}.get(
-                it.subtype, _SUB_RANK.get(it.subtype, 9)),
+            _SUB_RANK.get(it.subtype, 9),
             -it.session_ord,
             it.turn if it.kind == "plan" else -it.turn,
             it.record_id,
@@ -759,8 +793,7 @@ def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
     seen: set[tuple[str, str]] = set()
     out: list[_Item] = []
     for item in ordered:
-        key = (item.kind, item.record_id if item.verbatim else
-               _dup_key(item.text) or item.record_id)
+        key = (item.kind, _dup_key(item.text) or item.record_id)
         if key in seen:
             continue
         seen.add(key)

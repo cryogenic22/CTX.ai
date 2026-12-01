@@ -257,7 +257,7 @@ unmarked = ["hook_context", "instruction"]
 A note such as `Ops note 2: The lab printer queue is named west-3 and stays paused on weekends.`
 is one row. A label of up to six words owns the remainder of its line, including
 later sentences. The brief reproduces that row as one line. If it exceeds the
-remaining budget, `ctxpack brief --format json` reports its SHA-256 and label
+space left after the ordinary brief, `ctxpack brief --format json` reports its SHA-256 and label
 under `dropped_context`.
 
 `hook_context` captures every sentence of an event's `additionalContext`,
@@ -266,8 +266,8 @@ event name and timestamp in the input. Events can be in the session JSONL
 or in a separate JSONL file supplied with
 `ctxpack checkpoint --transcript SESSION.jsonl --hook-events HOOKS.jsonl`.
 Supply the full session event history at each checkpoint. The `instruction`
-source captures the opener and developer, system, or segment instruction
-records. It selects labelled notes and sentences with instruction terms,
+source captures the first user prompt and explicit user instruction fields.
+It skips Codex's AGENTS.md wrapper. It selects labelled notes and sentences with instruction terms,
 identifiers, numbers, paths, or quoted values. Existing explicit markers
 continue through their original extraction path.
 

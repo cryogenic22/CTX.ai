@@ -14,11 +14,10 @@ EVENT = "context_captured"
 RedactCapture = Callable[[str], bool]
 _PROVENANCE = ("source", "session", "event", "ts")
 
+_AGENTS_WRAPPER = re.compile(
+    r"\s*# AGENTS\.md instructions(?: for [^\r\n]+)?[ \t]*(?:\r?\n|$)")
+
 _LABEL = re.compile(r"([^\W]+(?:[-.][^\W]+)*(?: [^\W]+(?:[-.][^\W]+)*){0,5}): ")
-_INSTRUCTION_ENVELOPE = re.compile(
-    r"\s*<(user_instructions|developer_instructions)>(.*?)</\1>\s*",
-    re.DOTALL,
-)
 _SENTENCE = re.compile(r"""(?<=[.!?])[^\S\n]+|(?<=[.!?]["'”’])[^\S\n]+""")
 _INSTRUCTION = re.compile(
     r"\b(?:must|never|always|do not)\b|^\s*(?:[-*] +)?(?:keep|use)\b"
@@ -56,8 +55,12 @@ def capture_lines(text: str, source: str, *,
                 start = sep.end()
 
 
+def is_agents_wrapper(text: str) -> bool:
+    return _AGENTS_WRAPPER.match(text) is not None
+
+
 def event_inputs(row: dict) -> Iterator[tuple[str, str, str, str]]:
-    """Read explicit hook fields and Codex instruction envelopes."""
+    """Read explicit hook fields and user-supplied instruction fields."""
     payload = row.get("payload")
     body = payload if isinstance(payload, dict) else row
     nested = body.get("hookSpecificOutput", row.get("hookSpecificOutput"))
@@ -73,30 +76,11 @@ def event_inputs(row: dict) -> Iterator[tuple[str, str, str, str]]:
         yield "hook_context", context, event, ts
     kind = row.get("type")
     if kind in ("session_meta", "turn_context"):
-        for key in ("instructions", "user_instructions", "developer_instructions",
-                    "base_instructions"):
-            value = body.get(key)
-            if isinstance(value, dict):
-                value = value.get("text")
-            if isinstance(value, str):
-                yield "instruction", value, kind, ts
-    message = body.get("message", body)
-    if not isinstance(message, dict):
-        return
-    role = message.get("role", body.get("type"))
-    if role in ("system", "developer", "user"):
-        content = message.get("content")
-        if isinstance(content, list):
-            content = "\n".join(
-                block["text"] for block in content
-                if isinstance(block, dict) and isinstance(block.get("text"), str)
-            )
-        if isinstance(content, str):
-            if role == "user":
-                if wrapped := _INSTRUCTION_ENVELOPE.fullmatch(content):
-                    yield "instruction", wrapped[2], wrapped[1], ts
-            else:
-                yield "instruction", content, event, ts
+        value = body.get("user_instructions")
+        if isinstance(value, dict):
+            value = value.get("text")
+        if isinstance(value, str) and not is_agents_wrapper(value):
+            yield "instruction", value, kind, ts
 
 
 def receipt(text: str, label: str, source: str, session: str, event: str, ts: str,

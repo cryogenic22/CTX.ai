@@ -51,13 +51,13 @@ def _one_line(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def constraint_lines(pairs: Sequence[tuple[str, str, str]], room: int) -> list[str]:
+def constraint_lines(pairs: Sequence[tuple[str, str]], room: int) -> list[str]:
     """Name every constraint. Full text while ``room`` allows, else the id."""
     lines: list[str] = []
     used = 0
-    for fid, text, label in sorted(pairs, key=lambda pair: pair[0]):
-        short = f"- `{fid}`" + (f" — {label}" if label else "")
-        full = f"- `{fid}`: {_one_line(text)}" if text else short
+    for fid, text in sorted(pairs, key=lambda pair: pair[0]):
+        full = f"- `{fid}`: {_one_line(text)}"
+        short = f"- `{fid}`"
         line = full if used + len(full) + 1 <= room else short
         lines.append(line)
         used += len(line) + 1
@@ -88,7 +88,7 @@ def id_line(ids: Sequence[str], room: int) -> str:
 
 def dropped_facts(items: Sequence, shown_ids: set[str]) -> tuple[list, list]:
     """``(constraint pairs, other fact ids)`` for rows that were not shown."""
-    constraints: list[tuple[str, str, str]] = []
+    constraints: list[tuple[str, str]] = []
     others: list[str] = []
     for item in items:
         if item.record_id in shown_ids:
@@ -98,8 +98,7 @@ def dropped_facts(items: Sequence, shown_ids: set[str]) -> tuple[list, list]:
                 others.append(item.record_id)
             continue
         if item.kind == "constraints":
-            constraints.append((item.record_id, "" if item.verbatim else item.text,
-                                item.label))
+            constraints.append((item.record_id, item.text))
             continue
         if is_fact_id(item.record_id):
             others.append(item.record_id)
@@ -107,7 +106,7 @@ def dropped_facts(items: Sequence, shown_ids: set[str]) -> tuple[list, list]:
 
 
 def render_tail(
-    count: str, constraints: Sequence[tuple[str, str, str]],
+    count: str, constraints: Sequence[tuple[str, str]],
     other_ids: Sequence[str], *, hold: int = MANIFEST_HOLD_CHARS,
 ) -> str:
     """The omission block. Empty when nothing was dropped."""
@@ -124,6 +123,6 @@ def render_tail(
         parts.extend(names)
     if listed:
         parts.append(listed)
-    if any(text for _, text, _ in constraints) or listed:
+    if names or listed:
         parts.append(RECALL_LINE)
     return "\n".join(parts)

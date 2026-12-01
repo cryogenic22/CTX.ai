@@ -33,6 +33,7 @@ def _hook(text):
 
 
 def _capture(tmp_path, *events, **kwargs):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     transcript = tmp_path / "input.jsonl"
     transcript.write_bytes("".join(json.dumps(row) + "\n" for row in events).encode("utf-8"))
     ledger = tmp_path / "ledger"
@@ -83,6 +84,27 @@ def test_budget_drop_lists_hash_and_label_without_any_note_body(tmp_path):
         assert "Never purge it" not in result.text
         if budget == 260:
             assert f"`{digest}` — Ops note 2" in result.text
+
+
+def test_overflow_preserves_ordinary_brief(tmp_path):
+    assistant = {"type": "assistant", "sessionId": "test-session",
+                 "message": {"content": [{"type": "text",
+                                          "text": "Decision: Use blank paper."}]}}
+    ordinary, _ = _capture(tmp_path / "ordinary", _opener("Hello."), assistant)
+    notes = [f"Ops note {i}: " + "Paper is blue. " * 50 for i in range(40)]
+    ledger, _ = _capture(tmp_path / "overflow", _opener("Hello."), assistant,
+                         _hook("\n".join(notes + [NOTE])))
+    budget = 160
+    expected = brief(str(ordinary), budget=budget)
+    result = brief_result(str(ledger), budget=budget)
+    assert expected.startswith("## Decisions")
+    assert result.text.startswith(expected)
+    assert result.text.splitlines().count(NOTE) == 1
+    assert len(result.text) <= budget
+    assert dict(result.dropped_context) == {
+        hashlib.sha256(note.encode()).hexdigest(): f"Ops note {i}"
+        for i, note in enumerate(notes)
+    }
 
 
 def test_exact_dedupe_prioritizes_hook_evidence(tmp_path):
@@ -180,10 +202,29 @@ def test_determinism(tmp_path, seed):
         assert _subprocess_run(out, "on", seed) == expected
         rows = _rows(out / "ledger")
         assert {row["text"] for row in rows} == {
-            LONG_NOTE, "Paper is blue.", "It is clean.", "The room has 3 trays.",
+            NOTE + " It has  two backups.", "Printer note: The display is green.",
+            "Paper is blue.", "It is clean.", "The room has 3 trays.",
             "Use the printer after lunch.", "Keep the drawer closed.",
             'Paper format is "A4".',
         }
+
+
+def test_codex_wrapper_skipped_and_ordinary_brief_preserved(tmp_path):
+    on, off = tmp_path / "on", tmp_path / "off"
+    on.mkdir()
+    off.mkdir()
+    _subprocess_run(on, "on", "0")
+    _subprocess_run(off, "off", "0")
+    rendered = (on / "brief.md").read_bytes()
+    ordinary = (off / "brief.md").read_bytes()
+    assert rendered.startswith(ordinary + b"\n## Captured context\n")
+    for note in (NOTE + " It has  two backups.", "Printer note: The display is green."):
+        assert rendered.splitlines().count(note.encode()) == 1
+    for excluded in (b"Repo note", b"Product note", b"Developer note",
+                     b"Segment developer note"):
+        assert all(excluded not in p.read_bytes() for p in (on / "ledger").glob("*")
+                   if p.is_file())
+        assert excluded not in rendered
 
 
 def test_flag_off_matches_1_2_0(tmp_path):

@@ -132,6 +132,8 @@ class CodexAdapter:
 
     def normalize(self, rows: "list[dict]", *, unmarked: bool = False
                   ) -> NormalizedTranscript:
+        from .unmarked import is_agents_wrapper
+
         out = NormalizedTranscript(adapter=self.name, raw_lines=len(rows))
         cwd = ""
         for d in rows:
@@ -159,7 +161,8 @@ class CodexAdapter:
                 )
                 if not text.strip() or role not in ("user", "assistant"):
                     continue  # developer/system envelopes never bank
-                if role == "user" and _CODEX_ENVELOPE_RE.match(text):
+                if role == "user" and (_CODEX_ENVELOPE_RE.match(text)
+                                       or (unmarked and is_agents_wrapper(text))):
                     continue  # instruction/environment wrapper, not the user
                 out.entries.append({
                     "type": role, "timestamp": ts,
