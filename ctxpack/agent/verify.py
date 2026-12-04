@@ -54,6 +54,7 @@ from .contract import (
     load_toml_mapping,
 )
 from .live_set import live_set_from_records
+from .marker_bind import normalize_path, paths_match
 from .session_reader import _kv, ledger_facts
 
 MAX_FINDINGS = 200
@@ -67,6 +68,7 @@ SEVERITY = {
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
     "STALE_IDENTIFIER": "warning",
+    "SCOPED_PATH_TOUCHED": "warning",  # report-only, outside FINDING_CODES
     "SUPERSEDED_REASSERTED": "warning",
     "SUPERSEDED_STILL_IN_CODE": "warning",
     "UNRECORDED_MARKER": "warning",
@@ -222,6 +224,7 @@ class _Fact:
     retracted: bool
     live: bool
     successor_text: str
+    paths: str = ""
 
 
 @dataclass(frozen=True)
@@ -368,6 +371,7 @@ def _all_findings(
     findings.extend(_reasserted(
         facts, git, effective_base, head, commits, pr_body, pr_label))
     findings.extend(_milestone_rows(loaded, commits, git))
+    findings.extend(_scoped_paths(facts, commits, git))
     findings.extend(_conflicts(marked, facts, readable, changed, root))
     findings.extend(_body_findings(
         pr_body, pr_label, loaded, head, git, base, changed, blobs))
@@ -497,6 +501,27 @@ def _retired_rows(facts: Sequence[_Fact]) -> list[tuple[str, str, str]]:
         cover = fact.successor_text if fact.superseded else live
         rows.append((fact.fact_id, "\n".join(fact.texts), cover))
     return rows
+
+
+def _scoped_paths(
+    facts: Sequence[_Fact], commits: Sequence[tuple[str, str]], git: GitRepo,
+) -> list[Finding]:
+    tagged = [fact for fact in facts if fact.fact_id and fact.live and fact.paths
+              and fact.kind in ("CONSTRAINT", "DECISION")]
+    if not tagged:
+        return []
+    findings = []
+    for sha, _ in commits:
+        paths = tuple(path for raw in git.commit_paths(sha)
+                      if (path := normalize_path(raw)))
+        ids = sorted({fact.fact_id for fact in tagged if paths_match(fact.paths, paths)})
+        if ids:
+            findings.append(Finding(
+                code="SCOPED_PATH_TOUCHED", severity=SEVERITY["SCOPED_PATH_TOUCHED"],
+                location=sha, message="commit touches paths governed by live facts",
+                evidence=", ".join(ids), fact_id=ids[0] if len(ids) == 1 else None,
+            ))
+    return findings
 
 
 def _milestone_rows(
@@ -862,7 +887,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
          if path.is_file() and path.name.startswith("session-")
          and path.name.endswith(".ctx")),
         key=lambda path: path.name)
-    pending: list[tuple[str, str, tuple[str, ...], str, str]] = []
+    pending: list[tuple[str, str, tuple[str, ...], str, str, str]] = []
     records: list[dict[str, Any]] = []
     for path in paths:
         try:
@@ -875,13 +900,15 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             section = row["section"]
             text_list: list[str] = [str(row["text"])]
             for child in section.children:
-                if isinstance(child, KeyValue) and child.value not in text_list:
+                if (isinstance(child, KeyValue) and child.key.upper() != "PATHS"
+                        and child.value not in text_list):
                     text_list.append(child.value)
             fact_id = str(row["fact_id"] or "")
             kind = str(row["kind"])
             status = _kv(section, "STATUS").strip().lower()
             turn = row["turn"] if isinstance(row["turn"], int) else 0
-            pending.append((fact_id, kind, tuple(text_list), path.name, status))
+            pending.append((fact_id, kind, tuple(text_list), path.name, status,
+                            _kv(section, "PATHS")))
             records.append({
                 "fact_id": fact_id.lower(),
                 "kind": kind,
@@ -908,7 +935,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
     retracted_ids = {fact_id for fact_id, _reason in live.retracted}
     stale_ids = {item.fact_id for item in live.stale}
     text_by_id: dict[str, str] = {}
-    for fact_id, _kind, text_values, _source, _status in pending:
+    for fact_id, _kind, text_values, _source, _status, _paths in pending:
         if fact_id:
             text_by_id[fact_id.lower()] = "\n".join(text_values)
     successor_by_old: dict[str, str] = {}
@@ -917,7 +944,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
                  text_by_id.get(repl.new_id, "")]
         successor_by_old[repl.old_id] = "\n".join(part for part in parts if part)
     facts: list[_Fact] = []
-    for fact_id, kind, text_values, source, status in pending:
+    for fact_id, kind, text_values, source, status, path_globs in pending:
         fid = fact_id.lower()
         is_superseded = (
             status == "superseded" or (bool(fid) and fid in superseded_ids))
@@ -932,6 +959,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             retracted=bool(fid) and fid in retracted_ids and not is_superseded,
             live=not dropped,
             successor_text=successor_by_old.get(fid, ""),
+            paths=path_globs,
         ))
     facts.sort(key=lambda fact: (fact.source, fact.fact_id, fact.kind, fact.texts))
     return facts

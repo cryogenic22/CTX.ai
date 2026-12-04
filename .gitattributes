@@ -25,3 +25,6 @@ ctxpack/benchmarks/agentic/results/niah_full_run.log -text
 
 # Capture and brief determinism fixtures are byte-pinned.
 tests/fixtures/unmarked/** text eol=lf
+
+# Step briefing fixture is byte-pinned.
+tests/fixtures/step_brief/** text eol=lf

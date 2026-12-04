@@ -157,6 +157,8 @@ class _Item:
     link_role: str = ""
     verbatim: bool = False
     label: str = ""
+    scope: str = ""
+    paths: str = ""
 
 
 @dataclass
@@ -204,17 +206,22 @@ def load_brief_settings(ledger_dir: str = ".claude/ctx") -> BriefConfig:
     The nearest file wins. A missing file is the default budget, unit,
     and priority. The search does not use the process environment.
     """
+    path = _find_settings(ledger_dir)
+    return _config_from_file(path) if path else BriefConfig()
+
+
+def _find_settings(ledger_dir: str) -> str:
     cur = os.path.abspath(ledger_dir)
     for _ in range(3):
         for name in _CONFIG_NAMES:
             path = os.path.join(cur, name)
             if os.path.isfile(path):
-                return _config_from_file(path)
+                return path
         parent = os.path.dirname(cur)
         if parent == cur:
             break
         cur = parent
-    return BriefConfig()
+    return ""
 
 
 def brief(
@@ -495,7 +502,8 @@ def _session_order(ledger_dir: str) -> list[str]:
 
 
 def _collect_items(ledger_dir: str, *,
-                   done_milestones: Iterable[str]) -> tuple[list[_Item], list[dict]]:
+                   done_milestones: Iterable[str],
+                   verbatim: bool = False) -> tuple[list[_Item], list[dict]]:
     records, files, diagnostics = _load_ledger(ledger_dir)
     order = _session_order(ledger_dir)
     index = {sid: i for i, sid in enumerate(order)}
@@ -591,7 +599,9 @@ def _collect_items(ledger_dir: str, *,
             record_id=fact.fact_id or fact.text,
             session_ord=_ord(fact.session),
             turn=fact.turn,
-            text=fact.text.strip(),
+            text=fact.text if verbatim else fact.text.strip(),
+            scope=fact.scope,
+            paths=fact.paths,
             parent_id=parent,
             link_role=role,
         ))
@@ -611,7 +621,7 @@ def _collect_items(ledger_dir: str, *,
             verbatim=True,
             label=row["label"],
         ))
-    items.extend(_rationale_items(records, _ord))
+    items.extend(_rationale_items(records, _ord, verbatim=verbatim))
     items.extend(_plan_items(ledger_dir))
     for row in files:
         path = str(row.get("text") or "").strip()
@@ -627,22 +637,22 @@ def _collect_items(ledger_dir: str, *,
     return items, diagnostics
 
 
-def _rationale_items(records: Sequence[dict], ord_of) -> list[_Item]:
+def _rationale_items(records: Sequence[dict], ord_of, *, verbatim: bool = False) -> list[_Item]:
     """Rationale rows. They render under the anchor, not as a section."""
     items: list[_Item] = []
     for row in records:
         if str(row.get("kind") or "").upper() != "RATIONALE":
             continue
-        text = str(row.get("text") or "").strip()
+        text = str(row.get("text") or "")
         fid = str(row.get("fact_id") or "").strip().lower()
-        if not text or not fid:
+        if not text.strip() or not fid:
             continue
         items.append(_Item(
             kind="rationales",
             record_id=fid,
             session_ord=ord_of(str(row.get("session") or "")),
             turn=int(row.get("turn") or 0),
-            text=text,
+            text=text if verbatim else text.strip(),
             parent_id=str(row.get("linked") or "").strip().lower(),
             link_role="rationale",
         ))
@@ -679,6 +689,7 @@ def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
                 "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
                 "scope": _kv(section, "SCOPE"),
+                "paths": _kv(section, "PATHS"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             }
             records.append(row)
@@ -883,6 +894,7 @@ def _with_dead_end_reserve(items: list[_Item], budget: int, unit: str,
 
 def _take(
     items: Sequence[_Item], assemble, limit: int, unit: str,
+    *, require_parent: bool = False,
 ) -> list[_Item]:
     """Add whole facts, in order, while the rendered text fits.
 
@@ -892,7 +904,9 @@ def _take(
     picked: list[_Item] = []
     ids: set[str] = set()
     for item in items:
-        if item.link_role == "rationale" and item.parent_id not in ids:
+        needs_anchor = item.link_role == "rationale" or (
+            require_parent and bool(item.link_role))
+        if needs_anchor and item.parent_id not in ids:
             continue
         text, _, _ = assemble(picked + [item])
         if count_budget(text, unit) <= limit:

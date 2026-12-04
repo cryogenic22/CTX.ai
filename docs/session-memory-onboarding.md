@@ -278,3 +278,25 @@ hook provenance priority. With both sources disabled, checkpointing uses the
 `redact_capture(text)` predicate to `run_checkpoint`. A true result keeps
 only the span's SHA-256 in its receipt and excludes its text and label from
 the brief and launch payload.
+
+## Hand back facts at a step
+
+Put `Scope: M3, M4` or `Paths: src/a/**, tests/test_m3_*.py` on a line
+after a `Decision:` or `Constraint:` in the same turn. Paths are
+repository-relative and case-sensitive. `*` and `?` stay in one path
+component, while `**` can cross components.
+
+```sh
+ctxpack step-brief --ledger .claude/ctx --step M3 --paths src/a/example.py --done M1,M2
+```
+
+The output quotes matching live facts whole. Use `--format json` for the
+same text and its record IDs. Pass those IDs back with `--seen` to skip
+facts already delivered. The default budget is 2000 characters, including
+the envelope. Override it with `--budget` or the project's `[step]` table.
+Map exact labels from captured context in `[step.labels]`, for example
+`"Pinned note" = ["M7", "src/a/**"]`. Prefix a root filename with `./`
+when using it as a path tag.
+
+`ctxpack verify` reports live path tags that matched each commit through
+`SCOPED_PATH_TOUCHED`. The finding is informational and never blocks.

@@ -544,6 +544,15 @@ def _run(argv: list[str]) -> int:
                            choices=["out", "in", "both"],
                            help="graph bfs/path: edge direction")
 
+    p_step = sub.add_parser("step-brief", help="Hand back facts tagged for a step or path")
+    p_step.add_argument("--ledger")
+    p_step.add_argument("--step", required=True)
+    for option in ("paths", "done", "seen"):
+        p_step.add_argument(f"--{option}", default="")
+    p_step.add_argument("--budget", type=int)
+    p_step.add_argument("--unit", choices=("chars", "tokens"))
+    p_step.add_argument("--format", choices=("md", "json"), default="md")
+
     p_brief = sub.add_parser(
         "brief",
         help="Budgeted ledger briefing (same text as the SessionStart hook)")
@@ -677,6 +686,8 @@ def _run(argv: list[str]) -> int:
             return _cmd_scorecard(args)
         elif args.command == "session":
             return _cmd_session(args)
+        elif args.command == "step-brief":
+            return _cmd_step_brief(args)
         elif args.command == "brief":
             return _cmd_brief(args)
         elif args.command == "ack":
@@ -1448,6 +1459,25 @@ def _read_ledger_dir(explicit: "str | None",
             file=sys.stderr,
         )
     return explicit
+
+
+def _cmd_step_brief(args: argparse.Namespace) -> int:
+    from ..agent.step_brief import step_brief
+
+    try:
+        result = step_brief(
+            _read_ledger_dir(args.ledger), args.step, paths=args.paths.split(","),
+            done=args.done.split(","), seen=args.seen.split(","),
+            budget=args.budget, unit=args.unit)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    output = result.to_json() if args.format == "json" else result.text
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
+    else:
+        sys.stdout.write(output)
+    return 0
 
 
 def _cmd_brief(args: argparse.Namespace) -> int:

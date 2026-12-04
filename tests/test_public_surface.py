@@ -12,6 +12,7 @@ EXPECTED_COMMANDS = {
     "backfill",
     "bench",
     "brief",
+    "step-brief",
     "checkpoint",
     "codebase",
     "commit-ledger",

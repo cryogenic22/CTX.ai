@@ -45,7 +45,9 @@ from .capture_config import (
     prepare_user_turn,
     strip_blocks,
 )
-from .marker_bind import RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN, scope_token
+from .marker_bind import (
+    PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN, paths_tokens, scope_token,
+)
 from .transcript_adapters import load_transcript
 from .unmarked import RedactCapture, capture_lines, event_inputs, merge_rows, receipt
 
@@ -283,7 +285,8 @@ def _is_marker_start(s: str) -> bool:
                 or _FAILED_MARKER_RE.match(p)
                 or _RETRACT_MARKER_RE.match(p)
                 or RATIONALE_RE.match(p)
-                or SCOPE_LINE_RE.match(p))
+                or SCOPE_LINE_RE.match(p)
+                or PATHS_LINE_RE.match(p))
 
 
 # A list item: the block-start set MINUS heading/quote/table. A wrapped list
@@ -541,7 +544,8 @@ def _sentences(text: str) -> list[str]:
         s = raw.strip()
         if len(s) < 15:
             # ``Scope: M3`` is a binding line, not a sentence. Keep it.
-            if s and SCOPE_LINE_RE.match(_prose_of(s)):
+            if s and (SCOPE_LINE_RE.match(_prose_of(s))
+                      or PATHS_LINE_RE.match(_prose_of(s))):
                 out.append(s)
             continue
         if len(s) <= 300:
@@ -553,7 +557,8 @@ def _sentences(text: str) -> list[str]:
                     or _FAILED_MARKER_RE.match(prose)
                     or _RETRACT_MARKER_RE.match(prose)
                     or RATIONALE_RE.match(prose)
-                    or SCOPE_LINE_RE.match(prose)):
+                    or SCOPE_LINE_RE.match(prose)
+                    or PATHS_LINE_RE.match(prose)):
                 out.append(s)
     return out
 
@@ -1180,6 +1185,11 @@ def parse_transcript(
                                      basis=factid.FactBasis.MARKER_STATED.value,
                                      source_role=(
                                          factid.SourceRole.ASSISTANT.value))
+                            continue
+                        if match := PATHS_LINE_RE.match(prose):
+                            paths = paths_tokens(prose[match.end():])
+                            if paths and anchor_name:
+                                _attach(anchor_name, "paths", paths, turn=turn, ts=ts)
                             continue
                         if SCOPE_LINE_RE.match(prose):
                             raw_scope = SCOPE_LINE_RE.match(sentence)

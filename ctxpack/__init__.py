@@ -6,7 +6,7 @@ zero-dependency domain-knowledge packer with progressive hydration.
 
 __version__ = "1.3.0"
 
-__all__ = ["__version__", "brief"]
+__all__ = ["__version__", "brief", "step_brief"]
 
 
 def brief(*args, **kwargs):
@@ -19,3 +19,9 @@ def verify(*args, **kwargs):
     """Deterministic PR/ledger check. See ``ctxpack.agent.verify.verify``."""
     from .agent.verify import verify as _verify
     return _verify(*args, **kwargs)
+
+
+def step_brief(*args, **kwargs):
+    """Hand back facts tagged for a step or path."""
+    from .agent.step_brief import step_brief as _step_brief
+    return _step_brief(*args, **kwargs)

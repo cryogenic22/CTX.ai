@@ -82,6 +82,7 @@ class FactView:
     basis: str = ""
     scope: str = ""
     linked_fact_id: str = ""
+    paths: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,8 +142,8 @@ def scope_ids(text: str, scope: str = "") -> tuple[str, ...]:
     """Explicit milestone/step ids, field first, then left to right."""
     found: list[str] = []
     seen: set[str] = set()
-    if scope:
-        _add_scope(found, seen, scope)
+    for item in scope.split(","):
+        _add_scope(found, seen, item)
     hits: list[tuple[int, str]] = []
     for match in _SCOPE_RE.finditer(text or ""):
         hits.append((match.start(), match.group(1) or match.group(2) or ""))
@@ -257,6 +258,7 @@ def select_live_set(
                 session=_clean(fact.session),
                 basis=_clean(fact.basis),
                 scope=_clean(fact.scope),
+                paths=_clean(fact.paths),
                 linked_fact_id=_clean(fact.linked_fact_id).lower(),
             )
 
@@ -392,6 +394,7 @@ def live_set_from_records(
                 session=session,
                 basis=_clean(row.get("basis")),
                 scope=_clean(row.get("scope")),
+                paths=_clean(row.get("paths")),
                 linked_fact_id=_clean(row.get("linked")).lower(),
             ))
         base = _clean(row.get("supersedes")).lower()
@@ -512,6 +515,7 @@ def records_from_entities(entities: Iterable[Any], *, session: str = "") -> list
             "retract_reason": _efield(entity, "REASON") if kind == "RETRACT" else "",
             "ambiguous": _efield(entity, "ID-AMBIGUOUS"),
             "scope": _efield(entity, "SCOPE"),
+            "paths": _efield(entity, "PATHS"),
             "linked": _efield(entity, "LINKED-FACT-ID").lower(),
         })
     return out
