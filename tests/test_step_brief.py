@@ -157,6 +157,7 @@ def test_determinism_api_cli_os(tmp_path):
               "--seen", "a,b")
     args = ("--paths", r"notes/y,src\a\x.py", "--seen", "b,a", "--done", "M1,M2")
     assert md == _cli(other, "97", *args) == api.text.encode("utf-8")
+    assert md == (FIXTURES / "step.md").read_bytes()
     result = json.loads(_cli(other, "97", *args, "--format", "json"))
     assert result["text"].encode("utf-8") == md
     assert result["ids"] == list(api.ids)
