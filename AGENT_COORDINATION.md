@@ -2275,3 +2275,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Excluded Codex repository and platform instructions from opt-in capture, kept ordinary briefing sections ahead of captured context, and removed the release workflow. The release is to be cut from the merged commit.
 - **Verification:** 69 focused pytest cases passed. The Codex rollout fixture pins the opt-in bytes across seeds and the flag-off bytes from `684f3ed`. The mypy ratchet reports zero product errors.
+
+### 2026-12-04 — Codex — issue #54 Part A
+
+- **What changed:** Multi-step and path tags, verbatim step briefings, and an advisory scoped-path verify finding. The harness companion is separate.
+- **Verification:** `python -m pytest tests -q -m 'not slow' -k 'not test_absolute_paths_are_relativized'` passed 2240 tests. The legacy fixture was generated at `cb4159b`. The step-brief subprocess test compares seeds 11 and 97 in the existing OS matrix.

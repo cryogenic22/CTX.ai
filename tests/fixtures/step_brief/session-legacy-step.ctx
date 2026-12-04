@@ -1,0 +1,22 @@
+§CTX v1.0 L2 DOMAIN:session-legacy-s
+COMPRESSED:2026-12-04 SOURCE_TOKENS:~22 CTX_TOKENS:~44 RATIO:~0.8x
+
+±ENTITY-CONSTRAINT-27F91FC5
+RULE:Constraint: The printer must remain idle.
+STATED-TURN:0
+FACT-ID:800ed4baeae2678b
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SCOPE:3
+SRC:session:legacy-s#turn0
+±ENTITY-DECISION-D1C6C497
+DECISION:Decision: Use plain paper.
+TURN:0
+FACT-ID:57dc9bd133731823
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:legacy-s#turn0

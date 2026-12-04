@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -248,3 +249,39 @@ def test_reassert_json_is_stable_across_hash_seeds(tmp_path: Path) -> None:
         outputs.append(proc.stdout)
     assert outputs[0] == outputs[1] == outputs[2] and b"\r" not in outputs[0]
     assert b"SUPERSEDED_REASSERTED" in outputs[0]
+
+
+def test_scoped_path_report_only(tmp_path):
+    from ctxpack.agent.checkpoint import run_checkpoint
+    from ctxpack.agent.verify import _load_facts
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init(repo)
+    _write(repo, "src/a/a.py", "value = 1\n")
+    base = _commit(repo, "base")
+    _write(repo, "src/a/a.py", "value = 2\n")
+    touched = _commit(repo, "Update value")
+    _write(repo, "unrelated.txt", "unrelated\n")
+    head = _commit(repo, "Add unrelated file")
+    transcript = tmp_path / "scoped.jsonl"
+    _write(tmp_path, transcript.name, json.dumps({
+        "type": "assistant", "sessionId": "scoped", "message": {"content": [{
+            "type": "text",
+            "text": ("Constraint: Keep the public name.\nPaths: src/a/**\n"
+                     "Decision: Use the first tray.\nPaths: src/a/*.py"),
+        }]},
+    }) + "\n")
+    ledger = tmp_path / "ledger"
+    run_checkpoint(str(transcript), str(ledger), as_of="2026-12-04")
+    expected_ids = sorted(
+        row.fact_id for row in _load_facts(ledger) if row.paths)
+    report = verify(f"{base}..{head}", repo=repo, ledger_dir=ledger)
+    warnings = [f for f in report.findings if f.code == "SCOPED_PATH_TOUCHED"]
+    assert report.exit_code == 0
+    assert len(warnings) == 1
+    assert warnings[0].location == touched
+    assert warnings[0].severity == "warning"
+    assert warnings[0].evidence == ", ".join(expected_ids)
+    assert not any(f.code == "SCOPED_PATH_TOUCHED" for f in verify(
+        f"{touched}..{head}", repo=repo, ledger_dir=ledger).findings)

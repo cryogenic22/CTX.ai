@@ -1,0 +1,163 @@
+"""Stateless handback of live facts with explicit step or path tags."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Iterable
+
+from ..core.packer.toml_parser import toml_parse
+from ..core.tokens import count_budget, normalize_newlines
+from .brief import _SECTION_TITLES, _Item, _collect_items, _find_settings, _take
+from .brief_links import place_linked, render_brief
+from .brief_omit import id_line
+from .live_set import scope_ids
+from .marker_bind import normalize_path, paths_match, paths_tokens, scope_token
+
+_PRIORITY = ("constraints", "decisions", "dead_ends", "context")
+_TITLES = {**_SECTION_TITLES, "context": "Captured context"}
+
+
+@dataclass(frozen=True)
+class StepBrief:
+    text: str = ""
+    ids: tuple[str, ...] = ()
+    dropped_ids: tuple[str, ...] = ()
+
+    def to_json(self) -> str:
+        return json.dumps({
+            "text": self.text, "ids": self.ids, "dropped_ids": self.dropped_ids,
+        }, sort_keys=True, ensure_ascii=True) + "\n"
+
+
+def _settings(ledger_dir: str) -> dict:
+    path = _find_settings(ledger_dir)
+    if not path:
+        return {}
+    data = toml_parse(Path(path).read_text(encoding="utf-8"), filename=path)
+    table = data.get("step")
+    return table if isinstance(table, dict) else {}
+
+
+def _label_tags(value: object) -> tuple[str, str]:
+    parts = value if isinstance(value, list) else [value]
+    scopes = []
+    globs = []
+    for part in parts:
+        if not isinstance(part, str):
+            continue
+        for token in part.split(","):
+            if any(char in token for char in "/\\*?"):
+                globs.append(token)
+            else:
+                scopes.append(token)
+    return scope_token(",".join(scopes)), paths_tokens(",".join(globs))
+
+
+def step_brief(
+    ledger_dir: str, step: str, *, paths: Iterable[str] = (),
+    done: Iterable[str] = (), seen: Iterable[str] = (),
+    budget: int | None = None, unit: str | None = None,
+) -> StepBrief:
+    """Return whole, tagged ledger facts and the record IDs delivered."""
+    step = step.strip()
+    normalized = scope_token(step)
+    if not normalized or "," in step or "\n" in step or "\r" in step:
+        raise ValueError("step must be a single step or milestone ID")
+    settings = _settings(ledger_dir)
+    budget = settings.get("budget", 2000) if budget is None else budget
+    if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+        raise ValueError("step budget must be a non-negative integer")
+    unit = settings.get("unit", "chars") if unit is None else unit
+    if unit not in ("chars", "tokens"):
+        raise ValueError("step unit must be chars or tokens")
+    paths = tuple(sorted({path for raw in paths if (path := normalize_path(raw))}))
+    done = tuple(sorted({sid for raw in done for sid in scope_ids("", raw)}))
+    seen_ids = {fid.strip().lower() for fid in sorted(set(seen))}
+    labels = settings.get("labels", {})
+    if not isinstance(labels, dict):
+        labels = {}
+    items, _ = _collect_items(ledger_dir, done_milestones=done, verbatim=True)
+    selected: list[_Item] = []
+    for item in items:
+        if item.record_id in seen_ids:
+            continue
+        if item.verbatim:
+            if not item.label or item.label not in labels:
+                continue
+            scope, globs = _label_tags(labels[item.label])
+            item = replace(item, kind="context", scope=scope, paths=globs)
+            if scope and set(scope_ids("", scope)).issubset(done):
+                continue
+        if item.kind in _PRIORITY and (
+            normalized in scope_ids(item.text if not item.verbatim else "", item.scope)
+            or paths_match(item.paths, paths)
+        ):
+            selected.append(item)
+    anchors = {item.record_id for item in selected}
+    linked = [
+        item for item in items if item.link_role and item.parent_id in anchors
+        and item.record_id not in seen_ids and item.record_id not in anchors
+    ]
+    if not selected:
+        return StepBrief()
+    selected = [
+        replace(item, parent_id="", link_role="")
+        if item.link_role and item.parent_id not in anchors else item
+        for item in selected
+    ]
+    ordered = sorted(selected + linked, key=lambda item: (
+        _PRIORITY.index(item.kind) if item.kind in _PRIORITY else len(_PRIORITY),
+        item.session_ord, item.turn, item.record_id))
+    return _fit_step(place_linked(ordered), step, budget, unit)
+
+
+def _fit_step(items: list[_Item], step: str, budget: int, unit: str) -> StepBrief:
+    def render(shown: list[_Item], tail: str = "") -> str:
+        body = render_brief(shown, _PRIORITY, _TITLES, (), tail)
+        if not body:
+            return ""
+        return normalize_newlines(
+            f"<<<ctxpack-step v1>>>\nstep {step}\n---\n"
+            f"{body}<<<end ctxpack-step>>>\n")
+
+    def choose(tail: str = "") -> list[_Item]:
+        return _take(items, lambda shown: (render(shown, tail), {}, {}),
+                     budget, unit, require_parent=True)
+
+    def omitted(chosen: list[_Item]) -> tuple[str, ...]:
+        return tuple(sorted({item.record_id for item in items}
+                            - {item.record_id for item in chosen}))
+
+    shown = choose()
+    dropped = omitted(shown)
+    constraints = {item.record_id for item in shown if item.kind == "constraints"}
+    # Reserve room for the complete manifest when possible. Each pass can
+    # only add omitted IDs, so the loop is bounded by the candidate count.
+    while dropped:
+        tail = "Omitted ids: " + ",".join(dropped) + "."
+        if count_budget(render([], tail), unit) > budget:
+            break
+        candidate = choose(tail)
+        updated = omitted(candidate)
+        if constraints.intersection(updated) and any(
+            item.kind == "decisions" for item in candidate
+        ):
+            break
+        if updated == dropped:
+            return StepBrief(render(candidate, tail),
+                             tuple(item.record_id for item in candidate), updated)
+        # A different greedy selection can fit after an earlier row drops.
+        # If it reclaims any ID, keep the original complete body and use
+        # the space available for a bounded manifest below.
+        if not set(dropped).issubset(updated):
+            break
+        dropped = updated
+    dropped = omitted(shown)
+    # Measure space in characters, including the wrapper and the newline
+    # that separates a manifest from the body.
+    cap = budget * 4 if unit == "tokens" else budget
+    room = cap - len(render(shown, "x")) + 1
+    tail = id_line(dropped, room)
+    return StepBrief(render(shown, tail), tuple(item.record_id for item in shown), dropped)
