@@ -57,6 +57,9 @@ Left non-blocking:
 - `CONTRACT_RULE_VIOLATION`: a path, vocabulary, or flag rule failed. This contract sets none of those fields.
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
 - `MILESTONE_UNRECORDED`: only when a contract sets `require_milestone_capture`. This repository's contract does not.
+- `CITED_TEST_MISSING`: the PR body names a test (inline code such as `test_x` or `Class.test_x`, or a pytest node id `::test_x` anywhere, pasted output included) that the head commit contains neither as text nor as a file stem. A line that says the test was removed, deleted, dropped, renamed, retired or replaced is skipped. Warning; it blocks only when a contract lists it.
+
+`--coverage` adds a `What was checked` section (JSON keys `coverage` and `coverage_summary`): one row per check, whether it ran, the codes it can emit, and the missing input when it was skipped. It is off by default so existing report bytes do not change. A report with no findings and most checks skipped is not a clean report.
 
 `ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The published wheel exits 1 for it unless the body waives it. `LEDGER_UNAVAILABLE` is in `blocking_codes`. With `--ci`, a missing or unreadable ledger exits 1.
 
