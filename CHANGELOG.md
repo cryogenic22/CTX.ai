@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- `.github/workflows/ctx-verify.yml` installs the published 1.2.0 wheel from the v1.2.0 GitHub Release, checks sha256 `5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
+- `.github/workflows/ctx-verify.yml` installs the published 1.4.0 wheel from the v1.4.0 GitHub Release, checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
 
 ## [1.4.0] - 2026-12-05
 

@@ -33,9 +33,9 @@ Without `--ci`, a missing ledger is an empty fact set.
 `.github/workflows/ctx-verify.yml` runs `ctxpack verify` on pull requests
 to `main`. The workflow name is `CTX Verify` and the job name is
 `verify`, so the GitHub check is `CTX Verify / verify`. The job fails
-when the command exits non-zero. It installs the published 1.2.0 wheel
-from `https://github.com/cryogenic22/CTX.ai/releases/download/v1.2.0/ctxpack-1.2.0-py3-none-any.whl`
-and checks sha256 `5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12`.
+when the command exits non-zero. It installs the published 1.4.0 wheel
+from `https://github.com/cryogenic22/CTX.ai/releases/download/v1.4.0/ctxpack-1.4.0-py3-none-any.whl`
+and checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`.
 The verify step passes `--ci`. The contract is `.ctx/contract.json`.
 
 This repository's `blocking_codes` are the ones that mean the pull
