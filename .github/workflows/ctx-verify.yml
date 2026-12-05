@@ -34,14 +34,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install ctxpack 1.2.0 into an isolated venv
-        # Pin is the wheel attached to the v1.2.0 GitHub Release.
+      - name: Install ctxpack 1.4.0 into an isolated venv
+        # Pin is the wheel attached to the v1.4.0 GitHub Release.
         # expected is the sha256 of that downloaded file.
         run: |
           set -euo pipefail
-          wheel="/tmp/ctxpack-1.2.0-py3-none-any.whl"
-          url="https://github.com/cryogenic22/CTX.ai/releases/download/v1.2.0/ctxpack-1.2.0-py3-none-any.whl"
-          expected="5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12"
+          wheel="/tmp/ctxpack-1.4.0-py3-none-any.whl"
+          url="https://github.com/cryogenic22/CTX.ai/releases/download/v1.4.0/ctxpack-1.4.0-py3-none-any.whl"
+          expected="280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19"
           curl -fsSL -o "${wheel}" "${url}"
           printf '%s  %s\n' "${expected}" "${wheel}" | sha256sum -c -
           python -m venv /tmp/ctx-venv
