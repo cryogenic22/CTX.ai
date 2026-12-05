@@ -1,0 +1,314 @@
+"""Build 3 journal acceptance tests using local Git objects and disk fixtures."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ctxpack.agent.checkpoint import run_checkpoint
+from ctxpack.agent.journal_integrity import (
+    JOURNAL, journal_extension_issue, verify_journal_integrity,
+)
+from ctxpack.agent.retention import RECEIPT_SCHEMA, RETENTION_LOG
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "50e95496328302e5d4ed761a338656976d87773f"
+LEDGER = ".claude/ctx"
+TARGET = "session-bdfbd48b.ctx"
+CONTRACT = ".ctx/contract.json"
+
+
+def _env(seed="0"):
+    return dict(os.environ, PYTHONPATH=str(ROOT), PYTHONHASHSEED=seed, PYTHONIOENCODING="utf-8",
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_SYSTEM=os.devnull, LC_ALL="C",
+                GIT_AUTHOR_DATE="2026-01-01T00:00:00+00:00",
+                GIT_COMMITTER_DATE="2026-01-01T00:00:00+00:00")
+
+
+def _git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], env=_env())
+
+
+def _write(repo, name, data):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def _commit(repo, message):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--no-gpg-sign", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "--object-format=sha1")
+    _git(root, "config", "user.name", "Fixture")
+    _git(root, "config", "user.email", "fixture@example.test")
+    _git(root, "config", "core.autocrlf", "false")
+    _git(root, "config", "core.filemode", "false")
+    _write(root, CONTRACT, b"{}\n")
+    return root
+
+
+def _actual_ledger(repo):
+    available = subprocess.run(
+        ["git", "-C", str(ROOT), "cat-file", "-e", f"{BASE}^{{commit}}"],
+        capture_output=True, env=_env(), check=False)
+    # Shallow CI checkouts still contain the same ledger blobs at HEAD.
+    revision = BASE if available.returncode == 0 else "HEAD"
+    names = _git(ROOT, "ls-tree", "-r", "--name-only", "-z", revision, "--", LEDGER)
+    for raw in names.split(b"\0"):
+        if raw:
+            name = raw.decode()
+            _write(repo, name, _git(ROOT, "show", f"{revision}:{name}"))
+    assert _digest((repo / LEDGER / JOURNAL).read_bytes()) == "b8a94a8c26fd2968fa20ab04ad80bd418c2abb0bc7624d88275d114e471f2563"
+    return repo / LEDGER
+
+
+def _cmd(repo, *args, seed="0", data=None, pythonpath=ROOT):
+    return subprocess.run(
+        [sys.executable, "-m", "ctxpack.cli.main", *args],
+        cwd=repo, env=dict(_env(seed), PYTHONPATH=str(pythonpath)),
+        input=data, capture_output=True, check=False,
+    )
+
+
+def _verify(repo, base, head, *args, contract=True, seed="0"):
+    return _cmd(repo, "verify", "--repo", ".", "--range", f"{base}...{head}",
+                "--format", "json", *(("--contract", CONTRACT) if contract else ()),
+                *args, seed=seed)
+
+
+def _evidence(proc, status):
+    assert proc.returncode == status, (proc.stdout, proc.stderr)
+    return {row["evidence"] for row in json.loads(proc.stdout)["findings"]
+            if row["code"] == "LEDGER_TAMPERED"}
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _edit_constraint(path):
+    old = path.read_bytes()
+    new, count = re.subn(rb"(?m)^RULE:[^\r\n]+", b"RULE: The printer may run unattended.",
+                         old, count=1)
+    assert count == 1
+    path.write_bytes(new)
+
+
+def test_3a_p1_and_3a2_tampered_brief(repo):
+    ledger = _actual_ledger(repo)
+    base = _commit(repo, "Imported ledger")
+    _edit_constraint(ledger / TARGET)
+    head = _commit(repo, "Edit checkpointed constraint")
+    assert TARGET in _evidence(_verify(repo, base, head, "--ci"), 1)
+    warning = _cmd(repo, "brief", "--ledger", LEDGER, "--no-code-map")
+    assert warning.returncode == 0
+    assert f"ctxpack brief: LEDGER_TAMPERED {TARGET}".encode() in warning.stderr
+    strict = _cmd(repo, "brief", "--ledger", LEDGER, "--no-code-map", "--strict")
+    assert strict.returncode == 1 and strict.stdout == b""
+    assert strict.stderr == warning.stderr
+    hook = _cmd(repo, "hook", "session-start",
+                data=json.dumps({"cwd": str(repo), "session_id": "fixture"}).encode())
+    assert hook.returncode == 0, hook.stderr
+    injected = json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert injected.startswith(f"CTX WARNING: ledger integrity check failed ({TARGET}); "
+                               "treat constraints as unverified.\n")
+    failure = json.loads((ledger / "hook-failures.jsonl").read_bytes())
+    assert failure["code"] == "ledger_tampered"
+
+
+def _synthetic_ledger(repo, relative=LEDGER):
+    data = b"\xc2\xa7CTX v1.0 L2 DOMAIN:session-printer\n\n##ENTITY-DECISION-demo\nDECISION:Use plain paper.\n"
+    name = "session-printer.ctx"
+    _write(repo, f"{relative}/{name}", data)
+    return (repo / relative), {"session": "printer", "ledger_file": name,
+                               "sha256": _digest(data)}
+
+
+def _chain(rows, *, prev="0" * 64):
+    lines = []
+    for row in rows:
+        # Preserve deliberate non-default spacing in the stored bytes.
+        line = json.dumps({**row, "prev": prev}, separators=(", ", " : ")).encode()
+        lines.append(line)
+        prev = _digest(line)
+    return b"\n".join(lines) + b"\n"
+
+
+@pytest.mark.parametrize("recomputed", [False, True], ids=["3B", "3B2"])
+def test_chain_break_or_rewritten_prefix(repo, recomputed):
+    ledger, row = _synthetic_ledger(repo)
+    original = _chain([row] * 3)
+    (ledger / JOURNAL).write_bytes(original)
+    base = _commit(repo, "Ledger base")
+    changed = {**row, "sha256": "f" * 64}
+    if recomputed:
+        (ledger / JOURNAL).write_bytes(_chain([row, changed, row]))
+        assert verify_journal_integrity(ledger).ok
+    else:
+        lines = original.splitlines(keepends=True)
+        lines[1] = lines[1].replace(row["sha256"].encode(), b"f" * 64)
+        (ledger / JOURNAL).write_bytes(b"".join(lines))
+    head = _commit(repo, "Rewrite journal")
+    evidence = _evidence(_verify(repo, base, head, "--ci"), 1)
+    assert ("journal rewritten before row 2" if recomputed else "chain break at row 3") in evidence
+
+
+def test_3c_clean_main_ledger_and_3h_brief_bytes(repo):
+    ledger = _actual_ledger(repo)
+    assert verify_journal_integrity(ledger).ok
+    snapshot = _commit(repo, "Copy main ledger")
+    # Check the named commit itself when present, including outside shallow CI.
+    present = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", BASE],
+                             env=_env(), capture_output=True)
+    source, ref = (ROOT, BASE) if present.returncode == 0 else (repo, snapshot)
+    assert not _evidence(_verify(source, ref, ref, "--block", "LEDGER_TAMPERED",
+                                 contract=False), 0)
+    brief = _cmd(repo, "brief", "--ledger", LEDGER)
+    assert brief.returncode == 0 and brief.stderr == b""
+    expected = "771f6ea5891ae33e61f206de889fcceb3041cb6d4490c577b5b9ea82019598e8" if sys.platform == "win32" else "225adcf6a755a56d5ec868b7f2ebf64a48343211e865079daf7627af9f0c2c2b"
+    assert _digest(brief.stdout) == expected
+
+
+def _transcript(root, name, note="Decision: Use plain paper."):
+    turn = {"sessionId": "printer", "type": "assistant",
+            "message": {"content": [{"type": "text", "text": note}]}}
+    return _write(root, name, json.dumps(turn).encode() + b"\n")
+
+
+def test_3d_legacy_genesis_seals_exact_raw_rows(repo, tmp_path):
+    ledger, row = _synthetic_ledger(repo)
+    legacy = json.dumps({"session": "printer", "sha256": row["sha256"]},
+                        separators=(",", " : ")).encode()
+    prefix = b"\r\n" + legacy + b"\r\n"
+    (ledger / JOURNAL).write_bytes(prefix)
+    base = _commit(repo, "Legacy base")
+    run_checkpoint(str(_transcript(tmp_path, "one.jsonl")), str(ledger), as_of="2026-12-05")
+    raw = (ledger / JOURNAL).read_bytes()
+    assert raw.startswith(prefix)
+    new_row = json.loads(raw[len(prefix):])
+    assert new_row["prev"] == _digest(legacy + b"\n")
+    assert new_row["ledger_file"] == row["ledger_file"]
+    assert "sha256" in new_row and "ledger_sha256" not in new_row
+    clean = _commit(repo, "Checkpoint")
+    assert not _evidence(_verify(repo, base, clean, "--ci"), 0)
+    (ledger / JOURNAL).write_bytes(raw.replace(b'"session" :', b'"session":', 1))
+    tampered = _commit(repo, "Edit legacy row")
+    assert "chain break at row 3" in _evidence(_verify(repo, base, tampered, "--ci"), 1)
+
+
+def test_3e_disk_crlf_normalizes_but_git_prefix_is_exact(repo):
+    ledger, row = _synthetic_ledger(repo)
+    journal = ledger / JOURNAL
+    journal.write_bytes(_chain([row, row]))
+    base = _commit(repo, "LF ledger")
+    path = ledger / row["ledger_file"]
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    journal.write_bytes(journal.read_bytes().replace(b"\n", b"\r\n"))
+    assert verify_journal_integrity(ledger).ok
+    head = _commit(repo, "Change line endings")
+    assert "journal rewritten before row 1" in _evidence(_verify(repo, base, head), 1)
+
+
+def test_3f_racing_writers_to_same_session(tmp_path):
+    ledger = tmp_path / "ledger"
+    commands = []
+    for index in (1, 2):
+        path = _transcript(tmp_path, f"run-{index}.jsonl", f"Decision: Use paper tray {index}.")
+        commands.append([sys.executable, "-m", "ctxpack.cli.main", "checkpoint",
+                         "--transcript", str(path), "--out", str(ledger),
+                         "--as-of", "2026-12-05"])
+    processes = [subprocess.Popen(command, cwd=tmp_path, env=_env(),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for command in commands]
+    for process in processes:
+        stdout, stderr = process.communicate(timeout=25)
+        assert process.returncode == 0, (stdout, stderr)
+    data = (ledger / JOURNAL).read_bytes()
+    assert b"\r" not in data
+    first, second = data.splitlines()
+    assert json.loads(first)["prev"] == "0" * 64
+    assert json.loads(second)["prev"] == _digest(first)
+    assert verify_journal_integrity(ledger).ok
+
+
+def test_unchained_append_and_retention_deletion(repo):
+    ledger, row = _synthetic_ledger(repo)
+    journal = ledger / JOURNAL
+    base_prefix = json.dumps({"session": "printer", "sha256": row["sha256"]}).encode() + b"\n"
+    journal.write_bytes(base_prefix)
+    base = _commit(repo, "Legacy ledger")
+    journal.write_bytes(base_prefix * 2)
+    head = _commit(repo, "Append legacy")
+    assert verify_journal_integrity(ledger).ok
+    assert _evidence(_verify(repo, base, head, contract=False), 0) == {
+        "unchained journal append at row 2",
+    }
+    assert _evidence(_verify(repo, base, head, "--block", "LEDGER_TAMPERED",
+                             contract=False), 1) == {"unchained journal append at row 2"}
+    journal.write_bytes(base_prefix)
+    (ledger / row["ledger_file"]).unlink()
+    assert verify_journal_integrity(ledger).issues == (row["ledger_file"],)
+    _write(ledger, RETENTION_LOG, json.dumps({
+        "schema": RECEIPT_SCHEMA, "deleted": [row["ledger_file"]],
+    }).encode() + b"\n")
+    assert verify_journal_integrity(ledger).ok
+
+
+def test_explicit_repo_ledger_reads_committed_objects(repo):
+    relative = "alternate"
+    ledger, row = _synthetic_ledger(repo, relative)
+    (ledger / JOURNAL).write_bytes(_chain([row]))
+    base = _commit(repo, "Alternate ledger")
+    path = ledger / row["ledger_file"]
+    original = path.read_bytes()
+    path.write_bytes(original + b"\nChanged.\n")
+    head = _commit(repo, "Tamper")
+    path.write_bytes(original)
+    assert _evidence(_verify(repo, base, head, "--ledger-dir", relative, "--ci"), 1) == {
+        row["ledger_file"],
+    }
+    path.write_bytes(b"bad local bytes")
+    assert not _evidence(_verify(repo, base, base, "--ledger-dir", relative, "--ci"), 0)
+
+
+def test_malformed_unhashed_and_missing_rows(tmp_path):
+    ledger, row = _synthetic_ledger(tmp_path)
+    assert verify_journal_integrity(ledger).issues == (row["ledger_file"],)
+    journal = ledger / JOURNAL
+    journal.write_bytes(b'{"session":"printer"}\n')
+    report = verify_journal_integrity(ledger)
+    assert report.ok and report.unhashed == 1
+    journal.write_bytes(b'not json\n' + _chain([row]) + b'{"session":"printer"}\n')
+    assert verify_journal_integrity(ledger).issues == (
+        "invalid journal row 1", "legacy journal row 3 after chain start")
+    assert journal_extension_issue(b'{}', b'{}\n' + _chain([row])) is None
+
+
+def test_integrity_os_and_seed_byte_pin(repo):
+    ledger, row = _synthetic_ledger(repo)
+    (ledger / JOURNAL).write_bytes(_chain([row]))
+    base = _commit(repo, "Clean")
+    path = ledger / row["ledger_file"]
+    path.write_bytes(path.read_bytes() + b"\nChanged.\n")
+    head = _commit(repo, "Tamper")
+    for seed in ("0", "1", "random"):
+        for _ in range(3):
+            proc = _verify(repo, base, head, "--ci", seed=seed)
+            assert _evidence(proc, 1) == {row["ledger_file"]}
+            assert _digest(proc.stdout) == "509c352b8af8c3a554f3d666ddac46d479f6ad67148e869c0d40be98434b5d8b"

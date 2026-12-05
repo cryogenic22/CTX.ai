@@ -108,3 +108,16 @@ def test_verify_governance_public_surface(capsys):
     help_text = capsys.readouterr().out
     assert "--local-uncommitted" in help_text
     assert "--evidence-json" in help_text
+
+
+
+def test_journal_integrity_public_surface(capsys):
+    from ctxpack.agent.contract import FINDING_CODES
+    from ctxpack.agent.verify import SEVERITY
+
+    assert "LEDGER_TAMPERED" in FINDING_CODES
+    assert SEVERITY["LEDGER_TAMPERED"] == "error"
+    with pytest.raises(SystemExit) as exc:
+        main(["brief", "--help"])
+    assert exc.value.code == 0
+    assert "--strict" in capsys.readouterr().out

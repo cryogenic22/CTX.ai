@@ -35,6 +35,8 @@ from ..core.packer.conflict import detect_conflicts
 from ..core.packer.entity_resolver import resolve_entities
 from ..core.serializer import serialize
 from .capture_config import CaptureConfig, load_capture_config
+from .filelock import ledger_lock
+from .journal_integrity import JOURNAL, next_journal_link
 from .ledger import (
     UnsafeSessionId,
     append_text,
@@ -44,6 +46,7 @@ from .ledger import (
     journal_session_order,
     ledger_stem,
     list_session_stems,
+    session_ctx_name,
     matching_stems,
     read_session_document,
     stem_on_disk,
@@ -774,6 +777,23 @@ def run_checkpoint(
             f"If this transcript is from another agent, pass a "
             f"--format-spec field map (adapter detected: "
             f"{parsed.adapter or 'none'}).")
+    try:
+        ledger_stem(parsed.session_id or "")
+    except UnsafeSessionId as exc:
+        raise UnsafeSessionId(
+            f"refusing to checkpoint {transcript_path}: {exc}") from exc
+    os.makedirs(out_dir, exist_ok=True)
+    with ledger_lock(out_dir):
+        return _write_checkpoint(parsed, out_dir, capture, as_of, archive, t0)
+
+
+def _write_checkpoint(
+    parsed: ParsedTranscript, out_dir: str, capture: CaptureConfig,
+    as_of: str | None, archive: bool, t0: float,
+) -> CheckpointResult:
+    import time
+
+    separator, previous = next_journal_link(out_dir)
     corpus = parsed.corpus
 
     resolve_entities(corpus, supersede_by_recency=True)
@@ -789,12 +809,6 @@ def run_checkpoint(
     doc = compress(corpus, as_of=as_of)
     ledger_text = serialize(doc)
 
-    try:
-        ledger_stem(parsed.session_id or "")
-    except UnsafeSessionId as exc:
-        raise UnsafeSessionId(
-            f"refusing to checkpoint {transcript_path}: {exc}") from exc
-    os.makedirs(out_dir, exist_ok=True)
     sid = write_stem(out_dir, parsed.session_id or "")
     # Read BEFORE this run's journal row is appended: turns already
     # covered by an earlier checkpoint of this same session.
@@ -864,6 +878,8 @@ def run_checkpoint(
         "entities": len(corpus.entities),
         "conflicts": len(conflicts),
         "sha256": sha,
+        "prev": previous,
+        "ledger_file": session_ctx_name(sid),
         "gist_sha256": gist_sha,
         "gist_bpe": gist_bpe,
         # Provenance receipts (re-review 2026-08-09): which extractor
@@ -907,8 +923,8 @@ def run_checkpoint(
         "stats": parsed.stats.to_dict(),
     }
     append_text(
-        os.path.join(out_dir, "checkpoints.jsonl"),
-        json.dumps(journal_entry) + "\n", preserve_lf=bool(capture.unmarked))
+        os.path.join(out_dir, JOURNAL),
+        separator + json.dumps(journal_entry) + "\n", preserve_lf=True)
 
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that

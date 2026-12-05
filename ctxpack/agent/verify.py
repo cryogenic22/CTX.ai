@@ -44,7 +44,8 @@ from ..core.parser import parse
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
 from .diff_text import added_by_path
-from .ledger_at import prepare_ledger
+from .journal_integrity import journal_bytes, journal_extension_issue, verify_journal_integrity
+from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
 from .milestone import milestone_shas
 from .reassert import reassert_hits
 from .contract import (
@@ -70,6 +71,7 @@ SEVERITY = {
     "CONTRACT_MISSING_AT_BASE": "error",
     "EVIDENCE_UNAVAILABLE": "error",
     "LEDGER_UNAVAILABLE": "error",
+    "LEDGER_TAMPERED": "error",
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
     "STALE_IDENTIFIER": "warning",
@@ -315,7 +317,7 @@ def verify(
         return _report(
             range_spec, root, git, base, head, governance, blocking,
             ledger, problem, ledger_dir, ci, pr_body, pr_body_label,
-            max_findings, evidence_json)
+            max_findings, evidence_json, cleanup)
     finally:
         if cleanup is not None:
             shutil.rmtree(os.fspath(cleanup), ignore_errors=True)
@@ -337,6 +339,7 @@ def _report(
     pr_label: str,
     max_findings: int,
     evidence_json: str | os.PathLike[str] | None,
+    committed_base: Path | None,
 ) -> VerifyReport:
     """Findings for one range. ``problem`` is empty or a ledger gap."""
     if problem == "unreadable" and not ci and ledger_dir is None:
@@ -356,6 +359,12 @@ def _report(
         evidence = _ci_findings(governance.contract, head, evidence_json, pr_body, pr_label)
         findings.extend(evidence)
         blocking = tuple(sorted(set(blocking).union(row.code for row in evidence)))
+    integrity = _committed_integrity_findings(
+        git, base, head, repo_ledger_path(root, ledger_dir),
+        committed_base if not problem else None)
+    findings.extend(integrity)
+    if integrity and governance.implicit:
+        blocking = tuple(sorted(set(blocking) | {"LEDGER_TAMPERED"}))
     implicit, ratified = _governance_touches(git, base, head, governance)
     # Exact implicit paths take precedence over overlapping declared globs.
     findings = [row for row in findings
@@ -368,6 +377,41 @@ def _report(
     return _pack(
         range_spec, base, head, findings, blocking, pr_body, governance.contract,
         max_findings, implicit, ratified, governance.source)
+
+
+def _committed_integrity_findings(
+    git: GitRepo, base: str, head: str, selected: str | None,
+    prepared_base: Path | None,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    directories = sorted({DEFAULT_REPO_LEDGER, selected or DEFAULT_REPO_LEDGER})
+    for relative in directories:
+        with tempfile.TemporaryDirectory(prefix="ctxpack-integrity-") as temp:
+            root = Path(temp)
+            before = prepared_base if selected == relative else None
+            issues = []
+            if before is None:
+                before = root / "base"
+                if materialize_ledger(git, base, before, relative) == "unreadable":
+                    issues.append("base ledger unreadable")
+            after = before
+            if head != base:
+                after = root / "head"
+                if materialize_ledger(git, head, after, relative) == "unreadable":
+                    issues.append("head ledger unreadable")
+            issues.extend(verify_journal_integrity(before).issues)
+            if after != before:
+                issues.extend(verify_journal_integrity(after).issues)
+                try:
+                    rewrite = journal_extension_issue(journal_bytes(before), journal_bytes(after))
+                except OSError:
+                    rewrite = "checkpoint journal unreadable"
+                if rewrite:
+                    issues.append(rewrite)
+            findings.extend(_finding(
+                "LEDGER_TAMPERED", relative, "ledger integrity check failed", issue, None,
+            ) for issue in sorted(set(issues)))
+    return findings
 
 
 def evaluate_evidence(
@@ -695,13 +739,15 @@ def run_cli(args: argparse.Namespace) -> int:
             block = [part.strip() for part in str(args.block).split(",")
                      if part.strip()]
         ledger_dir = getattr(args, "ledger_dir", None)
-        if ledger_dir is not None and not Path(ledger_dir).is_dir():
+        repo = getattr(args, "repo", ".") or "."
+        if (ledger_dir is not None and repo_ledger_path(Path(repo), ledger_dir) is None
+                and not Path(ledger_dir).is_dir()):
             sys.stderr.write(
                 "warning: ledger directory does not exist: "
                 f"{ledger_dir}\n")
         report = verify(
             args.range,
-            repo=getattr(args, "repo", ".") or ".",
+            repo=repo,
             pr_body=pr_text,
             pr_body_label=pr_label,
             contract=getattr(args, "contract", None),

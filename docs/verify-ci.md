@@ -74,6 +74,36 @@ and one-way-path checks. See `ctxpack.agent.contract.TaskContract`.
 The optional `ctxpack[jev]` adapter is advisory only and is not part
 of this exit code.
 
+## Checkpoint journal integrity
+
+New checkpoint rows retain the session file's `sha256` and record its
+`ledger_file` and a `prev` hash. Each chained row hashes the preceding
+row's stored UTF-8 bytes without its line ending. The first chained row
+seals the legacy prefix by hashing its non-blank lines with LF endings.
+An empty prefix uses 64 zeros. Existing rows are left in place. A legacy
+row without a hash identifies its session file but cannot attest to its bytes.
+
+`verify` checks session files and journal links at both named commits.
+It also checks a repository-relative `--ledger-dir` from the committed
+trees. The head journal must retain every byte of the base journal and
+append only chained rows. This catches rewritten legacy history even
+when the head links have been recomputed. Session file hashes normalize
+line endings, so a CRLF working checkout can still match an LF ledger.
+A retention receipt can account for a deleted session file.
+
+A failed check emits `LEDGER_TAMPERED`. It blocks when a contract is in
+use or when included in `--block`. `ctxpack brief` warns on stderr and
+continues to print its normal output. Use `ctxpack brief --strict` to
+return exit 1 and suppress stdout on an integrity failure. SessionStart
+records the failure and prepends a budgeted warning to the injected
+brief while keeping the hook fail-open.
+
+The chain makes silent edits, rewritten history, and unrecorded
+deletions visible. An edited session file can still pass if someone
+also appends a valid row with its new hash. That append is visible in
+the PR diff. The transcript that could disprove the new row usually
+lives outside the repository, and the chain has no external signature.
+
 ## Base-commit governance
 
 `verify` reads an in-repository `--contract` and `ctxpack.toml [verify] block`
