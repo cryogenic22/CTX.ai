@@ -15,8 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "eval" / "verify-corpus-v2"
 SCRIPT = CORPUS / "run_corpus.py"
 
-from ctxpack.agent.contract import FINDING_CODES  # noqa: E402
-
 
 def _load():
     spec = importlib.util.spec_from_file_location("verify_corpus_v2", SCRIPT)
@@ -41,7 +39,7 @@ def test_corpus_shape_covers_codes_and_clean_cases() -> None:
     clean = [row for row in labels if row["ground_truth"] == "clean"]
     assert len(clean) >= 6
     truths = {row["ground_truth"] for row in labels}
-    assert FINDING_CODES <= truths
+    assert _load().V2_FINDING_CODES <= truths
     for row in labels:
         case = CORPUS / "cases" / row["id"]
         assert (case / "contract.json").is_file()

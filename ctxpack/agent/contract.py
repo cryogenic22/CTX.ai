@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 
 
@@ -25,6 +25,7 @@ FINDING_CODES = frozenset({
     "ATTESTATION_SHA_MISMATCH",
     "CONSTRAINT_CONFLICT",
     "CONTRACT_RULE_VIOLATION",
+    "CONTRACT_MISSING_AT_BASE",
     "LEDGER_UNAVAILABLE",
     "MILESTONE_UNRECORDED",
     "ONE_WAY_PATH_TOUCHED",
@@ -48,6 +49,7 @@ _CONTRACT_KEYS = frozenset({
     "name",
     "one_way_paths",
     "pinned_versions",
+    "ratifiers_file",
     "require_attestation_sha",
     "require_milestone_capture",
     "require_test_evidence",
@@ -100,6 +102,7 @@ class TaskContract:
     one_way_paths: tuple[str, ...] = ()
     require_milestone_capture: bool = False
     milestone_pattern: str = ""
+    ratifiers_file: str = ""
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "TaskContract":
@@ -139,8 +142,18 @@ class TaskContract:
                 data.get("verifier_command", ""), "verifier_command").strip(),
             one_way_paths=_str_tuple(data.get("one_way_paths", []),
                                      "one_way_paths"),
+            ratifiers_file=_ratifiers_path(data.get("ratifiers_file", "")),
             **_milestone_fields(data),
         )
+
+
+def _ratifiers_path(value: Any) -> str:
+    path = _string(value, "ratifiers_file").strip().replace("\\", "/").removeprefix("./")
+    if path and (PureWindowsPath(path).drive or path.startswith("/")
+                 or any(part in {"", ".", ".."} for part in path.split("/"))
+                 or any(char in path for char in "\x00\r\n,")):
+        raise ContractError("ratifiers_file must be a repository-relative file path")
+    return path
 
 
 def load_contract(path: str | Path) -> TaskContract:
@@ -150,7 +163,12 @@ def load_contract(path: str | Path) -> TaskContract:
         text = src.read_text(encoding="utf-8")
     except OSError as exc:
         raise ContractError(f"cannot read contract: {src.name}") from exc
-    suffix = src.suffix.lower()
+    return parse_contract(text, src.name)
+
+
+def parse_contract(text: str, filename: str) -> TaskContract:
+    """Parse a contract without reading the working tree."""
+    suffix = Path(filename).suffix.lower()
     try:
         if suffix == ".json":
             data = json.loads(text)

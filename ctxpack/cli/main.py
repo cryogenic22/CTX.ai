@@ -605,14 +605,16 @@ def _run(argv: list[str]) -> int:
         "verify",
         help="Check a commit range against the ledger and an optional "
              "task contract (report-only unless a finding code is blocking; "
-             "ONE_WAY_PATH_TOUCHED blocks unless the PR acknowledges it)")
+             "ONE_WAY_PATH_TOUCHED blocks unless waived)")
     p_verify.add_argument("--range", required=True, dest="range",
                           help="Commit range A..B or A...B "
                                "(file diff uses the merge base)")
     p_verify.add_argument("--pr-body", default=None,
                           help="PR description file")
     p_verify.add_argument("--contract", default=None,
-                          help="Task contract (.json or .toml)")
+                          help="Task contract (.json or .toml) from the named base commit")
+    p_verify.add_argument("--local-uncommitted", action="store_true",
+                          help="Read local governance config (incompatible with --ci)")
     p_verify.add_argument("--ledger-dir", default=None,
                           help="Ledger directory (default: .claude/ctx)")
     p_verify.add_argument("--format", choices=["json", "md"], default="json",

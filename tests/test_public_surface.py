@@ -91,3 +91,16 @@ def test_cli_help_names_the_intentional_commands(capsys):
 def test_mcp_tool_names_are_the_intentional_set():
     from ctxpack.integrations.mcp_server import TOOLS
     assert {tool.name for tool in TOOLS} == EXPECTED_TOOLS
+
+
+
+def test_verify_governance_public_surface(capsys):
+    from ctxpack.agent.contract import FINDING_CODES
+    from ctxpack.agent.verify import SEVERITY
+
+    assert "CONTRACT_MISSING_AT_BASE" in FINDING_CODES
+    assert SEVERITY["CONTRACT_MISSING_AT_BASE"] == "error"
+    with pytest.raises(SystemExit) as exc:
+        main(["verify", "--help"])
+    assert exc.value.code == 0
+    assert "--local-uncommitted" in capsys.readouterr().out

@@ -1,24 +1,24 @@
 """Deterministic ledger-to-PR verifier (issue #16).
 
 ``ctxpack verify --range A..B`` compares commit messages, an optional PR
-body, the working ledger, and an optional task contract. ``A..B`` and
+body, the base ledger, and an optional task contract. ``A..B`` and
 ``A...B`` name the same two refs. The changed-file set and the
 stale-identifier baseline are the three-dot PR diff (merge base to head)
 when a merge base exists, and a direct two-dot tree diff only when the
 histories do not meet. Commit messages stay on ``git log A..B``. The
 same inputs produce byte-identical JSON on Linux, macOS, and Windows.
 Nothing here calls the network. An optional Jev adapter is a separate
-advisory path and does not change this exit code. ``verify()`` itself
-writes nothing. The CLI appends a findings log only when
+advisory path and does not change this exit code. ``verify()`` writes
+no repository files. The CLI appends a findings log only when
 ``--record-findings`` or ``--findings-log`` is set.
 
 Exit status is 0 unless a finding's code is in the blocking list. The
 list comes from ``--block``, then ``ctxpack.toml`` ``[verify] block``,
 then the contract's ``blocking_codes``. The default list is empty
 (report-only). ``ONE_WAY_PATH_TOUCHED`` blocks even when the list omits
-it, unless the PR body has ``one-way-ack:`` and a ``verified-sha:``
-that prefixes head. ``LEDGER_UNAVAILABLE`` blocks when ``--ci`` emits
-it. ``MILESTONE_UNRECORDED`` blocks when the contract asks for milestone
+it. Declared paths can be waived with PR-body acknowledgement.
+Implicit governance paths require SSH ratification against the base.
+``LEDGER_UNAVAILABLE`` blocks when ``--ci`` emits it. ``MILESTONE_UNRECORDED`` blocks when the contract asks for milestone
 capture and a commit trips it. A contract or git error exits 2 from the
 CLI. When ``--ledger-dir`` is omitted, facts are read from the named
 base commit's ``.claude/ctx``.
@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -52,6 +53,7 @@ from .contract import (
     TaskContract,
     load_contract,
     load_toml_mapping,
+    parse_contract,
 )
 from .live_set import live_set_from_records
 from .marker_bind import normalize_path, paths_match
@@ -64,6 +66,7 @@ SEVERITY = {
     "ATTESTATION_SHA_MISMATCH": "error",
     "CONSTRAINT_CONFLICT": "warning",
     "CONTRACT_RULE_VIOLATION": "error",
+    "CONTRACT_MISSING_AT_BASE": "error",
     "LEDGER_UNAVAILABLE": "error",
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
@@ -200,12 +203,14 @@ class VerifyReport:
     exit_code: int
     contract: str | None
     dropped: int
+    contract_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "base": self.base,
             "blocking": list(self.blocking),
             "contract": self.contract,
+            **({"contract_source": self.contract_source} if self.contract_source else {}),
             "dropped": self.dropped,
             "exit_code": self.exit_code,
             "findings": [row.to_dict() for row in self.findings],
@@ -253,6 +258,21 @@ class _Entity:
     sources: list[_Source]
 
 
+_GOVERNANCE_PATHS = frozenset({
+    ".ctx/contract.json", ".ctx/contract.toml", ".ctx/plan.md", ".ctx/plan.json",
+    "ctxpack.toml",
+})
+
+
+@dataclass(frozen=True)
+class _Governance:
+    contract: TaskContract | None
+    implicit: frozenset[str] = frozenset()
+    ratifiers: str = ""
+    missing: str = ""
+    source: str | None = None
+
+
 def verify(
     range_spec: str,
     *,
@@ -264,6 +284,7 @@ def verify(
     block: Sequence[str] | None = None,
     max_findings: int = MAX_FINDINGS,
     ci: bool = False,
+    local_uncommitted: bool = False,
 ) -> VerifyReport:
     """Verify ``range_spec`` (``A..B`` or ``A...B``) against the ledger and contract.
 
@@ -277,17 +298,19 @@ def verify(
     """
     if max_findings < 1:
         raise VerifyError("max_findings must be >= 1")
+    if ci and local_uncommitted:
+        raise VerifyError("--local-uncommitted cannot be used with --ci")
     root = Path(repo)
     git = GitRepo(root)
     base_rev, head_rev = _split_range(range_spec)
     base = git.rev_parse(base_rev)
     head = git.rev_parse(head_rev)
-    loaded = _load_contract(contract)
-    blocking = _resolve_block(root, block, loaded)
+    governance = _load_governance(git, base, head, contract, ci, local_uncommitted)
+    blocking = _resolve_block(git, base, block, governance.contract, local_uncommitted)
     ledger, problem, cleanup = prepare_ledger(git, root, base, ledger_dir, ci)
     try:
         return _report(
-            range_spec, root, git, base, head, loaded, blocking,
+            range_spec, root, git, base, head, governance, blocking,
             ledger, problem, ledger_dir, ci, pr_body, pr_body_label,
             max_findings)
     finally:
@@ -301,7 +324,7 @@ def _report(
     git: GitRepo,
     base: str,
     head: str,
-    loaded: TaskContract | None,
+    governance: _Governance,
     blocking: tuple[str, ...],
     ledger: Path,
     problem: str,
@@ -321,10 +344,19 @@ def _report(
     trees = {effective_base: git.tree(effective_base), head: git.tree(head)}
     findings = _all_findings(
         git, root, base, head, effective_base, commits, changed, trees,
-        facts, problem, ledger, loaded, pr_body, pr_label)
+        facts, problem, ledger, governance.contract, pr_body, pr_label)
+    implicit, ratified = _governance_touches(git, base, head, governance)
+    # Exact implicit paths take precedence over overlapping declared globs.
+    findings = [row for row in findings
+                if row.code != "ONE_WAY_PATH_TOUCHED" or row.location not in implicit]
+    findings.extend(_implicit_findings(implicit, ratified))
+    if governance.missing:
+        findings.append(_finding(
+            "CONTRACT_MISSING_AT_BASE", governance.missing,
+            "contract is absent at the base and head commits", "missing", None))
     return _pack(
-        range_spec, base, head, findings, blocking, pr_body, loaded,
-        max_findings)
+        range_spec, base, head, findings, blocking, pr_body, governance.contract,
+        max_findings, implicit, ratified, governance.source)
 
 
 def _facts_or_problem(
@@ -443,12 +475,19 @@ def _pack(
     pr_body: str | None,
     loaded: TaskContract | None,
     max_findings: int,
+    implicit: frozenset[str],
+    ratified: bool,
+    contract_source: str | None,
 ) -> VerifyReport:
     ordered = _dedupe_sort(findings)
     milestone = loaded is not None and loaded.require_milestone_capture
     effective = _effective_blocking(
-        blocking, ordered, pr_body, head, milestone=milestone)
-    exit_code = 1 if any(row.code in effective for row in ordered) else 0
+        blocking, ordered, pr_body, head, milestone=milestone,
+        implicit=implicit, ratified=ratified)
+    exit_code = int(any(
+        row.code in effective and not (
+            row.code == "ONE_WAY_PATH_TOUCHED" and row.location in implicit and ratified
+        ) for row in ordered))
     dropped = max(0, len(ordered) - max_findings)
     return VerifyReport(
         range_spec=range_spec,
@@ -459,6 +498,7 @@ def _pack(
         exit_code=exit_code,
         contract=loaded.name if loaded is not None else None,
         dropped=dropped,
+        contract_source=contract_source,
     )
 
 
@@ -561,6 +601,8 @@ def render_markdown(report: VerifyReport) -> str:
         f"findings: {len(report.findings)}",
         "",
     ]
+    if report.contract_source:
+        lines.insert(5, f"contract_source: {report.contract_source}")
     for row in report.findings:
         lines.append(
             f"- {row.code} [{row.severity}] {row.location} "
@@ -597,6 +639,7 @@ def run_cli(args: argparse.Namespace) -> int:
             ledger_dir=ledger_dir,
             block=block,
             ci=bool(getattr(args, "ci", False)),
+            local_uncommitted=bool(getattr(args, "local_uncommitted", False)),
         )
         text = render_markdown(report) if args.format == "md" else render_json(report)
         sys.stdout.buffer.write(text.encode("utf-8"))
@@ -633,7 +676,8 @@ class GitRepo:
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    def run(self, *args: str, check: bool = True,
+            input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
         env = os.environ.copy()
         env["LC_ALL"] = "C"
         env["LANG"] = "C"
@@ -653,8 +697,8 @@ class GitRepo:
         ]
         try:
             proc = subprocess.run(
-                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                env=env, check=False)
+                command, input=input_bytes, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env, check=False)
         except FileNotFoundError as exc:
             raise VerifyError("git is not available") from exc
         if check and proc.returncode != 0:
@@ -750,11 +794,11 @@ class GitRepo:
             names.append(raw.decode("utf-8").replace("\\", "/"))
         return sorted(set(names))
 
-    def commit_paths(self, sha: str) -> list[str]:
+    def commit_paths(self, sha: str, *, no_renames: bool = False) -> list[str]:
         """Paths this commit changes, including a parentless root commit."""
         proc = self.run(
             "diff-tree", "--no-commit-id", "--name-only", "-z",
-            "-r", "--root", "-m", sha)
+            "-r", "--root", "-m", *(("--no-renames",) if no_renames else ()), sha)
         names: list[str] = []
         for raw in proc.stdout.split(b"\0"):
             if raw:
@@ -823,25 +867,111 @@ def _split_range(spec: str) -> tuple[str, str]:
     return base, head
 
 
-def _load_contract(
+def _load_governance(
+    git: GitRepo, base: str, head: str,
     contract: str | os.PathLike[str] | TaskContract | None,
-) -> TaskContract | None:
+    ci: bool, local_uncommitted: bool,
+) -> _Governance:
     if contract is None or contract == "":
-        return None
+        return _Governance(None)
     if isinstance(contract, TaskContract):
-        return contract
-    return load_contract(Path(os.fspath(contract)))
+        return _Governance(contract, _GOVERNANCE_PATHS, contract.ratifiers_file)
+
+    path = Path(contract)
+    root = Path(os.path.abspath(git.root))
+    absolute = Path(os.path.abspath(root / path))
+    try:
+        relative = absolute.relative_to(root).as_posix()
+    except ValueError:
+        if ci:
+            raise VerifyError("--contract must be inside --repo under --ci") from None
+        loaded = load_contract(absolute)
+        return _Governance(loaded, _GOVERNANCE_PATHS, source="disk")
+
+    blob = git.blob(base, relative)
+    base_contract = parse_contract(blob.decode("utf-8"), relative) if blob is not None else None
+    ratifiers = base_contract.ratifiers_file if base_contract else ""
+    implicit = _GOVERNANCE_PATHS.union({relative}, {ratifiers} if ratifiers else ())
+    if local_uncommitted:
+        return _Governance(load_contract(absolute), implicit, ratifiers, source="disk")
+    missing = relative if blob is None and git.blob(head, relative) is None else ""
+    if missing and not ci:
+        raise VerifyError(f"contract is absent at the base and head commits: {relative}")
+    return _Governance(base_contract, implicit, ratifiers, missing)
+
+
+def _governance_touches(
+    git: GitRepo, base: str, head: str, governance: _Governance,
+) -> tuple[frozenset[str], bool]:
+    if not governance.implicit:
+        return frozenset(), False
+    shas = git.run("rev-list", "--reverse", "--topo-order", f"{base}..{head}").stdout
+    commits = shas.decode("ascii").splitlines()
+    touched: set[str] = set()
+    writers: list[str] = []
+    last = 0
+    for index, sha in enumerate(commits):
+        paths = governance.implicit.intersection(git.commit_paths(sha, no_renames=True))
+        if paths:
+            touched.update(paths)
+            writers.append(sha)
+            last = index
+    if not touched or not governance.ratifiers:
+        return frozenset(touched), False
+    keyring = git.blob(base, governance.ratifiers)
+    if not keyring:
+        return frozenset(touched), False
+    with tempfile.TemporaryDirectory(prefix="ctxpack-ratifiers-") as tmp:
+        allowed = Path(tmp) / "allowed_signers"
+        allowed.write_bytes(keyring)
+        for sha in commits[last:]:
+            if _ratifies(git, sha, touched, writers, allowed):
+                return frozenset(touched), True
+    return frozenset(touched), False
+
+
+def _ratifies(
+    git: GitRepo, sha: str, touched: set[str], writers: list[str], allowed: Path,
+) -> bool:
+    commit = git.run("cat-file", "commit", sha).stdout
+    header, _, message = commit.partition(b"\n\n")
+    if b"gpgsig -----BEGIN SSH SIGNATURE-----" not in header.splitlines():
+        return False
+    trailers = git.run("interpret-trailers", "--parse", input_bytes=message).stdout
+    paths = {part.strip() for line in trailers.decode("utf-8", "replace").splitlines()
+             if line.partition(":")[0].lower() == "ratifies"
+             for part in line.partition(":")[2].split(",")}
+    if not touched.issubset(paths):
+        return False
+    if any(writer != sha and git.run(
+        "merge-base", "--is-ancestor", writer, sha, check=False
+    ).returncode != 0 for writer in writers):
+        return False
+    return git.run(
+        "-c", "gpg.format=ssh",
+        "-c", "gpg.ssh.program=ssh-keygen",
+        "-c", f"gpg.ssh.allowedSignersFile={allowed}",
+        "verify-commit", sha, check=False,
+    ).returncode == 0
+
+
+def _implicit_findings(paths: frozenset[str], ratified: bool) -> list[Finding]:
+    evidence = "implicit governance path (ratified)" if ratified else "implicit governance path"
+    return [_finding("ONE_WAY_PATH_TOUCHED", path, "changed file matches a one-way path",
+                     evidence, None) for path in sorted(paths)]
 
 
 def _resolve_block(
-    repo: Path,
+    git: GitRepo,
+    base: str,
     block: Sequence[str] | None,
     contract: TaskContract | None,
+    local_uncommitted: bool,
 ) -> tuple[str, ...]:
     if block is not None:
         codes = list(block)
     else:
-        configured = _toml_block(repo)
+        configured = _toml_block(git, base, local_uncommitted)
         if configured is not None:
             codes = configured
         elif contract is not None:
@@ -854,12 +984,16 @@ def _resolve_block(
     return tuple(sorted(set(codes)))
 
 
-def _toml_block(repo: Path) -> list[str] | None:
-    path = repo / "ctxpack.toml"
-    if not path.is_file():
+def _toml_block(git: GitRepo, base: str, local_uncommitted: bool) -> list[str] | None:
+    if local_uncommitted:
+        path = git.root / "ctxpack.toml"
+        blob = path.read_bytes() if path.is_file() else None
+    else:
+        blob = git.blob(base, "ctxpack.toml")
+    if blob is None:
         return None
     try:
-        data = load_toml_mapping(path.read_text(encoding="utf-8"))
+        data = load_toml_mapping(blob.decode("utf-8"))
     except ContractError as exc:
         raise VerifyError(str(exc)) from exc
     section = data.get("verify")
@@ -1716,6 +1850,8 @@ def _effective_blocking(
     head: str,
     *,
     milestone: bool = False,
+    implicit: frozenset[str] = frozenset(),
+    ratified: bool = False,
 ) -> tuple[str, ...]:
     """Blocking codes, with one-way paths always blocking unless waived.
 
@@ -1727,11 +1863,14 @@ def _effective_blocking(
     an unacknowledged one-way touch.
     """
     codes = set(blocking)
-    touched = any(row.code == "ONE_WAY_PATH_TOUCHED" for row in findings)
-    if touched and _one_way_acknowledged(pr_body, head):
-        codes.discard("ONE_WAY_PATH_TOUCHED")
-    elif touched:
+    declared = any(row.code == "ONE_WAY_PATH_TOUCHED" and row.location not in implicit
+                   for row in findings)
+    if (implicit and not ratified) or (declared and not _one_way_acknowledged(pr_body, head)):
         codes.add("ONE_WAY_PATH_TOUCHED")
+    elif implicit or declared:
+        codes.discard("ONE_WAY_PATH_TOUCHED")
+    if any(row.code == "CONTRACT_MISSING_AT_BASE" for row in findings):
+        codes.add("CONTRACT_MISSING_AT_BASE")
     if any(row.code == "LEDGER_UNAVAILABLE" for row in findings):
         codes.add("LEDGER_UNAVAILABLE")
     if milestone and any(

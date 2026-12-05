@@ -719,7 +719,8 @@ def test_blocking_exit_codes(tmp_path: Path) -> None:
     assert other.exit_code == 0
 
     _write(repo, "ctxpack.toml", '[verify]\nblock = ["UNRECORDED_MARKER"]\n')
-    from_toml = verify(spec, repo=repo, ledger_dir=ledger)
+    assert verify(spec, repo=repo, ledger_dir=ledger).exit_code == 0
+    from_toml = verify(spec, repo=repo, ledger_dir=ledger, local_uncommitted=True)
     assert from_toml.exit_code == 1
     assert from_toml.blocking == ("UNRECORDED_MARKER",)
 
