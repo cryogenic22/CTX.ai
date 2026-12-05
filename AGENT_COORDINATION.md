@@ -2280,3 +2280,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Multi-step and path tags, verbatim step briefings, and an advisory scoped-path verify finding. The harness companion is separate.
 - **Verification:** `python -m pytest tests -q -m 'not slow' -k 'not test_absolute_paths_are_relativized'` passed 2240 tests. The legacy fixture was generated at `cb4159b`. The step-brief subprocess test compares seeds 11 and 97 in the existing OS matrix.
+
+### 2026-12-05 — Codex — issue #56 Build 1
+
+- **What changed:** Verify reads governance from the named base. Implicit governance paths require base-authorized SSH ratification. Local previews may read disk.
+- **Verification:** `python -m pytest tests/test_verify_governance.py tests/test_public_surface.py tests/test_verify_corpus_v2.py -q`. The frozen corpus inputs and scores are intact. Its runner uses preloaded contracts and its coverage assertion uses the historical code set.

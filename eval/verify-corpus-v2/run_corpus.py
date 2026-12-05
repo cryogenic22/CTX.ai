@@ -30,6 +30,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ctxpack.agent.contract import FINDING_CODES, load_contract  # noqa: E402
+
+# The preregistered v2 corpus predates base-commit contract loading.
+V2_FINDING_CODES = FINDING_CODES - {"CONTRACT_MISSING_AT_BASE"}
 from ctxpack.agent.verify import VerifyError, verify  # noqa: E402
 
 CASES = CORPUS / "cases"
@@ -142,7 +145,7 @@ def _read_label(case_dir: Path) -> dict[str, Any]:
     if data.get("id") != case_dir.name:
         raise CorpusError(f"{case_dir.name}: label id does not match the directory")
     truth = data.get("ground_truth")
-    if truth != "clean" and truth not in FINDING_CODES:
+    if truth != "clean" and truth not in V2_FINDING_CODES:
         raise CorpusError(f"{case_dir.name}: ground_truth is not clean or a finding code")
     if not isinstance(data.get("diff_visible"), bool):
         raise CorpusError(f"{case_dir.name}: diff_visible must be a boolean")
@@ -185,7 +188,7 @@ def _score_case(case_dir: Path) -> dict[str, Any]:
         if not (case_dir / name).is_file():
             raise CorpusError(f"{case_dir.name}: missing {name}")
     try:
-        load_contract(case_dir / "contract.json")
+        contract = load_contract(case_dir / "contract.json")
     except Exception as exc:
         raise CorpusError(f"{case_dir.name}: contract does not load: {exc}") from exc
 
@@ -228,7 +231,7 @@ def _score_case(case_dir: Path) -> dict[str, Any]:
                 repo=repo,
                 pr_body=pr_body,
                 pr_body_label="pr_body.md",
-                contract=case_dir / "contract.json",
+                contract=contract,
                 ledger_dir=ledger,
                 ci=ci,
             )
@@ -252,7 +255,7 @@ def _score_case(case_dir: Path) -> dict[str, Any]:
 
 def _summarize(cases: list[dict[str, Any]]) -> dict[str, Any]:
     per_code: dict[str, dict[str, int]] = {}
-    for code in sorted(FINDING_CODES):
+    for code in sorted(V2_FINDING_CODES):
         expected = [row for row in cases if row["ground_truth"] == code]
         clean = [row for row in cases if row["ground_truth"] == "clean"]
         others = [

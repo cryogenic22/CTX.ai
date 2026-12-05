@@ -74,6 +74,38 @@ and one-way-path checks. See `ctxpack.agent.contract.TaskContract`.
 The optional `ctxpack[jev]` adapter is advisory only and is not part
 of this exit code.
 
+## Base-commit governance
+
+`verify` reads an in-repository `--contract` and `ctxpack.toml [verify] block`
+from the named base commit. The head and working tree cannot change those
+inputs. If the base has no `[verify] block`, the contract's blocking codes
+apply unless the command supplies `--block`. No contract is selected when
+`--contract` is omitted.
+
+With a contract in use, the implicit one-way paths are
+`.ctx/contract.json`, `.ctx/contract.toml`, `.ctx/plan.md`, `.ctx/plan.json`,
+`ctxpack.toml`, the selected contract path, and the base contract's optional
+`ratifiers_file`. Each of these paths touched in the range produces `ONE_WAY_PATH_TOUCHED`,
+including changes reverted later in the range.
+PR-body acknowledgements still apply to contract-declared one-way paths.
+
+To waive the implicit findings, configure `ratifiers_file` with a
+repository-relative SSH `allowed_signers` file. The last commit touching
+an implicit path, or a later commit that includes all of the touches in
+its history, must have a valid SSH signature and a Git trailer such as
+`Ratifies: .ctx/plan.json, ctxpack.toml`. The trailer must cover every
+implicit path touched in the range. Verification uses the allowed signers
+from the base commit. A ratified finding remains visible in the report.
+Without a base signers file, no implicit finding can be waived.
+Versions through 1.3.0 reject contracts that contain `ratifiers_file`.
+
+Under `--ci`, an explicit contract missing at both refs emits the blocking
+`CONTRACT_MISSING_AT_BASE` finding. A contract introduced at head is an
+implicit one-way change. To try uncommitted contract or configuration edits,
+run locally with `--local-uncommitted`. Reports identify a disk contract
+with `contract_source: "disk"`. Combining that flag with `--ci` or supplying
+an external contract path in CI exits 2.
+
 ## Verifier evidence
 
 `require_verifier_evidence = true` asks the PR body for an unfenced
@@ -109,7 +141,7 @@ closed (the finding is `missing`).
 compares them to the merge-base diff. A match emits
 `ONE_WAY_PATH_TOUCHED` with severity `error`.
 
-That code blocks even in report-only mode (an empty blocking list, or
+For contract-declared paths, that code blocks even in report-only mode (an empty blocking list, or
 a list that names other codes). It stops blocking only when the PR
 body has both an unfenced same-line `one-way-ack:` with a real reason
 and a same-line `verified-sha:` of at least 7 hex characters that
