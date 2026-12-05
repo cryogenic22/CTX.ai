@@ -1,0 +1,27 @@
+{
+  "jobs": {
+    "82": {
+      "jobs": [
+        {
+          "conclusion": null,
+          "name": "ci-required",
+          "run_attempt": 1,
+          "status": "in_progress"
+        }
+      ],
+      "total_count": 1
+    }
+  },
+  "runs": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "head_sha": "{{HEAD}}",
+        "id": 82,
+        "path": ".github/workflows/ci.yml",
+        "run_attempt": 1,
+        "run_number": 10
+      }
+    ]
+  }
+}

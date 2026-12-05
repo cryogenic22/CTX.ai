@@ -2285,3 +2285,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Verify reads governance from the named base. Implicit governance paths require base-authorized SSH ratification. Local previews may read disk.
 - **Verification:** `python -m pytest tests/test_verify_governance.py tests/test_public_surface.py tests/test_verify_corpus_v2.py -q`. The frozen corpus inputs and scores are intact. Its runner uses preloaded contracts and its coverage assertion uses the historical code set.
+
+### 2026-12-05 — Codex — issue #58 Build 2
+
+- **What changed:** Verify can require Actions evidence for jobs named by the base contract. Recorded responses cover P5 and the inactive modes. The deployment workflows and repository contract are unchanged.
+- **Verification:** `python -m pytest tests/test_verify_ci_evidence.py tests/test_public_surface.py -q` passed 24 tests. The 2F baseline ignores only the new schema key, which the old parser rejects. The 2G baseline runs unmodified at `3fa2d662`.
