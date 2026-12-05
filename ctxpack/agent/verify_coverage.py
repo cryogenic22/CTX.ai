@@ -9,8 +9,11 @@ section is deterministic and adds no new reads, network calls or wall-clock.
 
 Status values:
 
-- ``ran``: the check had the inputs it needs and was evaluated.
-- ``skipped``: a required input was absent, so the check could not emit.
+- ``ran``: the input the check compares was present, or a contract made
+  its absence a finding (for example a required ``verified-sha`` line that
+  is missing is reported, so the check ran).
+- ``skipped``: the input was absent and nothing required it, so the check
+  could not emit. The detail names the missing input.
 
 ``ran`` is not a claim that the check is sufficient. It says only that the
 check had something to compare.
@@ -63,13 +66,21 @@ def check_coverage(
     ci: bool,
     committed_ledger: bool,
     implicit_governance: bool,
+    attestation_tokens: int = 0,
+    test_claim: bool = False,
+    cited_names: int = 0,
+    live_identifiers: int = 0,
+    milestone_commits: int = 0,
 ) -> tuple[CoverageRow, ...]:
     """Coverage rows for one verify run, sorted by check name.
 
     ``facts`` are the loaded ledger facts (objects with ``kind``, ``live``,
     ``superseded``, ``retracted`` and ``paths``). ``problem`` is ``""``,
     ``"missing"`` or ``"unreadable"``. ``marker_kinds`` are the lower-case
-    marker kinds found in the commit messages and the PR body.
+    marker kinds found in the commit messages and the PR body. The counts
+    after ``implicit_governance`` are the inputs read from the PR body, the
+    live facts and the commits; a check whose input count is zero is
+    skipped unless the contract requires that input.
     """
     live = [f for f in facts if getattr(f, "live", False)]
     constraints = [f for f in live if getattr(f, "kind", "") == "CONSTRAINT"]
@@ -100,8 +111,10 @@ def check_coverage(
              f"{len(constraints)} live constraints against Decision lines",
              facts_skip("no live constraints") if not constraints
              else "no Decision lines in commits or PR body", ["CONSTRAINT_CONFLICT"]),
-        _row("stale_identifier", bool(live), f"{len(live)} live facts",
-             facts_skip("no live facts"), ["STALE_IDENTIFIER"]),
+        _row("stale_identifier", live_identifiers > 0,
+             f"{live_identifiers} identifiers named by {len(live)} live facts",
+             facts_skip("no live facts") if not live else "live facts name no identifiers",
+             ["STALE_IDENTIFIER"]),
         _row("superseded_facts", bool(retired), f"{len(retired)} superseded or retracted facts",
              facts_skip("no superseded or retracted facts"),
              ["SUPERSEDED_REASSERTED", "SUPERSEDED_STILL_IN_CODE"]),
@@ -138,23 +151,33 @@ def check_coverage(
              "declared or implicit one-way paths compared to the diff",
              no_contract if contract is None else "contract sets no one-way paths",
              ["ONE_WAY_PATH_TOUCHED"]),
-        _row("milestone_capture", has("require_milestone_capture"),
-             "milestone commits must carry a recorded decision",
-             no_contract if contract is None else "contract does not require milestone capture",
-             ["MILESTONE_UNRECORDED"]),
-        _row("attestation_sha", has_body,
-             "stated SHAs compared to the change" + (" (required)" if attestation_required else ""),
-             "no PR body", ["ATTESTATION_SHA_MISMATCH"]),
-        _row("cited_tests", has_body, "test names in the PR body looked up at head",
-             "no PR body", ["CITED_TEST_MISSING"]),
-        _row("test_claims", has_body,
-             "test claims read from the PR body"
-             + (" (evidence required)" if has("require_test_evidence") else " (evidence not required)"),
-             "no PR body", ["UNVERIFIED_CLAIM"]),
-        _row("verifier_evidence", has("require_verifier_evidence") and has_body,
-             "verifier attestation required",
+        _row("milestone_capture", has("require_milestone_capture") and milestone_commits > 0,
+             f"{milestone_commits} milestone commits checked for a recorded decision",
              no_contract if contract is None else (
-                 "no PR body" if not has_body else "contract does not require verifier evidence"),
+                 "contract does not require milestone capture"
+                 if not has("require_milestone_capture")
+                 else "no commit matches the milestone pattern"),
+             ["MILESTONE_UNRECORDED"]),
+        _row("attestation_sha", attestation_tokens > 0 or attestation_required,
+             f"{attestation_tokens} stated SHAs compared to the change"
+             if attestation_tokens else "contract requires a SHA line; none found, reported missing",
+             "no PR body" if not has_body else "no verified-sha or other SHA line in PR body",
+             ["ATTESTATION_SHA_MISMATCH"]),
+        _row("cited_tests", has("check_cited_tests") and cited_names > 0,
+             f"{cited_names} test names in the PR body looked up at head",
+             no_contract if contract is None else (
+                 "contract does not set check_cited_tests" if not has("check_cited_tests")
+                 else "no PR body" if not has_body else "PR body cites no test names"),
+             ["CITED_TEST_MISSING"]),
+        _row("test_claims", test_claim or has("require_test_evidence"),
+             ("test claim read from the PR body" if test_claim
+              else "contract requires test evidence; no claim found")
+             + (" (evidence required)" if has("require_test_evidence") else " (evidence not required)"),
+             "no PR body" if not has_body else "no test claim or not-run note in PR body",
+             ["UNVERIFIED_CLAIM"]),
+        _row("verifier_evidence", has("require_verifier_evidence"),
+             "verifier attestation required" + ("" if has_body else "; no PR body, reported missing"),
+             no_contract if contract is None else "contract does not require verifier evidence",
              ["VERIFIER_EVIDENCE_MISSING"]),
         _row("ci_evidence", ci and required_checks,
              "GitHub Actions evidence for required checks",

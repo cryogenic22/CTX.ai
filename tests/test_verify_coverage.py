@@ -6,6 +6,11 @@ the parent commit (3188d0a) these fail: there is no ``coverage`` option.
 
 ``test_default_report_has_no_coverage`` is a regression pin: without the option
 the report keeps its earlier keys, so the existing byte pins still hold.
+
+Round-2 forward guards (reviewer finding: rows said "ran" when only a PR
+body existed): a row says ``ran`` only when its input exists or a contract
+makes the input's absence a finding. On ``d945591`` the attestation,
+claims, cited-tests, stale-identifier and milestone cases below fail.
 """
 
 from __future__ import annotations
@@ -60,7 +65,9 @@ def test_ledger_facts_make_ledger_checks_run(tmp_path: Path) -> None:
     report = verify(spec, repo=repo, ledger_dir=ledger)
     rows = _rows(report)
     assert rows["ledger"]["status"] == "ran"
-    assert rows["stale_identifier"]["status"] == "ran"
+    # The constraint names no file or code identifier, so nothing can go stale.
+    assert rows["stale_identifier"]["status"] == "skipped"
+    assert rows["stale_identifier"]["detail"] == "live facts name no identifiers"
     assert rows["constraint_conflict"]["status"] == "ran"
     assert rows["recorded_markers"]["status"] == "ran"
     assert "CONSTRAINT_CONFLICT" in {row.code for row in report.findings}
@@ -76,6 +83,74 @@ def test_constraint_conflict_skipped_without_decision_lines(tmp_path: Path) -> N
     assert rows["constraint_conflict"]["status"] == "skipped"
     assert rows["constraint_conflict"]["detail"] == "no Decision lines in commits or PR body"
     assert rows["recorded_markers"]["status"] == "skipped"
+
+
+def test_stale_identifier_runs_when_a_live_fact_names_one(tmp_path: Path) -> None:
+    repo, spec = _range_repo(tmp_path, "Update readme")
+    ledger = tmp_path / "ledger"
+    _ledger(ledger, [
+        _section("ENTITY-DECISION-0BADF00D", [
+            ("DECISION", "Decision: keep totals in `src/billing/totals.py`"),
+            ("FACT-ID", "0badf00d00000001"),
+            ("BASIS", "marker_stated"),
+            ("STATUS", "current"),
+            ("TURN", "1"),
+            ("SRC", "session:aaaaaaaa#turn1"),
+        ]),
+    ])
+    rows = _rows(verify(spec, repo=repo, ledger_dir=ledger))
+    assert rows["stale_identifier"]["status"] == "ran"
+    assert rows["stale_identifier"]["detail"] == "1 identifiers named by 1 live facts"
+
+
+def test_attestation_skipped_without_a_sha_line(tmp_path: Path) -> None:
+    """Reviewer case: a body with no verified-sha line must not say the SHA check ran."""
+    repo, spec = _range_repo(tmp_path, "Update readme")
+    report = verify(spec, repo=repo, ledger_dir=tmp_path / "no-ledger",
+                    pr_body="Updates the readme. Tests: 3 passed")
+    rows = _rows(report)
+    assert rows["attestation_sha"] == {
+        "check": "attestation_sha", "codes": ["ATTESTATION_SHA_MISMATCH"],
+        "detail": "no verified-sha or other SHA line in PR body", "status": "skipped"}
+    stated = _rows(verify(spec, repo=repo, ledger_dir=tmp_path / "no-ledger",
+                          pr_body="verified-sha: 0123abc\n"))
+    assert stated["attestation_sha"]["status"] == "ran"
+    assert stated["attestation_sha"]["detail"] == "1 stated SHAs compared to the change"
+
+
+def test_required_but_absent_input_counts_as_ran(tmp_path: Path) -> None:
+    """When the contract requires a line, its absence is a finding, so the check ran."""
+    repo, spec = _range_repo(tmp_path, "Update readme")
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps({
+        "name": "c", "require_attestation_sha": True, "require_test_evidence": True,
+    }), encoding="utf-8")
+    report = verify(spec, repo=repo, ledger_dir=tmp_path / "no-ledger",
+                    contract=load_contract(contract), pr_body="Updates the readme.")
+    rows = _rows(report)
+    assert rows["attestation_sha"]["status"] == "ran"
+    assert rows["attestation_sha"]["detail"] == (
+        "contract requires a SHA line; none found, reported missing")
+    assert "ATTESTATION_SHA_MISMATCH" in {row.code for row in report.findings}
+    assert rows["test_claims"]["status"] == "ran"
+
+
+def test_body_inputs_skip_with_reasons(tmp_path: Path) -> None:
+    repo, spec = _range_repo(tmp_path, "Update readme")
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps({
+        "name": "c", "check_cited_tests": True, "require_milestone_capture": True,
+    }), encoding="utf-8")
+    rows = _rows(verify(spec, repo=repo, ledger_dir=tmp_path / "no-ledger",
+                        contract=load_contract(contract), pr_body="Updates the readme."))
+    assert rows["test_claims"]["detail"] == "no test claim or not-run note in PR body"
+    assert rows["test_claims"]["status"] == "skipped"
+    assert rows["cited_tests"]["detail"] == "PR body cites no test names"
+    assert rows["milestone_capture"]["detail"] == "no commit matches the milestone pattern"
+    assert all(rows[c]["status"] == "skipped" for c in ("cited_tests", "milestone_capture"))
+    off = _rows(verify(spec, repo=repo, ledger_dir=tmp_path / "no-ledger",
+                       pr_body="Adds `test_ghost_case`."))
+    assert off["cited_tests"]["detail"] == "no contract selected"
 
 
 def test_contract_rows_follow_the_contract(tmp_path: Path) -> None:

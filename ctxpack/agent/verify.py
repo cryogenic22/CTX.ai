@@ -47,7 +47,7 @@ from .conflict_lint import lint_decisions
 from .diff_text import added_by_path
 from .journal_integrity import journal_bytes, journal_extension_issue, verify_journal_integrity
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
-from .milestone import milestone_shas
+from .milestone import compile_milestone, milestone_shas, unfenced
 from .reassert import reassert_hits
 from .contract import (
     FINDING_CODES,
@@ -379,7 +379,8 @@ def _report(
     trees = {effective_base: git.tree(effective_base), head: git.tree(head)}
     findings = _all_findings(
         git, root, base, head, effective_base, commits, changed, trees,
-        facts, problem, ledger, governance.contract, pr_body, pr_label)
+        facts, problem, ledger, governance.contract, pr_body, pr_label,
+        ledger_sidecar=_ledger_sidecar(repo_ledger_path(root, ledger_dir)))
     if ci and governance.contract and governance.contract.required_checks:
         findings = [row for row in findings if row.code not in {
             "UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING",
@@ -418,6 +419,13 @@ def _report(
                 path.startswith(prefix) for tree in trees.values() for path in tree
                 for prefix in prefixes),
             implicit_governance=bool(governance.implicit),
+            attestation_tokens=len(_attestation_tokens(pr_body, governance.contract))
+            if pr_body is not None else 0,
+            test_claim=pr_body is not None and _has_test_claim(pr_body),
+            cited_names=len(cited_test_names(pr_body)) if pr_body is not None else 0,
+            live_identifiers=sum(
+                len(_identifiers("\n".join(fact.texts))) for fact in facts if fact.live),
+            milestone_commits=_milestone_candidates(governance.contract, commits),
         )
     return _pack(
         range_spec, base, head, findings, blocking, pr_body, governance.contract,
@@ -548,6 +556,7 @@ def _all_findings(
     loaded: TaskContract | None,
     pr_body: str | None,
     pr_label: str,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     blobs = _BlobCache(git)
     findings: list[Finding] = []
@@ -564,8 +573,15 @@ def _all_findings(
     findings.extend(_scoped_paths(facts, commits, git))
     findings.extend(_conflicts(marked, facts, readable, changed, root))
     findings.extend(_body_findings(
-        pr_body, pr_label, loaded, head, git, base, changed, blobs))
+        pr_body, pr_label, loaded, head, git, base, changed, blobs, ledger_sidecar))
     return findings
+
+
+def _ledger_sidecar(selected: str | None) -> str | None:
+    """Repository path of the selected ledger's lock sidecar, if inside the repo."""
+    if not selected or selected == ".":
+        return None
+    return selected.rstrip("/") + SIDECAR_SUFFIX
 
 
 def _body_findings(
@@ -577,6 +593,7 @@ def _body_findings(
     base: str,
     changed: list[str],
     blobs: _BlobCache,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     if pr_body is None and loaded is not None:
@@ -585,7 +602,7 @@ def _body_findings(
         findings.extend(_present_body(
             pr_body, pr_label, loaded, head, git, base))
     if loaded is not None:
-        findings.extend(_contract_rules(loaded, changed, blobs, base, head))
+        findings.extend(_contract_rules(loaded, changed, blobs, base, head, ledger_sidecar))
         findings.extend(_version_pins(loaded, changed, blobs, head))
         findings.extend(_one_way_paths(loaded, changed))
     return findings
@@ -619,7 +636,8 @@ def _present_body(
     rows: list[Finding] = []
     rows.extend(_attestation(pr_body, head, loaded, pr_label, git, base))
     rows.extend(_claims(pr_body, loaded, pr_label))
-    rows.extend(_cited_tests(pr_body, pr_label, head, git))
+    if loaded is not None and loaded.check_cited_tests:
+        rows.extend(_cited_tests(pr_body, pr_label, head, git))
     if loaded is not None and loaded.require_verifier_evidence:
         rows.extend(_verifier_evidence(pr_body, head, loaded, pr_label))
     return rows
@@ -723,6 +741,17 @@ def _scoped_paths(
                 evidence=", ".join(ids), fact_id=ids[0] if len(ids) == 1 else None,
             ))
     return findings
+
+
+def _milestone_candidates(
+    loaded: TaskContract | None,
+    commits: Sequence[tuple[str, str]],
+) -> int:
+    """Commits whose message matches the milestone pattern (coverage input)."""
+    if loaded is None or not loaded.require_milestone_capture:
+        return 0
+    compiled = compile_milestone(loaded.milestone_pattern)
+    return sum(1 for _, message in commits if compiled.search(unfenced(message)))
 
 
 def _milestone_rows(
@@ -1664,6 +1693,29 @@ def _ledger_file_changed(
     return rel in set(changed)
 
 
+def _attestation_tokens(pr_body: str, contract: TaskContract | None) -> list[str]:
+    """Stated SHA tokens in the body, in first-seen order."""
+    compiled: list[re.Pattern[str]] = list(_DEFAULT_SHA)
+    if contract is not None:
+        for raw_pattern in contract.attestation_sha_patterns:
+            compiled.append(re.compile(raw_pattern))
+    found: list[str] = []
+    seen: set[str] = set()
+    for compiled_pattern in compiled:
+        for match in compiled_pattern.finditer(pr_body):
+            token = match.group(1).strip().lower()
+            if token not in seen:
+                seen.add(token)
+                found.append(token)
+    return found
+
+
+def _has_test_claim(pr_body: str) -> bool:
+    """True when the body has a green-test claim or a not-run admission."""
+    visible = _unfenced(pr_body)
+    return _GREEN_CLAIM.search(visible) is not None or _NOT_RUN.search(visible) is not None
+
+
 def _attestation(
     pr_body: str,
     head: str,
@@ -1689,18 +1741,7 @@ def _attestation(
     resolve, and is not a prefix of ``head``, does not match. Missing
     text when the contract requires a SHA does not match.
     """
-    compiled: list[re.Pattern[str]] = list(_DEFAULT_SHA)
-    if contract is not None:
-        for raw_pattern in contract.attestation_sha_patterns:
-            compiled.append(re.compile(raw_pattern))
-    found: list[str] = []
-    seen: set[str] = set()
-    for compiled_pattern in compiled:
-        for match in compiled_pattern.finditer(pr_body):
-            token = match.group(1).strip().lower()
-            if token not in seen:
-                seen.add(token)
-                found.append(token)
+    found = _attestation_tokens(pr_body, contract)
     rows: list[Finding] = []
     if contract is not None and contract.require_attestation_sha and not found:
         rows.append(_finding(
@@ -1883,6 +1924,7 @@ def _contract_rules(
     blobs: _BlobCache,
     base: str,
     head: str,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     rows: list[Finding] = []
     for path in changed:
@@ -1892,10 +1934,11 @@ def _contract_rules(
                     "CONTRACT_RULE_VIOLATION", path,
                     "changed file matches a forbidden path",
                     f"forbidden_paths:{pattern}", None))
-        # The ledger lock sidecar sits beside the ledger directory, so
-        # ``git add -A`` stages it with an honest checkpoint. It holds no
-        # work; scope rules skip it, forbidden_paths still apply.
-        if contract.allowed_paths and not path.endswith(SIDECAR_SUFFIX) and not any(
+        # The selected ledger's lock sidecar sits beside the ledger
+        # directory, so ``git add -A`` stages it with an honest checkpoint.
+        # It holds no work; scope rules skip that one exact path, and
+        # forbidden_paths still apply. Any other *.ctxpack.lock is ordinary.
+        if contract.allowed_paths and path != ledger_sidecar and not any(
                 _glob_match(path, pattern) for pattern in contract.allowed_paths):
             rows.append(_finding(
                 "CONTRACT_RULE_VIOLATION", path,
