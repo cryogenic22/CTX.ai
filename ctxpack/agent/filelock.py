@@ -24,7 +24,9 @@ from typing import Iterator, NoReturn
 
 DISABLE_ENV = "CTXPACK_DISABLE_LEDGER_LOCK"
 DEFAULT_TIMEOUT_S = 5.0
-_SUFFIX = ".ctxpack.lock"
+# Public so verify can recognise a committed sidecar as lock state, not work.
+SIDECAR_SUFFIX = ".ctxpack.lock"
+_SUFFIX = SIDECAR_SUFFIX
 
 _guards: dict[str, threading.Lock] = {}
 _guards_mu = threading.Lock()

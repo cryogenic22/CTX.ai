@@ -140,6 +140,8 @@ def finding_pattern(
         return "unverified_test_claim"
     if kind == "ATTESTATION_SHA_MISMATCH":
         return "sha_mismatch"
+    if kind == "CITED_TEST_MISSING":
+        return "cited_test_missing"
     if kind == "STALE_IDENTIFIER":
         return "stale_identifier"
     if kind in {"VERSION_PIN_DRIFT", "SUPERSEDED_STILL_IN_CODE"}:

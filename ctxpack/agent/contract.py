@@ -23,6 +23,7 @@ class ContractError(ValueError):
 # only these; an unknown code is a contract error, not a silent no-op.
 FINDING_CODES = frozenset({
     "ATTESTATION_SHA_MISMATCH",
+    "CITED_TEST_MISSING",
     "CONSTRAINT_CONFLICT",
     "CONTRACT_RULE_VIOLATION",
     "CONTRACT_MISSING_AT_BASE",

@@ -628,6 +628,9 @@ def _run(argv: list[str]) -> int:
         help="Require a readable ledger and any configured Actions evidence")
     p_verify.add_argument("--evidence-json",
                           help="Read recorded GitHub Actions responses for required checks")
+    p_verify.add_argument(
+        "--coverage", action="store_true",
+        help="Add a section listing each check and why any were skipped")
     p_verify.add_argument("--repo", default=".",
                           help="Repository root (default: current directory). "
                                "A relative findings log is written under it")
