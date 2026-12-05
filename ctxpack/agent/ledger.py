@@ -21,7 +21,7 @@ import re
 import sys
 import tempfile
 import time
-from typing import Callable, Optional
+from typing import Iterator, Callable, Optional
 
 from ..core.errors import ParseError, classify_exception
 from ..core.model import CTXDocument, KeyValue, Section
@@ -156,27 +156,30 @@ def legacy_owned_by(ledger_dir: str, session_id: str, legacy: str) -> bool:
     return owners == {session_id}
 
 
+def iter_checkpoint_rows(ledger_dir: str) -> Iterator[dict]:
+    """Yield readable checkpoint objects, skipping damaged lines."""
+    try:
+        with open(os.path.join(ledger_dir, "checkpoints.jsonl"), "rb") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(row, dict):
+                    yield row
+    except OSError:
+        return
+
+
 def iter_journal_session_ids(ledger_dir: str) -> list[str]:
     """Full session ids in first-checkpoint order. Bad lines are skipped."""
     order: list[str] = []
     seen: set[str] = set()
-    path = os.path.join(ledger_dir, "checkpoints.jsonl")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                sid = str(row.get("session", "") or "")
-                if sid and sid not in seen:
-                    seen.add(sid)
-                    order.append(sid)
-    except OSError:
-        return []
+    for row in iter_checkpoint_rows(ledger_dir):
+        sid = str(row.get("session", "") or "")
+        if sid and sid not in seen:
+            seen.add(sid)
+            order.append(sid)
     return order
 
 
@@ -184,22 +187,10 @@ def last_live_session_id(ledger_dir: str) -> str:
     """Full id of the last non-archive journal row, else the last row."""
     sid = ""
     sid_any = ""
-    path = os.path.join(ledger_dir, "checkpoints.jsonl")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                sid_any = str(row.get("session", "") or "")
-                if not row.get("archive"):
-                    sid = sid_any
-    except OSError:
-        return ""
+    for row in iter_checkpoint_rows(ledger_dir):
+        sid_any = str(row.get("session", "") or "")
+        if not row.get("archive"):
+            sid = sid_any
     return sid or sid_any
 
 

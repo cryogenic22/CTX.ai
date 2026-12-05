@@ -43,6 +43,7 @@ from .ledger import (
     atomic_write_text,
     ctx_path as ledger_ctx_path,
     gist_path as ledger_gist_path,
+    iter_checkpoint_rows,
     journal_session_order,
     ledger_stem,
     list_session_stems,
@@ -979,21 +980,9 @@ def _latest_live_sid(out_dir: str) -> str:
     whose gist latest-gist.md actually holds. Backfill (archive) rows
     never shift what counts as latest."""
     full = ""
-    try:
-        with open(os.path.join(out_dir, "checkpoints.jsonl"),
-                  encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not row.get("archive"):
-                    full = str(row.get("session", "") or "")
-    except OSError:
-        return ""
+    for row in iter_checkpoint_rows(out_dir):
+        if not row.get("archive"):
+            full = str(row.get("session", "") or "")
     if not full:
         return ""
     return stem_on_disk(out_dir, full)
@@ -1266,21 +1255,12 @@ def _count_transcript_turns(transcript_path: str) -> int:
 def _last_checkpoint_turns(out_dir: str, session_id: str) -> int:
     """Turns recorded at this session's most recent checkpoint (0 if none)."""
     last = 0
-    try:
-        with open(os.path.join(out_dir, "checkpoints.jsonl"),
-                  encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if session_id and row.get("session") == session_id:
-                    last = int(row.get("turns", 0) or 0)
-    except OSError:
-        return 0
+    for row in iter_checkpoint_rows(out_dir):
+        if session_id and row.get("session") == session_id:
+            try:
+                last = int(row.get("turns", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
     return last
 
 

@@ -70,19 +70,20 @@ def _parse(data: bytes) -> tuple[list[tuple[int, dict]], list[str], str]:
             row = _row(line)
         except (ValueError, RecursionError):
             issues.append(f"invalid journal row {number}")
-            continue
-        if "prev" in row:
-            if row["prev"] != previous:
-                issues.append(f"chain break at row {number}")
-            chained = True
-        elif chained:
-            issues.append(f"legacy journal row {number} after chain start")
+        else:
+            if "prev" in row:
+                if row["prev"] != previous:
+                    issues.append(f"chain break at row {number}")
+                chained = True
+            elif chained:
+                issues.append(f"legacy journal row {number} after chain start")
+            rows.append((number, row))
+        # Damaged lines still contribute their exact bytes to the next link.
         if chained:
             previous = _digest(line)
         else:
             legacy.update(line + b"\n")
             previous = legacy.hexdigest()
-        rows.append((number, row))
     return rows, issues, previous
 
 
@@ -93,9 +94,7 @@ def next_journal_link(ledger_dir: str) -> tuple[str, str]:
         raise ValueError("journal is a symbolic link")
     data = journal_bytes(directory)
     separator = "\n" if data and not data.endswith(_LF) else ""
-    _, issues, previous = _parse(data + separator.encode("ascii"))
-    if issues:
-        raise ValueError(issues[0])
+    _, _, previous = _parse(data + separator.encode("ascii"))
     return separator, previous
 
 

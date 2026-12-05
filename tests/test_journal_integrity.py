@@ -247,6 +247,30 @@ def test_3f_racing_writers_to_same_session(tmp_path):
     assert verify_journal_integrity(ledger).ok
 
 
+@pytest.mark.parametrize("torn", [b'{"session":', b'{"session":"\xff', b"[]"])
+@pytest.mark.parametrize("chained", [True, False])
+def test_checkpoint_appends_after_invalid_journal_tail(tmp_path, torn, chained):
+    ledger, row = _synthetic_ledger(tmp_path)
+    journal = ledger / JOURNAL
+    prefix = _chain([row]) if chained else json.dumps(row).encode() + b"\n"
+    original = prefix + torn
+    journal.write_bytes(original)
+    transcript = _transcript(tmp_path, "new.jsonl")
+    transcript.write_bytes(transcript.read_bytes().replace(b'"printer"', b'"next"'))
+
+    result = _cmd(tmp_path, "checkpoint", "--transcript", str(transcript),
+                  "--out", str(ledger), "--as-of", "2026-12-05")
+
+    assert result.returncode == 0, result.stderr
+    assert (ledger / "session-next.ctx").is_file()
+    data = journal.read_bytes()
+    assert data.startswith(original + b"\n")
+    appended = json.loads(data[len(original) + 1:])
+    assert appended["ledger_file"] == "session-next.ctx"
+    assert appended["prev"] == _digest(torn if chained else original + b"\n")
+    assert verify_journal_integrity(ledger).issues == ("invalid journal row 2",)
+
+
 def test_unchained_append_and_retention_deletion(repo):
     ledger, row = _synthetic_ledger(repo)
     journal = ledger / JOURNAL
@@ -296,7 +320,8 @@ def test_malformed_unhashed_and_missing_rows(tmp_path):
     assert report.ok and report.unhashed == 1
     journal.write_bytes(b'not json\n' + _chain([row]) + b'{"session":"printer"}\n')
     assert verify_journal_integrity(ledger).issues == (
-        "invalid journal row 1", "legacy journal row 3 after chain start")
+        "invalid journal row 1", "chain break at row 2",
+        "legacy journal row 3 after chain start")
     assert journal_extension_issue(b'{}', b'{}\n' + _chain([row])) is None
 
 
