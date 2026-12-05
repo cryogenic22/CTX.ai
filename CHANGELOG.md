@@ -5,10 +5,17 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- Checkpoints append hash-chained journal rows. Verify checks both committed ledgers and reports `LEDGER_TAMPERED` if the head rewrites the base prefix or the ledger fails its integrity checks. Briefs warn, and `brief --strict` suppresses the output on failure. (#60, Build 3)
-- Verify can require GitHub Actions evidence from workflows and jobs named in the base contract. CI mode checks the selected head, and `--evidence-json` supports recorded responses. (#58, Build 2)
-- Verify reads repository governance from the named base commit. Implicit governance paths require SSH ratification against the base signers file, while declared one-way paths keep their PR-body waiver. Local previews can use `--local-uncommitted`. (#56, Build 1)
 - `.github/workflows/ctx-verify.yml` installs the published 1.2.0 wheel from the v1.2.0 GitHub Release, checks sha256 `5346b7b45d8b7294dbd7532aa64d0f1282731c1342672b138ecf31e560440e12`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
+
+## [1.4.0] - 2026-12-05
+
+### Changed
+
+- Verify reads the contract and `ctxpack.toml` `[verify] block` from the named base commit. Use `--local-uncommitted` to preview a working-tree-only `ctxpack.toml`. Implicit governance paths require SSH ratification against the base signers file. A PR-body `one-way-ack` still applies to declared `one_way_paths` until R3. The SSH ratification tests require `ssh-keygen`, and CI fails if it is missing. (#56, #57)
+- Verify can require successful GitHub Actions jobs for the selected head and workflow. `--evidence-json` supports recorded responses. With `--ci`, it is refused when `GITHUB_ACTIONS` is exactly `true`. An empty or unset value, `1`, and `True` retain the prior behavior. (#58, #59, #62, #63)
+- Checkpoints append hash-chained journal rows, and verify checks both committed ledgers and the exact base journal prefix. A chained row missing `sha256` emits `LEDGER_TAMPERED`. Legacy unhashed rows remain valid. (#60, #61, #62, #63)
+- If session files exist without a checkpoint journal, `ctxpack brief` warns on stderr and keeps its normal stdout. `brief --strict` suppresses stdout and exits 1 on integrity failures. SessionStart logs the failure and prepends a warning to the injected context. (#60, #61)
+- When two branches each append a checkpoint, merging the journals can produce a chain break reported as `LEDGER_TAMPERED`. A parallel-branch merge rule is still pending. Replacing a committed ledger file and appending a valid chained row with a matching `sha256` and a `prev` link covering the stored prefix passes this check. (#60, #61)
 
 ## [1.3.0]
 

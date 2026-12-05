@@ -4,7 +4,7 @@ zero-dependency domain-knowledge packer with progressive hydration.
 "Compaction is a commit, not a loss event."
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = ["__version__", "brief", "step_brief"]
 
