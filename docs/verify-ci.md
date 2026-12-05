@@ -30,10 +30,11 @@ Without `--ci`, a missing ledger is an empty fact set.
 
 ## This repository
 
-`.github/workflows/ctx-verify.yml` runs `ctxpack verify` on pull requests
-to `main`. The workflow name is `CTX Verify` and the job name is
-`verify`, so the GitHub check is `CTX Verify / verify`. The job fails
-when the command exits non-zero. It installs the published 1.4.0 wheel
+`.github/workflows/ctx-verify.yml` runs `ctxpack verify` for pull requests
+to `main` using `pull_request_target` and the base checkout. It has read
+permissions for contents, pull requests, and Actions. The check is named
+`CTX Verify / verify` and fails when the command exits non-zero. It installs
+the published 1.4.0 wheel
 from `https://github.com/cryogenic22/CTX.ai/releases/download/v1.4.0/ctxpack-1.4.0-py3-none-any.whl`
 and checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`.
 The verify step passes `--ci`. The contract is `.ctx/contract.json`.
@@ -58,7 +59,7 @@ Left non-blocking:
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
 - `MILESTONE_UNRECORDED`: only when a contract sets `require_milestone_capture`. This repository's contract does not.
 
-`ONE_WAY_PATH_TOUCHED` is not in `blocking_codes`. The published wheel exits 1 for it unless the body waives it. `LEDGER_UNAVAILABLE` is in `blocking_codes`. With `--ci`, a missing or unreadable ledger exits 1.
+`ONE_WAY_PATH_TOUCHED` blocks independently of `blocking_codes`. A PR-body acknowledgement can waive declared paths. Implicit governance paths require SSH ratification. `LEDGER_UNAVAILABLE` is in `blocking_codes`. With `--ci`, a missing or unreadable ledger exits 1.
 
 To fail the job on selected codes, add `--block UNRECORDED_MARKER,CONTRACT_RULE_VIOLATION`
 or commit a `ctxpack.toml`:
@@ -181,29 +182,49 @@ GitHub sets `GITHUB_REPOSITORY` on hosted runners. Without `--ci`, or when
 the field is absent or empty, verify uses its existing prose rules and
 makes no API requests. Older ctxpack versions reject `required_checks`.
 
-### Workflow snippet for rollout R2
+### Base verification and CI evidence
 
-In the workflow that owns `ci-required`, add a downstream verify job after
-upgrading the installed ctxpack. The checkout must include the PR base and
-head commits. This is the job fragment for that rollout.
+`CTX Verify / verify` uses GitHub's base workflow and default checkout on
+`pull_request_target`. It fetches the event head as Git objects, verifies
+the fetched SHA, and keeps the working tree on the base branch. It installs
+the pinned wheel into an isolated environment and sends the report to the
+step summary. The PR number and SHAs enter through environment variables
+and are validated before use.
 
-```yaml
-verify-evidence:
-  needs: [ci-required]
-  if: always()
-  runs-on: ubuntu-latest
-  permissions:
-    contents: read
-    actions: read
-  steps:
-    # Check out the PR history and install the new ctxpack wheel here.
-    - name: Verify using Actions evidence
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-        BASE: ${{ github.event.pull_request.base.sha }}
-        HEAD: ${{ github.event.pull_request.head.sha }}
-      run: ctxpack verify --ci --range "$BASE...$HEAD" --contract .ctx/contract.json
-```
+Both jobs obtain the current body and head through `scripts/ci_pr_state.py`.
+The reader preserves the body's UTF-8 bytes and rejects a stale event head.
+A re-run therefore sees a body edited since the original run and rejects
+an event whose head has moved.
+
+`CI / verify-evidence` runs after `ci-required` on pull requests using the PR
+copy of `ci.yml`. A PR can edit that job. Base verification reports declared
+workflow edits as `ONE_WAY_PATH_TOUCHED`, which a PR-body acknowledgement
+can still waive until R3. The two jobs carry the same published wheel pin.
+The current contract has no `required_checks`, so the downstream job
+exercises the wiring and continues to enforce the other blocking findings.
+
+GitHub's default policy can block this event in public repositories. Before
+merging the trigger change, the repository owner must confirm that the
+Actions event policy permits `pull_request_target` for
+`ctx-verify.yml`. Any allow policy should be scoped to that workflow file.
+After merge, the owner runs the disposable PR checks in issue #68 before
+using the check for branch protection or proceeding with R3.
+
+GitHub describes how the default-branch checkout works and why later
+execution of fetched PR content would cross the trust boundary.
+[Securely using pull_request_target](https://docs.github.com/actions/reference/security/securely-using-pull_request_target)
+
+GitHub recommends a different event for workflows that build or run PR
+code. Its security reference recommends passing untrusted expressions
+through environment variables and pinning actions to full commit SHAs.
+[Events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
+[Secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)
+
+GitHub Security Lab explains the risks of combining privileged events
+with PR execution. GitHub's changelog documents the default public-repository
+event restrictions.
+[Preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/)
+[Workflow execution protections](https://github.blog/changelog/2026-09-17-workflow-execution-protections-in-github-actions-generally-available/)
 
 ## Verifier evidence
 

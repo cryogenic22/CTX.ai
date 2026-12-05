@@ -1,23 +1,26 @@
 name: CTX Verify
 
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
     types: [opened, edited, synchronize, reopened]
 
 # The job fails when ctxpack verify exits non-zero.
 # Exit 1 is a blocking finding. Exit 2 means verify could not run.
-# contents: read is enough to check out the PR.
-# actions: write is required to upload the findings artifact when
-# the workflow token is restricted.
+# Use the base workflow and working tree. Fetch the PR as git objects only.
 permissions:
   contents: read
-  actions: write
+  pull-requests: read
+  actions: read
 
 jobs:
   verify:
     name: verify
     runs-on: ubuntu-latest
+    env:
+      PR_NUMBER: ${{ github.event.number }}
+      EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Checkout
         # Same Node 24 pin as ci.yml. fetch-depth 0 so the three-dot
@@ -25,6 +28,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (2026-07-16)
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python 3.13
         # actions/setup-python@v5 runs on Node 20. Runners removed
@@ -33,6 +37,21 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6 (2026-06-23)
         with:
           python-version: "3.13"
+
+      - name: Validate refs and fetch PR objects
+        run: |
+          set -euo pipefail
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ||
+                ! "${EVENT_BASE_SHA}" =~ ^[0-9a-f]{40}$ ||
+                ! "${EVENT_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Invalid pull request number or commit SHA' >&2
+            exit 2
+          fi
+          git fetch origin "refs/pull/${PR_NUMBER}/head" || exit 2
+          if [[ "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" != "${EVENT_HEAD_SHA}" ]]; then
+            echo 'Fetched PR head differs from the event head' >&2
+            exit 2
+          fi
 
       - name: Install ctxpack 1.4.0 into an isolated venv
         # Pin is the wheel attached to the v1.4.0 GitHub Release.
@@ -47,34 +66,24 @@ jobs:
           python -m venv /tmp/ctx-venv
           /tmp/ctx-venv/bin/pip install --disable-pip-version-check --no-cache-dir "${wheel}"
 
-      - name: Write pull request body
+      - name: Read current pull request state
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          Path("/tmp/pr_body.md").write_text(
-              os.environ.get("PR_BODY") or "", encoding="utf-8")
-          PY
+          python -I scripts/ci_pr_state.py "${PR_NUMBER}" "${EVENT_HEAD_SHA}" /tmp/pr_body.md
+          sha256sum /tmp/pr_body.md
 
       - name: ctxpack verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           /tmp/ctx-venv/bin/ctxpack verify \
             --repo . \
             --contract .ctx/contract.json \
-            --range "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" \
+            --range "${EVENT_BASE_SHA}...${EVENT_HEAD_SHA}" \
             --pr-body /tmp/pr_body.md \
             --findings-log /tmp/ctx-findings.jsonl \
             --ci \
             --format md \
             | tee "${GITHUB_STEP_SUMMARY}"
-
-      - name: Upload findings
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6 (node24)
-        with:
-          name: ctx-findings
-          path: /tmp/ctx-findings.jsonl
-          if-no-files-found: ignore

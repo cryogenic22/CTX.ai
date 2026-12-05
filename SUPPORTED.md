@@ -91,8 +91,10 @@ repository, `.ctx/contract.json` blocks `CONSTRAINT_CONFLICT`,
 `SUPERSEDED_REASSERTED` stays non-blocking because its matcher ignores
 negation and has no waiver. Each reason is in
 [`docs/verify-ci.md`](docs/verify-ci.md).
-`.github/workflows/ctx-verify.yml` runs the published 1.4.0 wheel on pull
-requests to `main`. It checks sha256
+`.github/workflows/ctx-verify.yml` uses `pull_request_target` for pull
+requests to `main`. The base workflow runs the published 1.4.0 wheel
+with read permissions for contents, pull requests, and Actions.
+It checks sha256
 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`,
 passes `--ci`, and fails the job when the process exits non-zero. The check name is `CTX Verify / verify`.
 

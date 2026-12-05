@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
+- CTX Verify runs from the base checkout with read-only permissions, and CI runs the evidence verifier after `ci-required`. The package and both verifier pins use the published 1.4.0 version. (#68)
 - `.github/workflows/ctx-verify.yml` installs the published 1.4.0 wheel from the v1.4.0 GitHub Release, checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
 
 ## [1.4.0] - 2026-12-05

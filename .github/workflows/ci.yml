@@ -298,3 +298,69 @@ jobs:
             fi
           done
           echo "all required jobs succeeded"
+
+  verify-evidence:
+    needs: [ci-required]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    env:
+      PR_NUMBER: ${{ github.event.number }}
+      EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Validate event refs
+        run: |
+          set -euo pipefail
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ||
+                ! "${EVENT_BASE_SHA}" =~ ^[0-9a-f]{40}$ ||
+                ! "${EVENT_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Invalid pull request number or commit SHA' >&2
+            exit 2
+          fi
+
+      - name: Install ctxpack 1.4.0 into an isolated venv
+        # Pin is the wheel attached to the v1.4.0 GitHub Release.
+        # expected is the sha256 of that downloaded file.
+        run: |
+          set -euo pipefail
+          wheel="/tmp/ctxpack-1.4.0-py3-none-any.whl"
+          url="https://github.com/cryogenic22/CTX.ai/releases/download/v1.4.0/ctxpack-1.4.0-py3-none-any.whl"
+          expected="280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19"
+          curl -fsSL -o "${wheel}" "${url}"
+          printf '%s  %s\n' "${expected}" "${wheel}" | sha256sum -c -
+          python -m venv /tmp/ctx-venv
+          /tmp/ctx-venv/bin/pip install --disable-pip-version-check --no-cache-dir "${wheel}"
+
+      - name: Read current pull request state
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python -I scripts/ci_pr_state.py "${PR_NUMBER}" "${EVENT_HEAD_SHA}" /tmp/pr_body.md
+          sha256sum /tmp/pr_body.md
+
+      - name: ctxpack verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          /tmp/ctx-venv/bin/ctxpack verify \
+            --repo . \
+            --contract .ctx/contract.json \
+            --range "${EVENT_BASE_SHA}...${EVENT_HEAD_SHA}" \
+            --pr-body /tmp/pr_body.md \
+            --findings-log /tmp/ctx-findings.jsonl \
+            --ci \
+            --format md \
+            | tee "${GITHUB_STEP_SUMMARY}"
