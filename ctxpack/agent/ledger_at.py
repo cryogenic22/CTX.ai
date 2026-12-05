@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-_PREFIX = ".claude/ctx/"
+DEFAULT_REPO_LEDGER = ".claude/ctx"
 
 
 def prepare_ledger(
@@ -25,39 +25,58 @@ def prepare_ledger(
     """Return ``(path, problem, cleanup)``.
 
     ``problem`` is ``""``, ``"missing"``, or ``"unreadable"``.
-    An explicit ``ledger_dir`` is used as given. Otherwise the base
-    commit's ``.claude/ctx`` is copied. Outside CI, a missing base
-    ledger falls back to the working tree. In CI a missing or
-    unreadable base ledger sets ``problem`` and does not fall back.
+    Repository paths are read from the named commit. External paths
+    keep their existing disk semantics. Outside CI, an implicit
+    missing base ledger falls back to the working tree.
     """
-    if ledger_dir is not None:
+    relative = repo_ledger_path(root, ledger_dir)
+    if relative is None and ledger_dir is not None:
         return _explicit(Path(ledger_dir), ci)
     tmp = Path(tempfile.mkdtemp(prefix="ctxpack-ledger-"))
-    status = materialize_ledger(git, base, tmp)
+    status = materialize_ledger(git, base, tmp, relative or DEFAULT_REPO_LEDGER)
     if status == "ok":
         return tmp, "", tmp
+    if ledger_dir is not None and status == "missing" and not ci:
+        return tmp, "", tmp
     shutil.rmtree(tmp, ignore_errors=True)
-    if not ci and status == "missing":
+    if ledger_dir is None and not ci and status == "missing":
         return root / ".claude" / "ctx", "", None
-    if not ci:
+    if ledger_dir is None and not ci:
         return root / ".claude" / "ctx", "unreadable", None
     empty = Path(tempfile.mkdtemp(prefix="ctxpack-ledger-"))
     problem = "missing" if status == "missing" else "unreadable"
     return empty, problem, empty
 
 
-def materialize_ledger(git: Any, rev: str, dest: Path) -> str:
-    """Copy ``rev:.claude/ctx`` into ``dest``. Return ok, missing, or unreadable."""
-    listed = _list_names(git, rev)
+def repo_ledger_path(
+    root: Path, ledger_dir: str | os.PathLike[str] | None,
+) -> str | None:
+    """Return a repository-relative path, or None for an external ledger."""
+    if ledger_dir is None:
+        return DEFAULT_REPO_LEDGER
+    root = Path(os.path.abspath(root))
+    absolute = Path(os.path.abspath(root / ledger_dir))
+    try:
+        return absolute.relative_to(root).as_posix()
+    except ValueError:
+        return None
+
+
+def materialize_ledger(
+    git: Any, rev: str, dest: Path, relative: str = DEFAULT_REPO_LEDGER,
+) -> str:
+    """Copy a committed ledger into dest. Return ok, missing, or unreadable."""
+    prefix = "" if relative == "." else relative + "/"
+    listed = _list_names(git, rev, relative, prefix)
     if listed is None:
         return "unreadable"
-    if not listed and not _tree_exists(git, rev):
+    if not listed and not _tree_exists(git, rev, relative):
         return "missing"
     dest.mkdir(parents=True, exist_ok=True)
     for name in listed:
         if not _safe(name):
             return "unreadable"
-        blob = git.blob(rev, _PREFIX + name)
+        blob = git.blob(rev, prefix + name)
         if blob is None:
             return "unreadable"
         target = dest / name
@@ -77,9 +96,9 @@ def _explicit(path: Path, ci: bool) -> tuple[Path, str, None]:
     return path, problem, None
 
 
-def _list_names(git: Any, rev: str) -> list[str] | None:
+def _list_names(git: Any, rev: str, relative: str, prefix: str) -> list[str] | None:
     proc = git.run(
-        "ls-tree", "-r", "-z", "--name-only", rev, "--", ".claude/ctx",
+        "ls-tree", "-r", "-z", "--name-only", rev, "--", f":(literal){relative}" if prefix else ".",
         check=False)
     if proc.returncode != 0:
         return None
@@ -91,14 +110,15 @@ def _list_names(git: Any, rev: str) -> list[str] | None:
             rel = raw.decode("utf-8").replace("\\", "/")
         except UnicodeError:
             return None
-        if rel.startswith(_PREFIX):
-            names.append(rel[len(_PREFIX):])
+        if rel.startswith(prefix):
+            names.append(rel[len(prefix):])
     names.sort()
     return names
 
 
-def _tree_exists(git: Any, rev: str) -> bool:
-    proc = git.run("cat-file", "-t", f"{rev}:.claude/ctx", check=False)
+def _tree_exists(git: Any, rev: str, relative: str) -> bool:
+    tree = f"{rev}:{relative}" if relative != "." else f"{rev}^{{tree}}"
+    proc = git.run("cat-file", "-t", tree, check=False)
     if proc.returncode != 0:
         return False
     return proc.stdout.strip() == b"tree"

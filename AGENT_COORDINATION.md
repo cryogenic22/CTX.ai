@@ -2290,3 +2290,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Verify can require Actions evidence for jobs named by the base contract. Recorded responses cover P5 and the inactive modes. The deployment workflows and repository contract are unchanged.
 - **Verification:** `python -m pytest tests/test_verify_ci_evidence.py tests/test_public_surface.py -q` passed 24 tests. The 2F baseline ignores only the new schema key, which the old parser rejects. The 2G baseline runs unmodified at `3fa2d662`.
+
+### 2026-12-05 — Codex — issue #60 Build 3
+
+- **What changed:** Checkpoints append LF hash links and verify compares both committed ledger snapshots and the exact journal prefix. Brief warns or exits strictly, and SessionStart logs and warns within its budget.
+- **Verification:** `python -m pytest tests/test_journal_integrity.py tests/test_unmarked_capture.py tests/test_public_surface.py -q`. The P1 replay reads the six tracked ledger files. The frozen corpus inputs and scores are intact.

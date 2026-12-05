@@ -578,7 +578,11 @@ def test_session_start_redaction_cannot_exceed_budget(tmp_path):
         path.write_text(body.replace("plain", secret, 1), encoding="utf-8")
     raw = brief(ledger, budget=12000, unit="chars")
     assert secret in raw
-    budget = count_budget(raw, "chars")
+    # The deliberate file edit also triggers the integrity warning. Keep
+    # the same budget for the brief body after reserving that warning.
+    warning = (f"CTX WARNING: ledger integrity check failed ({path.name}); "
+               "treat constraints as unverified.")
+    budget = count_budget(f"{warning}\n\n{raw}", "chars")
     (tmp_path / "ctx" / "ctxpack.toml").write_text(
         f"[brief]\nbudget = {budget}\n", encoding="utf-8")
     payload = json.dumps({"session_id": "new-session", "cwd": str(tmp_path)})
@@ -591,5 +595,6 @@ def test_session_start_redaction_cannot_exceed_budget(tmp_path):
     assert secret not in proc.stdout
     assert "glpat-" not in proc.stdout
     emitted = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert emitted.startswith(warning + "\n")
     assert count_budget(emitted, "chars") <= budget
     assert "[REDACTED:gitlab-token]" in emitted

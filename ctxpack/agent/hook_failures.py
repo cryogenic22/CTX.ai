@@ -29,6 +29,7 @@ CODES = frozenset({
     "emit_failed",
     "hook_error",
     "ledger_lock_timeout",
+    "ledger_tampered",
 })
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 

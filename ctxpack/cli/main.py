@@ -568,6 +568,8 @@ def _run(argv: list[str]) -> int:
     p_brief.add_argument("--format", dest="brief_format",
                          choices=["md", "json"], default="md",
                          help="md text, or json with the same text field")
+    p_brief.add_argument("--strict", action="store_true",
+                         help="Exit 1 without a brief if the ledger fails integrity checks")
     p_brief.add_argument("--ack", action="store_true",
                          help="Append a CTX-Ack token and a one-line echo "
                               "instruction (output is then not deterministic)")
@@ -1487,10 +1489,17 @@ def _cmd_step_brief(args: argparse.Namespace) -> int:
 def _cmd_brief(args: argparse.Namespace) -> int:
     """Print the budgeted briefing. md bytes match ``ctxpack.brief``."""
     from ..agent.brief import brief_result
+    from ..agent.journal_integrity import verify_journal_integrity
 
     try:
+        ledger_dir = _read_ledger_dir(args.ledger)
+        integrity = verify_journal_integrity(ledger_dir)
+        for evidence in integrity.issues:
+            print(f"ctxpack brief: LEDGER_TAMPERED {evidence}", file=sys.stderr)
+        if getattr(args, "strict", False) and not integrity.ok:
+            return 1
         result = brief_result(
-            _read_ledger_dir(args.ledger),
+            ledger_dir,
             budget=args.budget,
             unit=args.unit,
             ack=bool(args.ack),
@@ -1758,6 +1767,19 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             scan_root, out_dir, exclude_session=exclude))
     except Exception:  # noqa: BLE001
         warning = ""
+
+    from ..agent.journal_integrity import verify_journal_integrity
+
+    integrity = verify_journal_integrity(out_dir)
+    if not integrity.ok:
+        from ..agent.hook_failures import record_hook_failure
+        record_hook_failure(out_dir, event=str(args.event), code="ledger_tampered",
+                            session=_session_id())
+        integrity_warning = (
+            f"CTX WARNING: ledger integrity check failed ({integrity.issues[0]}); "
+            "treat constraints as unverified."
+        )
+        warning = f"{integrity_warning}\n\n{warning}" if warning else integrity_warning
 
     outgoing_redactions = 0
     if settings is not None and not outcome:
