@@ -2300,3 +2300,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Hosted CI rejects recorded evidence and chained rows must carry their session hash.
 - **Verification:** Focused verify and journal tests run with `GITHUB_ACTIONS=true`. Brief stdout matched `2d5a4d6d` on the main ledger, four corpus journals, and 22 generated ledgers. The original review sample was unavailable.
+
+### 2026-12-05 — Codex — issue #68 R2
+
+- **What changed:** CTX Verify uses the base workflow and checkout. CI adds verify-evidence after ci-required. Both fetch the current PR body and verify the event head.
+- **Verification:** `python -m pytest tests/test_ci_workflows.py tests/test_verify_ci_evidence.py tests/test_verify_governance.py -q` passed 55 tests. The pre-merge Actions event policy check belongs to the repository owner.
