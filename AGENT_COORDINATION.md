@@ -2295,3 +2295,8 @@ or untracked document state belongs in the release manifest by implication.
 
 - **What changed:** Checkpoints append LF hash links and verify compares both committed ledger snapshots and the exact journal prefix. Brief warns or exits strictly, and SessionStart logs and warns within its budget.
 - **Verification:** `python -m pytest tests/test_journal_integrity.py tests/test_unmarked_capture.py tests/test_public_surface.py -q`. The P1 replay reads the six tracked ledger files. The frozen corpus inputs and scores are intact.
+
+### 2026-12-05 — Codex — issue #62 R1 hardening
+
+- **What changed:** Hosted CI rejects recorded evidence and chained rows must carry their session hash.
+- **Verification:** Focused verify and journal tests run with `GITHUB_ACTIONS=true`. Brief stdout matched `2d5a4d6d` on the main ledger, four corpus journals, and 22 generated ledgers. The original review sample was unavailable.

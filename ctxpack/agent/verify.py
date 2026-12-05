@@ -305,6 +305,8 @@ def verify(
         raise VerifyError("max_findings must be >= 1")
     if ci and local_uncommitted:
         raise VerifyError("--local-uncommitted cannot be used with --ci")
+    if ci and evidence_json is not None and os.environ.get("GITHUB_ACTIONS") == "true":
+        raise VerifyError("--evidence-json cannot be used with --ci when GITHUB_ACTIONS=true")
     root = Path(repo)
     git = GitRepo(root)
     base_rev, head_rev = _split_range(range_spec)
