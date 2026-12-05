@@ -173,7 +173,10 @@ def verify_journal_integrity(ledger_dir: str | os.PathLike[str]) -> IntegrityRep
     unhashed = 0
     for number, row in rows:
         if "sha256" not in row:
-            unhashed += 1
+            if "prev" in row:
+                issues.append(f"missing sha256 at row {number}")
+            else:
+                unhashed += 1
         if "ledger_file" in row:
             name = row["ledger_file"]
             if not _safe_name(name):

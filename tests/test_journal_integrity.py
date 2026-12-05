@@ -337,3 +337,31 @@ def test_integrity_os_and_seed_byte_pin(repo):
             proc = _verify(repo, base, head, "--ci", seed=seed)
             assert _evidence(proc, 1) == {row["ledger_file"]}
             assert _digest(proc.stdout) == "509c352b8af8c3a554f3d666ddac46d479f6ad67148e869c0d40be98434b5d8b"
+
+
+
+@pytest.mark.parametrize("missing_is_latest", [True, False])
+def test_r1b_chained_row_requires_sha256(repo, missing_is_latest):
+    ledger, row = _synthetic_ledger(repo)
+    journal = ledger / JOURNAL
+    journal.write_bytes(_chain([row]))
+    base = _commit(repo, "Clean journal")
+    missing = {key: value for key, value in row.items() if key != "sha256"}
+    journal.write_bytes(_chain([row, missing] if missing_is_latest else [row, missing, row]))
+    head = _commit(repo, "Drop checkpoint hash")
+
+    assert verify_journal_integrity(ledger).issues == ("missing sha256 at row 2",)
+    assert _evidence(_verify(repo, base, head, "--ci"), 1) == {"missing sha256 at row 2"}
+    brief = _cmd(repo, "brief", "--ledger", LEDGER, "--strict")
+    assert brief.returncode == 1
+    assert brief.stdout == b""
+    assert b"LEDGER_TAMPERED missing sha256 at row 2" in brief.stderr
+
+
+def test_r1b3_corpus_legacy_journals_remain_valid():
+    corpus = ROOT / "eval" / "verify-corpus-v2" / "cases"
+    journals = sorted(corpus.glob(f"*/ledger/{JOURNAL}"))
+    assert journals
+    for journal in journals:
+        report = verify_journal_integrity(journal.parent)
+        assert report.ok and report.unhashed > 0, journal

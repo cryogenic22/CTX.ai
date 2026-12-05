@@ -79,9 +79,12 @@ def _record(repo, head, name):
     return _write(repo, "evidence.json", text)
 
 
-def _invoke(repo, base, head, *args, ci=True, seed="0", pythonpath=ROOT, script=None):
+def _invoke(repo, base, head, *args, ci=True, seed="0", pythonpath=ROOT, script=None, actions=None):
     env = dict(_env(), PYTHONPATH=str(pythonpath), PYTHONHASHSEED=seed)
     env.pop("GITHUB_TOKEN", None)
+    env.pop("GITHUB_ACTIONS", None)
+    if actions is not None:
+        env["GITHUB_ACTIONS"] = actions
     entry = ["-m", "ctxpack.cli.main"] if script is None else ["-c", script]
     return subprocess.run(
         [sys.executable, *entry, "verify", "--repo", ".",
@@ -114,9 +117,13 @@ def test_required_actions_evidence(tmp_path, fixture, body, status, expected):
     assert _codes(proc, status) == expected
 
 
-def test_2c_missing_token_does_not_open_socket(tmp_path, monkeypatch):
+@pytest.mark.parametrize("actions", [None, "true"], ids=["2C", "R1A3"])
+def test_missing_token_does_not_open_socket(tmp_path, monkeypatch, actions):
     repo, base, head = _repo(tmp_path)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if actions is not None:
+        monkeypatch.setenv("GITHUB_ACTIONS", actions)
 
     def forbidden(*args, **kwargs):
         pytest.fail("missing token must not open a socket")
@@ -125,7 +132,7 @@ def test_2c_missing_token_does_not_open_socket(tmp_path, monkeypatch):
     report = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True)
     assert report.exit_code == 1
     assert {row.code for row in report.findings} == {"EVIDENCE_UNAVAILABLE"}
-    assert _codes(_invoke(repo, base, head), 1) == {"EVIDENCE_UNAVAILABLE"}
+    assert _codes(_invoke(repo, base, head, actions=actions), 1) == {"EVIDENCE_UNAVAILABLE"}
 
 
 @pytest.mark.parametrize("required", [True, False], ids=["2F", "2G"])
@@ -248,3 +255,40 @@ def test_evidence_report_hash_seed_and_os_pin(tmp_path):
             assert _codes(proc, 1) == {"UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING"}
             outputs.append(hashlib.sha256(proc.stdout).hexdigest())
     assert outputs == ["75f720275fd86222c70305ca188a14d4b40cc9dbba3d78c13dc74679f2e88b4d"] * 9
+
+
+
+def test_r1a_actions_ci_refuses_recorded_evidence(tmp_path, monkeypatch):
+    from ctxpack.agent.verify import VerifyError
+
+    repo, base, head = _repo(tmp_path)
+    fixture = _record(repo, head, "ok")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("refused evidence must not be loaded")
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr("ctxpack.agent.verify.load_evidence", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    with pytest.raises(VerifyError, match="--evidence-json.*GITHUB_ACTIONS"):
+        verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True,
+               evidence_json=fixture)
+
+    proc = _invoke(repo, base, head, "--evidence-json", fixture.name, actions="true")
+    assert proc.returncode == 2
+    assert proc.stdout == b""
+    assert b"--evidence-json" in proc.stderr and b"GITHUB_ACTIONS" in proc.stderr
+
+
+@pytest.mark.parametrize(("actions", "ci", "fixture", "baseline"), [
+    pytest.param(None, True, "ok", "cfaea0e2b8d6c032e93cb6974c0dc7d56b6d874e781b49adfeac90026755dd48", id="R1A2-unset"),
+    pytest.param("", True, "ok", "cfaea0e2b8d6c032e93cb6974c0dc7d56b6d874e781b49adfeac90026755dd48", id="R1A2-empty"),
+    pytest.param("true", False, "fail", "cfaea0e2b8d6c032e93cb6974c0dc7d56b6d874e781b49adfeac90026755dd48", id="R1A4"),
+])
+def test_recorded_evidence_compatible_outside_actions_ci(tmp_path, actions, ci, fixture, baseline):
+    repo, base, head = _repo(tmp_path)
+    path = _record(repo, head, fixture)
+    proc = _invoke(repo, base, head, "--pr-body", "body.md", "--evidence-json",
+                   path.name, actions=actions, ci=ci)
+    assert _codes(proc, 0) == set()
+    assert hashlib.sha256(proc.stdout).hexdigest() == baseline
