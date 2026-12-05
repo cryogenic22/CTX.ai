@@ -106,6 +106,75 @@ run locally with `--local-uncommitted`. Reports identify a disk contract
 with `contract_source: "disk"`. Combining that flag with `--ci` or supplying
 an external contract path in CI exits 2.
 
+## GitHub Actions evidence
+
+In CI mode, a base contract can opt into verified test evidence with:
+
+```json
+{
+  "required_checks": [
+    {"workflow": ".github/workflows/ci.yml", "job": "ci-required"}
+  ]
+}
+```
+
+Both names match exactly. Verify selects runs for the range head SHA and
+the configured workflow path, ignoring the API's `@ref` suffix. It takes
+the highest run number and then the highest attempt. The named job must
+be completed with a success conclusion. Verify reads one snapshot and
+doesn't wait for a job to finish. An incomplete response fails closed.
+
+In this mode, GitHub Actions supplies the test evidence. A pending, missing
+or unsuccessful job emits `VERIFIER_EVIDENCE_MISSING`. Unavailable API
+evidence emits `EVIDENCE_UNAVAILABLE`. Green claims or verifier lines in the
+PR body without passing Actions evidence emit `UNVERIFIED_CLAIM`. These
+findings block even when omitted from the contract's blocking list.
+
+`--evidence-json FILE` supplies recorded responses and bypasses HTTPS. Its
+`runs` object holds the Actions `workflow_runs` array. Its `jobs` object maps
+string run IDs to their individual Actions job responses.
+
+```json
+{
+  "runs": {"workflow_runs": [
+    {"id": 42, "path": ".github/workflows/ci.yml", "head_sha": "<full head SHA>",
+     "run_number": 7, "run_attempt": 1}
+  ]},
+  "jobs": {"42": {"jobs": [
+    {"name": "ci-required", "status": "completed", "conclusion": "success"}
+  ]}}
+}
+```
+
+Without a recording, supply `GITHUB_TOKEN` with Actions read permission.
+GitHub sets `GITHUB_REPOSITORY` on hosted runners. Without `--ci`, or when
+the field is absent or empty, verify uses its existing prose rules and
+makes no API requests. Older ctxpack versions reject `required_checks`.
+
+### Workflow snippet for rollout R2
+
+In the workflow that owns `ci-required`, add a downstream verify job after
+upgrading the installed ctxpack. The checkout must include the PR base and
+head commits. This is the job fragment for that rollout.
+
+```yaml
+verify-evidence:
+  needs: [ci-required]
+  if: always()
+  runs-on: ubuntu-latest
+  permissions:
+    contents: read
+    actions: read
+  steps:
+    # Check out the PR history and install the new ctxpack wheel here.
+    - name: Verify using Actions evidence
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      run: ctxpack verify --ci --range "$BASE...$HEAD" --contract .ctx/contract.json
+```
+
 ## Verifier evidence
 
 `require_verifier_evidence = true` asks the PR body for an unfenced

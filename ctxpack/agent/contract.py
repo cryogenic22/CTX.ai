@@ -26,6 +26,7 @@ FINDING_CODES = frozenset({
     "CONSTRAINT_CONFLICT",
     "CONTRACT_RULE_VIOLATION",
     "CONTRACT_MISSING_AT_BASE",
+    "EVIDENCE_UNAVAILABLE",
     "LEDGER_UNAVAILABLE",
     "MILESTONE_UNRECORDED",
     "ONE_WAY_PATH_TOUCHED",
@@ -50,6 +51,7 @@ _CONTRACT_KEYS = frozenset({
     "one_way_paths",
     "pinned_versions",
     "ratifiers_file",
+    "required_checks",
     "require_attestation_sha",
     "require_milestone_capture",
     "require_test_evidence",
@@ -68,6 +70,14 @@ class FlagOffInvariant:
     flag: str
     config_globs: tuple[str, ...]
     guarded_globs: tuple[str, ...]
+
+
+@dataclass(frozen=True, order=True)
+class RequiredCheck:
+    """Identity of a required GitHub Actions job."""
+
+    workflow: str
+    job: str
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ class TaskContract:
     require_milestone_capture: bool = False
     milestone_pattern: str = ""
     ratifiers_file: str = ""
+    required_checks: tuple[RequiredCheck, ...] = ()
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "TaskContract":
@@ -143,8 +154,27 @@ class TaskContract:
             one_way_paths=_str_tuple(data.get("one_way_paths", []),
                                      "one_way_paths"),
             ratifiers_file=_ratifiers_path(data.get("ratifiers_file", "")),
+            required_checks=_required_checks(data.get("required_checks", [])),
             **_milestone_fields(data),
         )
+
+
+def _required_checks(value: Any) -> tuple[RequiredCheck, ...]:
+    if not isinstance(value, list):
+        raise ContractError("required_checks must be a list of workflow/job tables")
+    checks: set[RequiredCheck] = set()
+    for index, row in enumerate(value):
+        where = f"required_checks[{index}]"
+        if not isinstance(row, Mapping) or set(row) != {"workflow", "job"}:
+            raise ContractError(f"{where} must have workflow and job keys")
+        workflow = _string(row["workflow"], f"{where}.workflow")
+        job = _string(row["job"], f"{where}.job")
+        if not re.fullmatch(r"\.github/workflows/[^/\\@\s]+\.ya?ml", workflow):
+            raise ContractError(f"{where}.workflow must be a .github/workflows YAML path")
+        if not job.strip() or any(char in job for char in "\r\n\x00"):
+            raise ContractError(f"{where}.job must be a non-empty job name")
+        checks.add(RequiredCheck(workflow, job))
+    return tuple(sorted(checks))
 
 
 def _ratifiers_path(value: Any) -> str:

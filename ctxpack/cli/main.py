@@ -623,7 +623,9 @@ def _run(argv: list[str]) -> int:
                           help="Comma-separated finding codes that exit 1")
     p_verify.add_argument(
         "--ci", action="store_true",
-        help="Fail closed when the ledger is missing or unreadable")
+        help="Require a readable ledger and any configured Actions evidence")
+    p_verify.add_argument("--evidence-json",
+                          help="Read recorded GitHub Actions responses for required checks")
     p_verify.add_argument("--repo", default=".",
                           help="Repository root (default: current directory). "
                                "A relative findings log is written under it")

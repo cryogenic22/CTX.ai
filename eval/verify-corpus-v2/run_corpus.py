@@ -31,8 +31,10 @@ if str(ROOT) not in sys.path:
 
 from ctxpack.agent.contract import FINDING_CODES, load_contract  # noqa: E402
 
-# The preregistered v2 corpus predates base-commit contract loading.
-V2_FINDING_CODES = FINDING_CODES - {"CONTRACT_MISSING_AT_BASE"}
+# The preregistered v2 corpus predates base governance and CI evidence.
+V2_FINDING_CODES = FINDING_CODES - {
+    "CONTRACT_MISSING_AT_BASE", "EVIDENCE_UNAVAILABLE",
+}
 from ctxpack.agent.verify import VerifyError, verify  # noqa: E402
 
 CASES = CORPUS / "cases"

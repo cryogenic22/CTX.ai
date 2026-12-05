@@ -100,7 +100,11 @@ def test_verify_governance_public_surface(capsys):
 
     assert "CONTRACT_MISSING_AT_BASE" in FINDING_CODES
     assert SEVERITY["CONTRACT_MISSING_AT_BASE"] == "error"
+    assert "EVIDENCE_UNAVAILABLE" in FINDING_CODES
+    assert SEVERITY["EVIDENCE_UNAVAILABLE"] == "error"
     with pytest.raises(SystemExit) as exc:
         main(["verify", "--help"])
     assert exc.value.code == 0
-    assert "--local-uncommitted" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "--local-uncommitted" in help_text
+    assert "--evidence-json" in help_text

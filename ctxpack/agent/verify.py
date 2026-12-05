@@ -41,6 +41,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..core.model import KeyValue
 from ..core.parser import parse
+from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
 from .diff_text import added_by_path
 from .ledger_at import prepare_ledger
@@ -67,6 +68,7 @@ SEVERITY = {
     "CONSTRAINT_CONFLICT": "warning",
     "CONTRACT_RULE_VIOLATION": "error",
     "CONTRACT_MISSING_AT_BASE": "error",
+    "EVIDENCE_UNAVAILABLE": "error",
     "LEDGER_UNAVAILABLE": "error",
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
@@ -285,6 +287,7 @@ def verify(
     max_findings: int = MAX_FINDINGS,
     ci: bool = False,
     local_uncommitted: bool = False,
+    evidence_json: str | os.PathLike[str] | None = None,
 ) -> VerifyReport:
     """Verify ``range_spec`` (``A..B`` or ``A...B``) against the ledger and contract.
 
@@ -312,7 +315,7 @@ def verify(
         return _report(
             range_spec, root, git, base, head, governance, blocking,
             ledger, problem, ledger_dir, ci, pr_body, pr_body_label,
-            max_findings)
+            max_findings, evidence_json)
     finally:
         if cleanup is not None:
             shutil.rmtree(os.fspath(cleanup), ignore_errors=True)
@@ -333,6 +336,7 @@ def _report(
     pr_body: str | None,
     pr_label: str,
     max_findings: int,
+    evidence_json: str | os.PathLike[str] | None,
 ) -> VerifyReport:
     """Findings for one range. ``problem`` is empty or a ledger gap."""
     if problem == "unreadable" and not ci and ledger_dir is None:
@@ -345,6 +349,13 @@ def _report(
     findings = _all_findings(
         git, root, base, head, effective_base, commits, changed, trees,
         facts, problem, ledger, governance.contract, pr_body, pr_label)
+    if ci and governance.contract and governance.contract.required_checks:
+        findings = [row for row in findings if row.code not in {
+            "UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING",
+        }]
+        evidence = _ci_findings(governance.contract, head, evidence_json, pr_body, pr_label)
+        findings.extend(evidence)
+        blocking = tuple(sorted(set(blocking).union(row.code for row in evidence)))
     implicit, ratified = _governance_touches(git, base, head, governance)
     # Exact implicit paths take precedence over overlapping declared globs.
     findings = [row for row in findings
@@ -357,6 +368,64 @@ def _report(
     return _pack(
         range_spec, base, head, findings, blocking, pr_body, governance.contract,
         max_findings, implicit, ratified, governance.source)
+
+
+def evaluate_evidence(
+    contract: TaskContract,
+    head: str,
+    runs: Iterable[Mapping[str, Any]],
+    jobs: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[Finding]:
+    """Evaluate recorded Actions responses for exactly the selected head."""
+    selected = latest_runs(contract, head, runs)
+    rows = []
+    for check in contract.required_checks:
+        location = f"{check.workflow} / {check.job}"
+        run = selected.get(check.workflow)
+        if run is None or str(run[0]) not in jobs:
+            rows.append(_finding("EVIDENCE_UNAVAILABLE", location,
+                                 "required Actions evidence is unavailable",
+                                 "no matching run" if run is None else f"run {run[0]}", None))
+            continue
+        run_id, attempt = run
+        named = [job for job in jobs[str(run_id)] if job.get("name") == check.job
+                 and job.get("run_attempt", attempt) == attempt]
+        unsuccessful = [job for job in named if job.get("status") != "completed"
+                        or job.get("conclusion") != "success"]
+        if not named or unsuccessful:
+            known = ("success", "failure", "cancelled", "skipped", "neutral",
+                     "timed_out", "action_required", "stale", "startup_failure")
+            conclusions = sorted({
+                str(job["conclusion"]) if job.get("conclusion") in known else "none"
+                for job in unsuccessful
+            })
+            conclusion = ",".join(conclusions) if conclusions else "missing"
+            rows.append(_finding(
+                "VERIFIER_EVIDENCE_MISSING", location,
+                "required Actions job did not complete successfully",
+                f"run {run_id}; conclusion {conclusion}", None))
+    return rows
+
+
+def _ci_findings(
+    contract: TaskContract, head: str, evidence_json: str | os.PathLike[str] | None,
+    pr_body: str | None, pr_label: str,
+) -> list[Finding]:
+    try:
+        runs, jobs = load_evidence(contract, head, evidence_json)
+    except EvidenceError as exc:
+        rows = [_finding("EVIDENCE_UNAVAILABLE", "github-actions",
+                         "required Actions evidence is unavailable", str(exc), None)]
+    else:
+        rows = evaluate_evidence(contract, head, runs, jobs)
+    visible = _unfenced(pr_body or "")
+    if rows and (_GREEN_CLAIM.search(visible)
+                 or re.search(r"(?i)\b\d+\s+passed\b", visible)
+                 or _verifier_candidates(visible)):
+        rows.append(_finding(
+            "UNVERIFIED_CLAIM", pr_label, "claim lacks required Actions evidence",
+            "required Actions checks did not pass", None))
+    return rows
 
 
 def _facts_or_problem(
@@ -640,6 +709,7 @@ def run_cli(args: argparse.Namespace) -> int:
             block=block,
             ci=bool(getattr(args, "ci", False)),
             local_uncommitted=bool(getattr(args, "local_uncommitted", False)),
+            evidence_json=getattr(args, "evidence_json", None),
         )
         text = render_markdown(report) if args.format == "md" else render_json(report)
         sys.stdout.buffer.write(text.encode("utf-8"))

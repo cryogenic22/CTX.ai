@@ -1,0 +1,250 @@
+"""Build 2 verifies recorded Actions evidence without live requests."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from urllib.error import URLError
+
+import pytest
+
+from ctxpack.agent import ci_evidence
+from ctxpack.agent.contract import ContractError, TaskContract
+from ctxpack.agent.verify import verify
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures" / "ci_evidence"
+CHECKS = [{"workflow": ".github/workflows/ci.yml", "job": "ci-required"}]
+CONTRACT = ".ctx/contract.json"
+
+
+def _env():
+    return dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_SYSTEM=os.devnull, LC_ALL="C",
+                GIT_AUTHOR_DATE="2026-01-01T00:00:00+00:00",
+                GIT_COMMITTER_DATE="2026-01-01T00:00:00+00:00")
+
+
+def _git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args],
+                                   env=_env(), stderr=subprocess.PIPE).decode().strip()
+
+
+def _write(repo, name, text):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _contract(repo, required):
+    data = {"require_verifier_evidence": True, "verifier_command": "make check"}
+    if required:
+        data["required_checks"] = CHECKS
+    return _write(repo, CONTRACT, json.dumps(data, sort_keys=True) + "\n")
+
+
+def _commit(repo, message):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--no-gpg-sign", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _repo(tmp_path, required=True):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "--object-format=sha1")
+    _git(repo, "config", "user.name", "Fixture")
+    _git(repo, "config", "user.email", "fixture@example.test")
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "config", "core.filemode", "false")
+    _write(repo, ".claude/ctx/.gitkeep", "")
+    _write(repo, "src/a.py", "value = 1\n")
+    _contract(repo, required)
+    base = _commit(repo, "base")
+    _write(repo, "src/a.py", "value = 2\n")
+    head = _commit(repo, "Update")
+    _write(repo, "body.md", f"verifier: make check | pass | {head}\n")
+    return repo, base, head
+
+
+def _record(repo, head, name):
+    text = (FIXTURES / f"{name}.json").read_text(encoding="utf-8").replace("{{HEAD}}", head)
+    return _write(repo, "evidence.json", text)
+
+
+def _invoke(repo, base, head, *args, ci=True, seed="0", pythonpath=ROOT, script=None):
+    env = dict(_env(), PYTHONPATH=str(pythonpath), PYTHONHASHSEED=seed)
+    env.pop("GITHUB_TOKEN", None)
+    entry = ["-m", "ctxpack.cli.main"] if script is None else ["-c", script]
+    return subprocess.run(
+        [sys.executable, *entry, "verify", "--repo", ".",
+         "--range", f"{base}...{head}", "--contract", CONTRACT, "--format", "json",
+         *(["--ci"] if ci else []), *args],
+        cwd=repo, env=env, capture_output=True, check=False,
+    )
+
+
+def _codes(proc, exit_code):
+    assert proc.returncode == exit_code, (proc.stdout, proc.stderr)
+    report = json.loads(proc.stdout)
+    codes = {row["code"] for row in report["findings"]}
+    assert codes <= set(report["blocking"])
+    return codes
+
+
+@pytest.mark.parametrize(("fixture", "body", "status", "expected"), [
+    pytest.param("fail", True, 1, {"UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING"}, id="2A-P5"),
+    pytest.param("ok", True, 0, set(), id="2B"),
+    pytest.param("spoof", False, 1, {"VERIFIER_EVIDENCE_MISSING"}, id="2D"),
+    pytest.param("pending", False, 1, {"VERIFIER_EVIDENCE_MISSING"}, id="2E"),
+    pytest.param("newest", False, 1, {"VERIFIER_EVIDENCE_MISSING"}, id="newest-run-and-attempt"),
+])
+def test_required_actions_evidence(tmp_path, fixture, body, status, expected):
+    repo, base, head = _repo(tmp_path)
+    _record(repo, head, fixture)
+    args = ["--pr-body", "body.md"] if body else []
+    proc = _invoke(repo, base, head, "--evidence-json", "evidence.json", *args)
+    assert _codes(proc, status) == expected
+
+
+def test_2c_missing_token_does_not_open_socket(tmp_path, monkeypatch):
+    repo, base, head = _repo(tmp_path)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("missing token must not open a socket")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    report = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True)
+    assert report.exit_code == 1
+    assert {row.code for row in report.findings} == {"EVIDENCE_UNAVAILABLE"}
+    assert _codes(_invoke(repo, base, head), 1) == {"EVIDENCE_UNAVAILABLE"}
+
+
+@pytest.mark.parametrize("required", [True, False], ids=["2F", "2G"])
+def test_inactive_matches_base_bytes(tmp_path, monkeypatch, required):
+    repo, base, head = _repo(tmp_path, required)
+    args = ["--pr-body", "body.md"]
+    if required:
+        _record(repo, head, "fail")
+        args.extend(["--evidence-json", "evidence.json"])
+    proc = _invoke(repo, base, head, *args, ci=not required)
+    missing = _invoke(repo, base, head, "--pr-body", "body.md",
+                      "--evidence-json", "missing.json", ci=not required)
+    assert (proc.returncode, proc.stdout) == (missing.returncode, missing.stdout)
+    _codes(proc, 0)
+    # Base digests use the same commit SHAs, with the unknown key ignored
+    # by the baseline parser in 2F. 2G runs the unmodified baseline.
+    expected = {
+        True: "cfaea0e2b8d6c032e93cb6974c0dc7d56b6d874e781b49adfeac90026755dd48",
+        False: "c3295b3e5378226fa862c07bf51a6ddb346ef0aaa4ec75b2caaba1639c34d92c",
+    }
+    assert hashlib.sha256(proc.stdout).hexdigest() == expected[required]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("inactive evidence mode must not load evidence")
+
+    monkeypatch.setattr("ctxpack.agent.verify.load_evidence", forbidden)
+    report = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=not required,
+                    pr_body=(repo / "body.md").read_text(encoding="utf-8"))
+    assert report.exit_code == 0
+
+
+@pytest.mark.parametrize("claim", ["120 passed", "Coverage: 98%", "all tests passed"])
+def test_prose_alone_cannot_attest(tmp_path, claim):
+    repo, base, head = _repo(tmp_path)
+    _record(repo, head, "fail")
+    _write(repo, "body.md", claim + "\n")
+    proc = _invoke(repo, base, head, "--evidence-json", "evidence.json",
+                   "--pr-body", "body.md")
+    assert _codes(proc, 1) == {"UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING"}
+
+
+def test_head_contract_cannot_remove_required_checks(tmp_path):
+    repo, base, _ = _repo(tmp_path)
+    _contract(repo, False)
+    head = _commit(repo, "Edit contract")
+    _record(repo, head, "fail")
+    assert _codes(_invoke(repo, base, head, "--evidence-json", "evidence.json"), 1) == {
+        "VERIFIER_EVIDENCE_MISSING", "ONE_WAY_PATH_TOUCHED",
+    }
+
+
+def test_no_matching_run_and_bad_recording_fail_closed(tmp_path):
+    repo, base, head = _repo(tmp_path)
+    _record(repo, "f" * 40, "ok")
+    assert _codes(_invoke(repo, base, head, "--evidence-json", "evidence.json"), 1) == {
+        "EVIDENCE_UNAVAILABLE",
+    }
+    assert _codes(_invoke(repo, base, head, "--evidence-json", "missing.json"), 1) == {
+        "EVIDENCE_UNAVAILABLE",
+    }
+
+
+def test_fetcher_reads_only_the_selected_run(tmp_path, monkeypatch):
+    repo, base, head = _repo(tmp_path)
+    payload = json.loads(_record(repo, head, "newest").read_bytes())
+    seen = []
+
+    class Opener:
+        def open(self, request, *, timeout):
+            seen.append(request.full_url)
+            assert timeout == 10
+            assert request.get_header("Authorization") == "Bearer throwaway"
+            response = payload["jobs"]["82"] if "/82/jobs?" in request.full_url else payload["runs"]
+            return io.BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setenv("GITHUB_TOKEN", "throwaway")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setattr(ci_evidence, "build_opener", lambda *args: Opener())
+    report = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True)
+    assert report.exit_code == 1
+    assert seen == [
+        f"https://api.github.com/repos/example/project/actions/runs?head_sha={head}&per_page=100",
+        "https://api.github.com/repos/example/project/actions/runs/82/jobs?filter=latest&per_page=100",
+    ]
+    assert [row.evidence for row in report.findings] == ["run 82; conclusion failure"]
+
+
+def test_api_error_keeps_diagnostics_and_token_out_of_report(tmp_path, monkeypatch):
+    repo, base, head = _repo(tmp_path)
+
+    class Opener:
+        def open(self, *args, **kwargs):
+            raise URLError("throwaway token or raw response")
+
+    monkeypatch.setenv("GITHUB_TOKEN", "throwaway")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setattr(ci_evidence, "build_opener", lambda *args: Opener())
+    report = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True)
+    assert report.exit_code == 1
+    assert [(row.code, row.evidence) for row in report.findings] == [
+        ("EVIDENCE_UNAVAILABLE", "GitHub Actions request failed"),
+    ]
+
+
+@pytest.mark.parametrize("value", [None, {}, [{"workflow": ".github/workflows/ci.yml"}],
+                                  [{"workflow": "../ci.yml", "job": "test"}]])
+def test_required_checks_schema_rejects_invalid_rows(value):
+    with pytest.raises(ContractError, match="required_checks"):
+        TaskContract.from_mapping({"required_checks": value})
+
+
+def test_evidence_report_hash_seed_and_os_pin(tmp_path):
+    repo, base, head = _repo(tmp_path)
+    _record(repo, head, "fail")
+    outputs = []
+    for seed in ("0", "1", "random"):
+        for _ in range(3):
+            proc = _invoke(repo, base, head, "--evidence-json", "evidence.json",
+                           "--pr-body", "body.md", seed=seed)
+            assert _codes(proc, 1) == {"UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING"}
+            outputs.append(hashlib.sha256(proc.stdout).hexdigest())
+    assert outputs == ["75f720275fd86222c70305ca188a14d4b40cc9dbba3d78c13dc74679f2e88b4d"] * 9
