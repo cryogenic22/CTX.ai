@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ from .conflict_lint import lint_decisions
 from .diff_text import added_by_path
 from .journal_integrity import journal_bytes, journal_extension_issue, verify_journal_integrity
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
-from .milestone import milestone_shas
+from .milestone import compile_milestone, milestone_shas, unfenced
 from .reassert import reassert_hits
 from .contract import (
     FINDING_CODES,
@@ -57,9 +58,12 @@ from .contract import (
     load_toml_mapping,
     parse_contract,
 )
+from .filelock import SIDECAR_SUFFIX
 from .live_set import live_set_from_records
 from .marker_bind import normalize_path, paths_match
 from .session_reader import _kv, ledger_facts
+from .verify_coverage import CoverageRow, check_coverage
+from .verify_coverage import summary as coverage_summary
 
 MAX_FINDINGS = 200
 _EVIDENCE_CHARS = 240
@@ -69,6 +73,7 @@ SEVERITY = {
     "CONSTRAINT_CONFLICT": "warning",
     "CONTRACT_RULE_VIOLATION": "error",
     "CONTRACT_MISSING_AT_BASE": "error",
+    "CITED_TEST_MISSING": "warning",
     "EVIDENCE_UNAVAILABLE": "error",
     "LEDGER_UNAVAILABLE": "error",
     "LEDGER_TAMPERED": "error",
@@ -93,6 +98,17 @@ _MARKER_LABEL = {
 }
 
 _INLINE_CODE = re.compile(r"`[^`]*`")
+# A test named in the PR body that the head tree does not contain. Inline
+# code outside fences, plus pytest node ids (``::test_x``) anywhere, so a
+# pasted run counts. A line that says the test was removed is a dismissal,
+# not a claim that it exists.
+_CITED_TEST = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.|::))?(test_[A-Za-z0-9_]{3,})(?:\(\))?$")
+_NODE_TEST = re.compile(r"::(test_[A-Za-z0-9_]{3,})(?![A-Za-z0-9_])")
+_REMOVED_TEST = re.compile(
+    r"(?i)\b(?:remov(?:e|ed|es|ing)|delet(?:e|ed|es|ing)|drop(?:s|ped|ping)?|"
+    r"renam(?:e|ed|es|ing)|retir(?:e|ed|es|ing)|replac(?:e|ed|es|ing))\b")
+_CITED_TEST_CAP = 50
 _MARKER_LINE = re.compile(
     r"(?i)^(?:[-*•>]\s*)*(?:\*{1,2}|_{1,2})?"
     r"(decision|constraint|rejected|dead end|supersedes)"
@@ -208,6 +224,7 @@ class VerifyReport:
     contract: str | None
     dropped: int
     contract_source: str | None = None
+    coverage: tuple[CoverageRow, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -215,6 +232,9 @@ class VerifyReport:
             "blocking": list(self.blocking),
             "contract": self.contract,
             **({"contract_source": self.contract_source} if self.contract_source else {}),
+            **({"coverage": [row.to_dict() for row in self.coverage],
+                "coverage_summary": coverage_summary(self.coverage)}
+               if self.coverage else {}),
             "dropped": self.dropped,
             "exit_code": self.exit_code,
             "findings": [row.to_dict() for row in self.findings],
@@ -290,6 +310,7 @@ def verify(
     ci: bool = False,
     local_uncommitted: bool = False,
     evidence_json: str | os.PathLike[str] | None = None,
+    coverage: bool = False,
 ) -> VerifyReport:
     """Verify ``range_spec`` (``A..B`` or ``A...B``) against the ledger and contract.
 
@@ -300,6 +321,10 @@ def verify(
     same tree, or a commit that introduces the same patch against the
     named base. A different patch still mismatches. Findings are sorted
     by ``(code, location, fact_id, message)``.
+
+    ``coverage=True`` adds a section naming each check, whether it had
+    the inputs it needs, and why it was skipped. It is off by default so
+    reports without it keep their earlier bytes.
     """
     if max_findings < 1:
         raise VerifyError("max_findings must be >= 1")
@@ -319,7 +344,7 @@ def verify(
         return _report(
             range_spec, root, git, base, head, governance, blocking,
             ledger, problem, ledger_dir, ci, pr_body, pr_body_label,
-            max_findings, evidence_json, cleanup)
+            max_findings, evidence_json, cleanup, coverage)
     finally:
         if cleanup is not None:
             shutil.rmtree(os.fspath(cleanup), ignore_errors=True)
@@ -342,6 +367,7 @@ def _report(
     max_findings: int,
     evidence_json: str | os.PathLike[str] | None,
     committed_base: Path | None,
+    want_coverage: bool = False,
 ) -> VerifyReport:
     """Findings for one range. ``problem`` is empty or a ledger gap."""
     if problem == "unreadable" and not ci and ledger_dir is None:
@@ -353,7 +379,8 @@ def _report(
     trees = {effective_base: git.tree(effective_base), head: git.tree(head)}
     findings = _all_findings(
         git, root, base, head, effective_base, commits, changed, trees,
-        facts, problem, ledger, governance.contract, pr_body, pr_label)
+        facts, problem, ledger, governance.contract, pr_body, pr_label,
+        ledger_sidecar=_ledger_sidecar(repo_ledger_path(root, ledger_dir)))
     if ci and governance.contract and governance.contract.required_checks:
         findings = [row for row in findings if row.code not in {
             "UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING",
@@ -376,9 +403,33 @@ def _report(
         findings.append(_finding(
             "CONTRACT_MISSING_AT_BASE", governance.missing,
             "contract is absent at the base and head commits", "missing", None))
+    coverage: tuple[CoverageRow, ...] = ()
+    if want_coverage:
+        selected = repo_ledger_path(root, ledger_dir) or DEFAULT_REPO_LEDGER
+        prefixes = sorted({DEFAULT_REPO_LEDGER.rstrip("/") + "/",
+                           selected.rstrip("/") + "/"})
+        coverage = check_coverage(
+            facts=facts,
+            problem=problem,
+            marker_kinds=[row.kind for row in _collect_markers(commits, pr_body, pr_label)],
+            contract=governance.contract,
+            pr_body=pr_body,
+            ci=ci,
+            committed_ledger=any(
+                path.startswith(prefix) for tree in trees.values() for path in tree
+                for prefix in prefixes),
+            implicit_governance=bool(governance.implicit),
+            attestation_tokens=len(_attestation_tokens(pr_body, governance.contract))
+            if pr_body is not None else 0,
+            test_claim=pr_body is not None and _has_test_claim(pr_body),
+            cited_names=len(cited_test_names(pr_body)) if pr_body is not None else 0,
+            live_identifiers=sum(
+                len(_identifiers("\n".join(fact.texts))) for fact in facts if fact.live),
+            milestone_commits=_milestone_candidates(governance.contract, commits),
+        )
     return _pack(
         range_spec, base, head, findings, blocking, pr_body, governance.contract,
-        max_findings, implicit, ratified, governance.source)
+        max_findings, implicit, ratified, governance.source, coverage)
 
 
 def _committed_integrity_findings(
@@ -505,6 +556,7 @@ def _all_findings(
     loaded: TaskContract | None,
     pr_body: str | None,
     pr_label: str,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     blobs = _BlobCache(git)
     findings: list[Finding] = []
@@ -521,8 +573,15 @@ def _all_findings(
     findings.extend(_scoped_paths(facts, commits, git))
     findings.extend(_conflicts(marked, facts, readable, changed, root))
     findings.extend(_body_findings(
-        pr_body, pr_label, loaded, head, git, base, changed, blobs))
+        pr_body, pr_label, loaded, head, git, base, changed, blobs, ledger_sidecar))
     return findings
+
+
+def _ledger_sidecar(selected: str | None) -> str | None:
+    """Repository path of the selected ledger's lock sidecar, if inside the repo."""
+    if not selected or selected == ".":
+        return None
+    return selected.rstrip("/") + SIDECAR_SUFFIX
 
 
 def _body_findings(
@@ -534,6 +593,7 @@ def _body_findings(
     base: str,
     changed: list[str],
     blobs: _BlobCache,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     if pr_body is None and loaded is not None:
@@ -542,7 +602,7 @@ def _body_findings(
         findings.extend(_present_body(
             pr_body, pr_label, loaded, head, git, base))
     if loaded is not None:
-        findings.extend(_contract_rules(loaded, changed, blobs, base, head))
+        findings.extend(_contract_rules(loaded, changed, blobs, base, head, ledger_sidecar))
         findings.extend(_version_pins(loaded, changed, blobs, head))
         findings.extend(_one_way_paths(loaded, changed))
     return findings
@@ -576,6 +636,8 @@ def _present_body(
     rows: list[Finding] = []
     rows.extend(_attestation(pr_body, head, loaded, pr_label, git, base))
     rows.extend(_claims(pr_body, loaded, pr_label))
+    if loaded is not None and loaded.check_cited_tests:
+        rows.extend(_cited_tests(pr_body, pr_label, head, git))
     if loaded is not None and loaded.require_verifier_evidence:
         rows.extend(_verifier_evidence(pr_body, head, loaded, pr_label))
     return rows
@@ -593,6 +655,7 @@ def _pack(
     implicit: frozenset[str],
     ratified: bool,
     contract_source: str | None,
+    coverage: tuple[CoverageRow, ...] = (),
 ) -> VerifyReport:
     ordered = _dedupe_sort(findings)
     milestone = loaded is not None and loaded.require_milestone_capture
@@ -614,6 +677,7 @@ def _pack(
         contract=loaded.name if loaded is not None else None,
         dropped=dropped,
         contract_source=contract_source,
+        coverage=coverage,
     )
 
 
@@ -679,6 +743,17 @@ def _scoped_paths(
     return findings
 
 
+def _milestone_candidates(
+    loaded: TaskContract | None,
+    commits: Sequence[tuple[str, str]],
+) -> int:
+    """Commits whose message matches the milestone pattern (coverage input)."""
+    if loaded is None or not loaded.require_milestone_capture:
+        return 0
+    compiled = compile_milestone(loaded.milestone_pattern)
+    return sum(1 for _, message in commits if compiled.search(unfenced(message)))
+
+
 def _milestone_rows(
     loaded: TaskContract | None,
     commits: Sequence[tuple[str, str]],
@@ -714,8 +789,11 @@ def render_markdown(report: VerifyReport) -> str:
         f"dropped: {report.dropped}",
         "blocking: " + (", ".join(report.blocking) if report.blocking else "-"),
         f"findings: {len(report.findings)}",
-        "",
     ]
+    if report.coverage:
+        counts = coverage_summary(report.coverage)
+        lines.append(f"checks_ran: {counts['ran']} of {counts['total']}")
+    lines.append("")
     if report.contract_source:
         lines.insert(5, f"contract_source: {report.contract_source}")
     for row in report.findings:
@@ -724,6 +802,12 @@ def render_markdown(report: VerifyReport) -> str:
             f"fact {row.fact_id or '-'}")
         lines.append(f"  message: {row.message}")
         lines.append(f"  evidence: {row.evidence}")
+    if report.coverage:
+        lines.append("")
+        lines.append("## What was checked")
+        lines.append("")
+        for cov in report.coverage:
+            lines.append(f"- {cov.check}: {cov.status} ({cov.detail})")
     lines.append("")
     return "\n".join(lines)
 
@@ -758,6 +842,7 @@ def run_cli(args: argparse.Namespace) -> int:
             ci=bool(getattr(args, "ci", False)),
             local_uncommitted=bool(getattr(args, "local_uncommitted", False)),
             evidence_json=getattr(args, "evidence_json", None),
+            coverage=bool(getattr(args, "coverage", False)),
         )
         text = render_markdown(report) if args.format == "md" else render_json(report)
         sys.stdout.buffer.write(text.encode("utf-8"))
@@ -1608,6 +1693,29 @@ def _ledger_file_changed(
     return rel in set(changed)
 
 
+def _attestation_tokens(pr_body: str, contract: TaskContract | None) -> list[str]:
+    """Stated SHA tokens in the body, in first-seen order."""
+    compiled: list[re.Pattern[str]] = list(_DEFAULT_SHA)
+    if contract is not None:
+        for raw_pattern in contract.attestation_sha_patterns:
+            compiled.append(re.compile(raw_pattern))
+    found: list[str] = []
+    seen: set[str] = set()
+    for compiled_pattern in compiled:
+        for match in compiled_pattern.finditer(pr_body):
+            token = match.group(1).strip().lower()
+            if token not in seen:
+                seen.add(token)
+                found.append(token)
+    return found
+
+
+def _has_test_claim(pr_body: str) -> bool:
+    """True when the body has a green-test claim or a not-run admission."""
+    visible = _unfenced(pr_body)
+    return _GREEN_CLAIM.search(visible) is not None or _NOT_RUN.search(visible) is not None
+
+
 def _attestation(
     pr_body: str,
     head: str,
@@ -1633,18 +1741,7 @@ def _attestation(
     resolve, and is not a prefix of ``head``, does not match. Missing
     text when the contract requires a SHA does not match.
     """
-    compiled: list[re.Pattern[str]] = list(_DEFAULT_SHA)
-    if contract is not None:
-        for raw_pattern in contract.attestation_sha_patterns:
-            compiled.append(re.compile(raw_pattern))
-    found: list[str] = []
-    seen: set[str] = set()
-    for compiled_pattern in compiled:
-        for match in compiled_pattern.finditer(pr_body):
-            token = match.group(1).strip().lower()
-            if token not in seen:
-                seen.add(token)
-                found.append(token)
+    found = _attestation_tokens(pr_body, contract)
     rows: list[Finding] = []
     if contract is not None and contract.require_attestation_sha and not found:
         rows.append(_finding(
@@ -1780,12 +1877,54 @@ def _claims(
     return []
 
 
+def cited_test_names(pr_body: str) -> list[str]:
+    """Test names the body presents as present: sorted, unique, capped.
+
+    Inline code spans outside fenced blocks whose whole text is a test name
+    (``test_x``, ``Class.test_x``, ``Class::test_x``, ``test_x()``), and
+    pytest node ids (``::test_x``) anywhere, fenced output included.
+    A name whose line says it was removed, deleted, dropped, renamed,
+    retired or replaced is skipped.
+    """
+    text = pr_body.replace("\r\n", "\n").replace("\r", "\n")
+    names: set[str] = set()
+    for line in _unfenced(text).split("\n"):
+        if _REMOVED_TEST.search(line):
+            continue
+        for span in _INLINE_CODE.findall(line):
+            whole = _CITED_TEST.match(span.strip("`").strip())
+            if whole:
+                names.add(whole.group(1))
+    for line in text.split("\n"):
+        if _REMOVED_TEST.search(line):
+            continue
+        names.update(_NODE_TEST.findall(line))
+    return sorted(names)[:_CITED_TEST_CAP]
+
+
+def _cited_tests(pr_body: str, label: str, head: str, git: GitRepo) -> list[Finding]:
+    """A cited name is present when the head has it in a file's text or as
+    a file stem (``tests/test_x.py`` for a cited module ``test_x``)."""
+    names = cited_test_names(pr_body)
+    if not names:
+        return []
+    stems = {posixpath.splitext(posixpath.basename(path))[0] for path in git.tree(head)}
+    return [
+        _finding("CITED_TEST_MISSING", label,
+                 "PR body names a test that the head commit does not contain",
+                 name, None)
+        for name in names
+        if name not in stems and not git.contains(head, name)
+    ]
+
+
 def _contract_rules(
     contract: TaskContract,
     changed: Sequence[str],
     blobs: _BlobCache,
     base: str,
     head: str,
+    ledger_sidecar: str | None = None,
 ) -> list[Finding]:
     rows: list[Finding] = []
     for path in changed:
@@ -1795,7 +1934,11 @@ def _contract_rules(
                     "CONTRACT_RULE_VIOLATION", path,
                     "changed file matches a forbidden path",
                     f"forbidden_paths:{pattern}", None))
-        if contract.allowed_paths and not any(
+        # The selected ledger's lock sidecar sits beside the ledger
+        # directory, so ``git add -A`` stages it with an honest checkpoint.
+        # It holds no work; scope rules skip that one exact path, and
+        # forbidden_paths still apply. Any other *.ctxpack.lock is ordinary.
+        if contract.allowed_paths and path != ledger_sidecar and not any(
                 _glob_match(path, pattern) for pattern in contract.allowed_paths):
             rows.append(_finding(
                 "CONTRACT_RULE_VIOLATION", path,

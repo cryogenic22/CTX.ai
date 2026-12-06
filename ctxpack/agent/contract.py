@@ -23,6 +23,7 @@ class ContractError(ValueError):
 # only these; an unknown code is a contract error, not a silent no-op.
 FINDING_CODES = frozenset({
     "ATTESTATION_SHA_MISMATCH",
+    "CITED_TEST_MISSING",
     "CONSTRAINT_CONFLICT",
     "CONTRACT_RULE_VIOLATION",
     "CONTRACT_MISSING_AT_BASE",
@@ -44,6 +45,7 @@ _CONTRACT_KEYS = frozenset({
     "allowed_paths",
     "attestation_sha_patterns",
     "blocking_codes",
+    "check_cited_tests",
     "flag_off_invariants",
     "forbidden_paths",
     "forbidden_vocabulary",
@@ -92,7 +94,9 @@ class TaskContract:
     ``require_milestone_capture`` flags a milestone commit that changes
     non-doc code and has no ``Decision:``, ``Rejected:``, or
     ``Supersedes:`` line. ``milestone_pattern`` replaces the built-in
-    ``Milestone:`` line when it is non-empty.
+    ``Milestone:`` line when it is non-empty. ``check_cited_tests`` turns
+    on ``CITED_TEST_MISSING``; it is off by default because its precision
+    on real pull-request bodies is not yet measured.
     """
 
     name: str
@@ -115,6 +119,7 @@ class TaskContract:
     milestone_pattern: str = ""
     ratifiers_file: str = ""
     required_checks: tuple[RequiredCheck, ...] = ()
+    check_cited_tests: bool = False
 
     @staticmethod
     def from_mapping(data: Mapping[str, Any]) -> "TaskContract":
@@ -157,6 +162,8 @@ class TaskContract:
             ratifiers_file=_ratifiers_path(data.get("ratifiers_file", "")),
             required_checks=_required_checks(data.get("required_checks", [])),
             **_milestone_fields(data),
+            check_cited_tests=_bool(
+                data.get("check_cited_tests", False), "check_cited_tests"),
         )
 
 

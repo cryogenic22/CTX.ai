@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `ctxpack verify --coverage` adds a `What was checked` section listing every check, whether it ran, and which input was missing when it was skipped (no ledger, no `Decision:` lines, no contract field, no PR body, no `verified-sha` line, no test claim, no identifiers in live facts, no milestone commit, no `--ci`). A check counts as run only when its input exists, or when the contract requires that input and its absence is reported. Off by default; existing report bytes are unchanged.
+- `CITED_TEST_MISSING` (warning, opt-in): with `check_cited_tests: true` in the contract, verify reports a PR body that names a test the head commit does not contain. Off by default. In a history replay on a private downstream repository it fired on 2 of 11 labelled problem PRs and none of 39 clean ones (in-sample). On 100 held-out PRs the pre-registered rule fired once, a false alarm on a cited test module; module stems now count as present, so that held-out set is no longer clean. Review probes found it false-fires on 3 of 5 honest bodies (a test promised in a follow-up, a moved test, a test in another repository) and misses 6 of 6 seeded false claims (a name present only in a code comment, a name without backticks, a claim on a line that says "Replaced").
+
+### Fixed
+- The selected ledger's own lock sidecar (`<ledger>.ctxpack.lock`, staged by `git add -A` after an honest checkpoint) no longer counts as outside `allowed_paths`. Any other file ending in `.ctxpack.lock` is checked as usual, and `forbidden_paths` still apply to the sidecar.
+
 ### Changed
 - `.github/workflows/ctx-verify.yml` installs the published 1.4.0 wheel from the v1.4.0 GitHub Release, checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
 
