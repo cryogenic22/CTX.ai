@@ -2311,3 +2311,13 @@ or untracked document state belongs in the release manifest by implication.
 - **Byte pins:** `test_1d_no_contract_keeps_1_3_0_bytes`, `test_governance_report_hash_seed_and_os_byte_pin` and `test_inactive_matches_base_bytes` pass without edits.
 - **Risks:** `check_cited_tests` adds a contract key, so a contract that sets it cannot be read by 1.4.0 or older. `--coverage` helps only where a workflow passes it.
 - **Open reviewer questions:** (1) Should `ctx-verify.yml` pass `--coverage` once released? (2) Is `check_cited_tests` the right name for the opt-in?
+
+### 2026-12-06 — Claude Code — portable hooks and the CTX-off line (Stage 0.3)
+
+- **Branch:** `claude/ctx-portable-hooks` off `main` `dfc31ad`. Report-only: no contract or workflow change.
+- **What changed:** this repository's `.claude/settings.json` hooks are `python3 -P -m ctxpack.cli.main hook <event> || true`; SessionStart ends `|| echo '<one line>'` instead, so a session whose `python3` cannot start the hook says CTX is off. `.mcp.json` uses `python3`. `onboard --check` accepts that portable form (bare `python`, `python3` or `python3.N`, `-P`, and only `true` or a single-quoted echo after `||`) and still launches it to compare the imported ctxpack. The MCP server prints one line and exits 1 without the `mcp` extra (was a `NameError`); imported, it raises `ImportError` with the same text.
+- **Red on parent:** `tests/test_portable_hooks.py` on `dfc31ad`: 25 failed, 3 passed. The 3 are regression pins (the hook runs and banks a row when ctxpack is present; the absolute-path form still passes the check).
+- **Tests:** `python -m pytest tests/test_portable_hooks.py -q` 28 passed; touched area (onboard, static defects, redaction, MCP smoke, hook failures, Cursor hooks) 148 passed, 1 skipped. Full non-slow suite: see the PR.
+- **Not tested in a real Claude Code session.** The committed commands were run through bash in a cloud container with Claude Code-shaped payloads: system `python3` without ctxpack printed the warning and exited 0; a `python3` with ctxpack banked one row from a synthetic transcript.
+- **Risks:** `onboard` still writes the absolute-path form, so re-running it here reverts these hooks (`onboard --portable` is a later item). Windows is untested (the shell tests skip there), and where only `python` exists the hooks stay off and say so.
+- **Open reviewer questions:** (1) Should a real cloud session on this branch be run to bank a row? It is a paid run, so it waits for a go. (2) Should SessionStart also emit a user-visible `systemMessage` rather than a plain line?
