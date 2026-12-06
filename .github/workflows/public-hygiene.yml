@@ -58,9 +58,17 @@ jobs:
           echo "gate loaded from ${ref}"
 
       - name: Write pull request description
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s\n' "${PR_BODY}" > /tmp/pr_body.md
+        # Read from the event payload, not through `env:`: Actions prints a
+        # step's env values in the log, which would repeat a leak in the
+        # description even after the author removed it.
+        run: |
+          python3 -I -c '
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              body = json.load(event)["pull_request"].get("body") or ""
+          with open("/tmp/pr_body.md", "w", encoding="utf-8") as out:
+              out.write(body + "\n")
+          '
 
       - name: Scan what this pull request adds
         env:

@@ -289,3 +289,13 @@ def test_committed_names_file_is_hashes_only_and_not_empty():
 def test_hash_name_prints_the_digest_and_nothing_else(capsys):
     assert gate_main(["--hash-name", "  " + FAKE_NAME.upper() + " "]) == 0
     assert capsys.readouterr().out.strip() == private_name_hash(FAKE_NAME)
+
+
+def test_workflow_never_puts_the_pr_description_in_env():
+    """Actions prints a step's ``env:`` values in the public log, so a
+    description passed that way would repeat a leak there. The workflow
+    must read it from the event payload file instead."""
+    workflow = (REPO / ".github" / "workflows" / "public-hygiene.yml").read_text(
+        encoding="utf-8")
+    assert "pull_request.body }}" not in workflow
+    assert "GITHUB_EVENT_PATH" in workflow
