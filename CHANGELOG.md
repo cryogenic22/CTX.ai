@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file.
 - The selected ledger's own lock sidecar (`<ledger>.ctxpack.lock`, staged by `git add -A` after an honest checkpoint) no longer counts as outside `allowed_paths`. Any other file ending in `.ctxpack.lock` is checked as usual, and `forbidden_paths` still apply to the sidecar.
 
 ### Changed
+- `ctxpack verify` labels a one-way row that a valid `one-way-ack:` waives as severity `acknowledged` instead of `error`. The row stays in the report, and the test is the same one the waiver uses, so the label never claims more than the waiver grants. Unacknowledged rows and implicit governance paths keep severity `error`. Codes and blocking are unchanged.
+- `ATTESTATION_SHA_MISMATCH` for a stated SHA that is an earlier commit in the range now reads `attestation SHA names an earlier commit on this branch; stale, recheck`. The code, severity, evidence and blocking are unchanged. Other mismatches keep the existing message.
 - `.github/workflows/ctx-verify.yml` installs the published 1.4.0 wheel from the v1.4.0 GitHub Release, checks sha256 `280aeb7ea571533ba6afd1f48acc7f68b3188b4bc2a0d9038d5069331d37fc19`, and passes `--ci`. `.ctx/contract.json` `blocking_codes` includes `LEDGER_UNAVAILABLE`. `SUPERSEDED_REASSERTED` stays non-blocking.
 
 ## [1.4.0] - 2026-12-05
