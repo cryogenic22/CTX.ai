@@ -184,6 +184,13 @@ GitHub sets `GITHUB_REPOSITORY` on hosted runners. Without `--ci`, or when
 the field is absent or empty, verify uses its existing prose rules and
 makes no API requests. Older ctxpack versions reject `required_checks`.
 
+Under `--ci`, a base contract that sets `require_verifier_evidence: true`
+without `required_checks` fails closed. A prose `verifier:` line is not
+evidence in CI mode, and there is no job to confirm it against, so verify
+emits `EVIDENCE_UNAVAILABLE` with evidence `required_checks not set`, which
+blocks. It makes no API request. Before this change that configuration
+accepted the prose line under `--ci`. Without `--ci` it still does.
+
 ### Workflow snippet for rollout R2
 
 In the workflow that owns `ci-required`, add a downstream verify job after
@@ -207,6 +214,12 @@ verify-evidence:
         HEAD: ${{ github.event.pull_request.head.sha }}
       run: ctxpack verify --ci --range "$BASE...$HEAD" --contract .ctx/contract.json
 ```
+
+A verify job kept in its own workflow file cannot use `needs:` on a job in
+another file. To keep its re-run on PR body edits, it can instead wait until
+every run of the CI workflow for the head SHA has finished, then call verify.
+This repository's `.github/workflows/ctx-verify.yml` does that, with a time
+limit after which verify runs anyway and reports the job as not passed.
 
 ## Verifier evidence
 
