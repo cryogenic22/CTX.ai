@@ -46,6 +46,25 @@ owner — do not edit it.** The invariants most likely to bite a reviewer/editor
 - Retracted metric claims (26x cost, 93% retention) must not reappear; current
   numbers live in `paper/status-and-value-v0.5.md`.
 
+## Public repository hygiene
+
+CTX.ai is public. Nothing you add (code, tests, docs, ledger files under
+`.claude/ctx/` and `.ctx/`, commit messages, PR descriptions) may contain:
+
+- a local path that names a real user (a Linux or macOS home directory, a
+  Windows user profile) or root's home;
+- a Claude Code scratch path, a session link or a session id, including a
+  `Claude-Session:` commit trailer;
+- the name or details of a private repository or project.
+
+The `public-hygiene` check (`.github/workflows/public-hygiene.yml`, running
+`scripts/check_public_hygiene.py` from the base commit) scans only what a pull
+request adds and fails on these. It never echoes the matched text. Private
+names are kept only as sha256 hashes in `.github/public-hygiene-names.sha256`;
+print a new one with `python scripts/check_public_hygiene.py --hash-name
+"<name>"`. For a home path in synthetic test data, use an allowlisted
+fictional user such as `dev`.
+
 ## Tests
 
 `python -m pytest tests/ -q` (full suite is slow — scope to touched files

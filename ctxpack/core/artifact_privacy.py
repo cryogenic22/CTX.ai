@@ -20,11 +20,12 @@ URL's own `/home/` segment is not a filesystem path); drive-letter,
 backslash-UNC, `file://`, and owner-identity are checked on the RAW
 string, URLs included, so nothing can be smuggled inside a URL.
 
-Stdlib only (core rule): just ``re``.
+Stdlib only (core rule): ``re`` and ``hashlib``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 # Owner identity + machine temp roots — checked on the raw lowercased
@@ -102,3 +103,97 @@ def is_safe_identity(name: str) -> bool:
     if any(c in name for c in "/\\") or ":" in name:
         return False
     return not scan_artifact_string(name)
+
+
+# ── Public-repository hygiene: lines added to a public repository ──
+#
+# A narrower check than ``scan_artifact_string``. That matcher treats
+# every absolute path as a leak, which suits a published artifact but
+# not a code diff: on this repository's history its drive-letter, UNC
+# and generic POSIX categories fired on ordinary code (``b"class C:\n"``,
+# ``b'\\n---\\n'``, ``/tmp/...``). This check looks only for text that
+# ties a line to a person, a machine or a session: a home directory with
+# a real user name, root's home, a Claude Code scratch path, a session
+# link or id, or a private name given by its hash. Each pattern is
+# written so that its own source line cannot match it.
+
+# Users deliberately authored into synthetic fixtures (the E-6A list in
+# tests/test_fixture_privacy.py) plus the GitHub Actions runner's home.
+# Adding a name here is a review-visible act.
+FICTIONAL_HOME_USERS = frozenset({"dev", "müller", "zoë", "runner"})
+
+_HOME_USER_RE = re.compile(
+    r"[\\/](?:users|home)[\\/]+([^\\/\s\"'`|>]+)", re.IGNORECASE)
+# Route parameters, placeholders and variables, never a real user name:
+# ``/users/{uid}``, ``/home/<user>``, ``/home/$USER``, ``%USERNAME%``.
+_PLACEHOLDER_START = "{<$%"
+_ROOT_HOME_RE = re.compile(r"(?:^|[^\w.~-])/root[\\/]")
+_SCRATCH_RE = re.compile(r"/tmp/claude-[0-9]+[\\/]")
+_SESSION_URL_RE = re.compile(
+    r"claude\.ai/(?:code/session_|chat/|share/|project/)"
+    r"|chatgpt\.com/(?:c|share|codex)/", re.IGNORECASE)
+_SESSION_ID_RE = re.compile(r"\b(?:session|cse)_01[0-9A-Za-z]{20,}\b")
+_NAME_TOKEN_RE = re.compile(r"[^\W_](?:[\w-]*[^\W_])?")
+
+PUBLIC_HOME_PATH = "home-directory path"
+PUBLIC_ROOT_HOME = "root home path"
+PUBLIC_SCRATCH = "session scratch path"
+PUBLIC_SESSION_URL = "session link"
+PUBLIC_SESSION_ID = "session id"
+PUBLIC_PRIVATE_NAME = "private name"
+
+
+def private_name_hash(name: str) -> str:
+    """sha256 hex of ``name`` stripped and lowercased: the only form in
+    which a private name is ever stored."""
+    return hashlib.sha256(name.strip().lower().encode("utf-8")).hexdigest()
+
+
+_NAME_PART_RE = re.compile(r"[^\W_]+")
+_MAX_NAME_PARTS = 8
+
+
+def _name_candidates(text: str) -> "set[str]":
+    """Each word, every contiguous run of its hyphen/underscore parts with
+    the original separators (``acme-widget-api`` inside
+    ``acme-widget-api-notes``), and adjacent word pairs."""
+    words = _NAME_TOKEN_RE.findall(text.lower())
+    found = set(words)
+    for word in words:
+        parts = list(_NAME_PART_RE.finditer(word))[:_MAX_NAME_PARTS]
+        for i, first in enumerate(parts):
+            for last in parts[i:]:
+                found.add(word[first.start():last.end()])
+    found.update(f"{a} {b}" for a, b in zip(words, words[1:]))
+    return found
+
+
+def scan_public_line(
+    text: str, private_hashes: "frozenset[str] | set[str]" = frozenset(),
+) -> "list[tuple[str, int]]":
+    """``[(category, column), …]`` for one line bound for a public
+    repository; empty = clean. Columns are 1-based. The matched text is
+    never returned, so a report can name a leak without repeating it."""
+    found: "list[tuple[str, int]]" = []
+    masked = _HTTP_URL_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
+    for match in _HOME_USER_RE.finditer(masked):
+        user = match.group(1)
+        if user[0] in _PLACEHOLDER_START:
+            continue
+        if user.lower() in FICTIONAL_HOME_USERS:
+            continue
+        found.append((PUBLIC_HOME_PATH, match.start() + 1))
+    for category, rx in (
+        (PUBLIC_ROOT_HOME, _ROOT_HOME_RE),
+        (PUBLIC_SCRATCH, _SCRATCH_RE),
+        (PUBLIC_SESSION_URL, _SESSION_URL_RE),
+        (PUBLIC_SESSION_ID, _SESSION_ID_RE),
+    ):
+        for match in rx.finditer(text):
+            found.append((category, match.start() + 1))
+    if private_hashes:
+        for candidate in sorted(_name_candidates(text)):
+            if private_name_hash(candidate) in private_hashes:
+                column = text.lower().find(candidate.split(" ")[0])
+                found.append((PUBLIC_PRIVATE_NAME, column + 1))
+    return sorted(set(found), key=lambda row: (row[1], row[0]))

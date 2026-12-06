@@ -1,0 +1,10 @@
+# Private names that must not appear in public CTX.ai, as sha256 hex of the
+# stripped, lowercased name: one digest per line, never the name itself.
+# Read by scripts/check_public_hygiene.py from the base commit of each pull
+# request. To add a name, print its digest with
+#   python scripts/check_public_hygiene.py --hash-name "<name>"
+# and add that line here. A hash hides a name from a casual reader, not
+# from someone who guesses it.
+3923de35835d923f9b426860209f6eeea214bdb1fff15e554ea6d0d667fa0a58
+64af581f47c5f4ad768a4ef199edeaba46ad23e53e82950e6b556e8cda055627
+f538e51b91d3995cb425e433d71bcd0f3c68736d24b06d7036158c2df0833a46
