@@ -26,6 +26,7 @@ Stdlib only (core rule): ``re`` and ``hashlib``.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 
 # Owner identity + machine temp roots — checked on the raw lowercased
@@ -114,8 +115,8 @@ def is_safe_identity(name: str) -> bool:
 # ``b'\\n---\\n'``, ``/tmp/...``). This check looks only for text that
 # ties a line to a person, a machine or a session: a home directory with
 # a real user name, root's home, a Claude Code scratch path, a session
-# link or id, or a private name given by its hash. Each pattern is
-# written so that its own source line cannot match it.
+# link or id, or a private name given by its keyed hash. Each pattern
+# is written so that its own source line cannot match it.
 
 # Users deliberately authored into synthetic fixtures (the E-6A list in
 # tests/test_fixture_privacy.py) plus the GitHub Actions runner's home.
@@ -143,10 +144,18 @@ PUBLIC_SESSION_ID = "session id"
 PUBLIC_PRIVATE_NAME = "private name"
 
 
-def private_name_hash(name: str) -> str:
-    """sha256 hex of ``name`` stripped and lowercased: the only form in
-    which a private name is ever stored."""
-    return hashlib.sha256(name.strip().lower().encode("utf-8")).hexdigest()
+NAME_HASH_PREFIX = "hmac-sha256:"
+
+
+def private_name_hash(name: str, key: bytes) -> str:
+    """``hmac-sha256:<hex>`` of ``name`` stripped and lowercased, keyed by
+    ``key``: the only form in which a private name is ever stored. A plain
+    hash of a short name can be confirmed by guessing; a keyed one cannot
+    be checked by anyone who lacks the key."""
+    if not key:
+        raise ValueError("private_name_hash needs a non-empty key")
+    digest = hmac.new(key, name.strip().lower().encode("utf-8"), hashlib.sha256)
+    return NAME_HASH_PREFIX + digest.hexdigest()
 
 
 _NAME_PART_RE = re.compile(r"[^\W_]+")
@@ -170,10 +179,17 @@ def _name_candidates(text: str) -> "set[str]":
 
 def scan_public_line(
     text: str, private_hashes: "frozenset[str] | set[str]" = frozenset(),
+    name_key: bytes = b"",
 ) -> "list[tuple[str, int]]":
     """``[(category, column), …]`` for one line bound for a public
     repository; empty = clean. Columns are 1-based. The matched text is
-    never returned, so a report can name a leak without repeating it."""
+    never returned, so a report can name a leak without repeating it.
+
+    ``private_hashes`` are ``private_name_hash`` values made with
+    ``name_key``. Hashes without a key are an error, never a silent skip:
+    a caller that cannot run the name check must say so itself."""
+    if private_hashes and not name_key:
+        raise ValueError("private_hashes given without name_key")
     found: "list[tuple[str, int]]" = []
     masked = _HTTP_URL_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
     for match in _HOME_USER_RE.finditer(masked):
@@ -193,7 +209,7 @@ def scan_public_line(
             found.append((category, match.start() + 1))
     if private_hashes:
         for candidate in sorted(_name_candidates(text)):
-            if private_name_hash(candidate) in private_hashes:
+            if private_name_hash(candidate, name_key) in private_hashes:
                 column = text.lower().find(candidate.split(" ")[0])
                 found.append((PUBLIC_PRIVATE_NAME, column + 1))
     return sorted(set(found), key=lambda row: (row[1], row[0]))
