@@ -135,7 +135,12 @@ def test_missing_token_does_not_open_socket(tmp_path, monkeypatch, actions):
     assert _codes(_invoke(repo, base, head, actions=actions), 1) == {"EVIDENCE_UNAVAILABLE"}
 
 
-@pytest.mark.parametrize("required", [True, False], ids=["2F", "2G"])
+# 2G (``--ci`` with ``require_verifier_evidence`` and no ``required_checks``)
+# used to pin exit 0 and the baseline bytes here, as compatibility for
+# rollout R1. That configuration now fails closed under ``--ci``: see
+# ``test_2g_ci_without_required_checks_fails_closed``. The re-pin was
+# approved by the reviewer as a deliberate behaviour change.
+@pytest.mark.parametrize("required", [True], ids=["2F"])
 def test_inactive_matches_base_bytes(tmp_path, monkeypatch, required):
     repo, base, head = _repo(tmp_path, required)
     args = ["--pr-body", "body.md"]
@@ -292,3 +297,90 @@ def test_recorded_evidence_compatible_outside_actions_ci(tmp_path, actions, ci, 
                    path.name, actions=actions, ci=ci)
     assert _codes(proc, 0) == set()
     assert hashlib.sha256(proc.stdout).hexdigest() == baseline
+
+
+NEW_2G_SHA256 = "66bdcf92358536d3906298fce036d61d5eda3bfd1f6bbbfb33d494db31a13c9a"
+
+
+def test_2g_ci_without_required_checks_fails_closed(tmp_path, monkeypatch):
+    """Fix: under --ci, required verifier evidence with no required_checks blocks.
+
+    A prose ``verifier:`` line is not evidence in CI mode. The finding is
+    EVIDENCE_UNAVAILABLE, it blocks, and no evidence is fetched or loaded.
+    """
+    repo, base, head = _repo(tmp_path, required=False)
+    proc = _invoke(repo, base, head, "--pr-body", "body.md")
+    assert _codes(proc, 1) == {"EVIDENCE_UNAVAILABLE"}
+    report = json.loads(proc.stdout)
+    assert [(row["code"], row["location"], row["evidence"]) for row in report["findings"]] == [
+        ("EVIDENCE_UNAVAILABLE", "github-actions", "required_checks not set")]
+    assert "EVIDENCE_UNAVAILABLE" in report["blocking"]
+    assert hashlib.sha256(proc.stdout).hexdigest() == NEW_2G_SHA256
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("no evidence may be loaded when required_checks is not set")
+
+    monkeypatch.setattr("ctxpack.agent.verify.load_evidence", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    api = verify(f"{base}...{head}", repo=repo, contract=CONTRACT, ci=True,
+                 pr_body=(repo / "body.md").read_text(encoding="utf-8"))
+    assert api.exit_code == 1
+    assert [(row.code, row.evidence) for row in api.findings] == [
+        ("EVIDENCE_UNAVAILABLE", "required_checks not set")]
+
+
+def test_2g_ci_without_a_body_still_fails_closed(tmp_path):
+    """Fix: the gap does not depend on what the body says."""
+    repo, base, head = _repo(tmp_path, required=False)
+    proc = _invoke(repo, base, head)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    report = json.loads(proc.stdout)
+    assert ("EVIDENCE_UNAVAILABLE", "required_checks not set") in {
+        (row["code"], row["evidence"]) for row in report["findings"]}
+    assert "EVIDENCE_UNAVAILABLE" in report["blocking"]
+
+
+def test_2g_head_contract_cannot_lift_the_requirement(tmp_path):
+    """Fix: the base contract governs, so dropping the field at head does not help."""
+    repo, base, _ = _repo(tmp_path, required=False)
+    _write(repo, CONTRACT, json.dumps({}, sort_keys=True) + "\n")
+    head = _commit(repo, "Drop the verifier requirement")
+    _write(repo, "body.md", f"verifier: make check | pass | {head}\n")
+    proc = _invoke(repo, base, head, "--pr-body", "body.md")
+    assert _codes(proc, 1) == {"EVIDENCE_UNAVAILABLE", "ONE_WAY_PATH_TOUCHED"}
+
+
+def test_2g_configuration_outside_ci_is_unchanged(tmp_path):
+    """Regression pin: without --ci the same contract keeps exit 0 and its bytes.
+
+    Passes on the parent commit. Only --ci changes.
+    """
+    repo, base, head = _repo(tmp_path, required=False)
+    proc = _invoke(repo, base, head, "--pr-body", "body.md", ci=False)
+    assert _codes(proc, 0) == set()
+    assert hashlib.sha256(proc.stdout).hexdigest() == (
+        "c3295b3e5378226fa862c07bf51a6ddb346ef0aaa4ec75b2caaba1639c34d92c")
+
+
+def test_ci_without_any_verifier_requirement_stays_quiet(tmp_path):
+    """Regression pin: a contract that asks for no verifier evidence gets no new row.
+
+    Passes on the parent commit.
+    """
+    repo, base, _ = _repo(tmp_path, required=False)
+    _write(repo, CONTRACT, json.dumps({"require_test_evidence": False}, sort_keys=True) + "\n")
+    base = _commit(repo, "Plain contract")
+    _write(repo, "src/a.py", "value = 3\n")
+    head = _commit(repo, "Update again")
+    proc = _invoke(repo, base, head)
+    assert "EVIDENCE_UNAVAILABLE" not in _codes(proc, 0)
+
+
+def test_coverage_counts_the_fail_closed_row_as_run(tmp_path):
+    """Fix: the CI evidence row says it ran when the missing field is reported."""
+    repo, base, head = _repo(tmp_path, required=False)
+    proc = _invoke(repo, base, head, "--pr-body", "body.md", "--coverage")
+    report = json.loads(proc.stdout)
+    rows = {row["check"]: row for row in report["coverage"]}
+    assert rows["ci_evidence"]["status"] == "ran"
+    assert "required_checks" in rows["ci_evidence"]["detail"]

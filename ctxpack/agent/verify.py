@@ -388,6 +388,13 @@ def _report(
         evidence = _ci_findings(governance.contract, head, evidence_json, pr_body, pr_label)
         findings.extend(evidence)
         blocking = tuple(sorted(set(blocking).union(row.code for row in evidence)))
+    elif ci and governance.contract and governance.contract.require_verifier_evidence:
+        # Under --ci a prose ``verifier:`` line is not evidence. Without
+        # required_checks there is nothing to confirm it against, so fail closed.
+        findings.append(_finding(
+            "EVIDENCE_UNAVAILABLE", "github-actions",
+            "required Actions evidence is unavailable", "required_checks not set", None))
+        blocking = tuple(sorted(set(blocking) | {"EVIDENCE_UNAVAILABLE"}))
     integrity = _committed_integrity_findings(
         git, base, head, repo_ledger_path(root, ledger_dir),
         committed_base if not problem else None)
