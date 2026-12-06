@@ -1400,7 +1400,8 @@ def test_attestation_new_commit_after_attestation_still_mismatches(
     row = _finding(report)
     assert row.code == "ATTESTATION_SHA_MISMATCH"
     assert row.evidence == attested
-    assert row.message == "attestation SHA does not match head"
+    assert row.message == (
+        "attestation SHA names an earlier commit on this branch; stale, recheck")
 
 
 def test_attestation_wrong_resolving_sha_still_mismatches(tmp_path: Path) -> None:

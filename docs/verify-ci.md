@@ -250,8 +250,12 @@ and a same-line `verified-sha:` of at least 7 hex characters that
 prefixes head. A reason on the following line does not count. Stub
 reasons do not count: angle brackets, whitespace, punctuation only
 (`-`, `.`, `--`), and the words `todo`, `tbd`, `n/a`, `na`, `none`,
-`placeholder`, and `reason`. The finding stays in the report; the
-acknowledgement removes the block.
+`placeholder`, and `reason`. The finding stays in the report with
+severity `acknowledged` in place of `error`; the acknowledgement removes
+the block. Rows without a valid acknowledgement keep severity `error`.
+Implicit governance paths (the `.ctx` contract and plan files,
+`ctxpack.toml`, the selected contract and its ratifiers file) are never
+waived by `one-way-ack:` and keep severity `error`.
 
 Globs strip one leading `./` and nothing else. `.github/**` matches
 `.github/workflows/ci.yml` and does not match `github/x.yml`.
@@ -273,7 +277,11 @@ matches the range when any of these is true:
 The normalized patch drops index lines and hunk line numbers so a
 replayed change still matches, and it keeps added, removed, and context
 lines. A later commit that changes the patch still emits
-`ATTESTATION_SHA_MISMATCH`. A SHA that does not resolve, and is not a
+`ATTESTATION_SHA_MISMATCH`. When the stated SHA is an earlier commit in
+the range itself (on the branch, not already in the base), the message
+reads `attestation SHA names an earlier commit on this branch; stale,
+recheck`. The code, severity, evidence and blocking are unchanged; only
+the message names the cause. A SHA that does not resolve, and is not a
 prefix of head, still emits it. `require_attestation_sha` still fails
 closed when the body has no SHA.
 

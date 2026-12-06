@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -657,7 +657,7 @@ def _pack(
     contract_source: str | None,
     coverage: tuple[CoverageRow, ...] = (),
 ) -> VerifyReport:
-    ordered = _dedupe_sort(findings)
+    ordered = _acknowledged_labels(_dedupe_sort(findings), pr_body, head, implicit)
     milestone = loaded is not None and loaded.require_milestone_capture
     effective = _effective_blocking(
         blocking, ordered, pr_body, head, milestone=milestone,
@@ -1750,11 +1750,39 @@ def _attestation(
             "missing", None))
     for token in found:
         if not _attested_sha_matches(git, token, head, integration_base):
+            stale = _earlier_on_branch(git, token, head, integration_base)
             rows.append(_finding(
                 "ATTESTATION_SHA_MISMATCH", label,
-                "attestation SHA does not match head",
+                _STALE_ATTESTATION if stale else "attestation SHA does not match head",
                 token, None))
     return rows
+
+
+_STALE_ATTESTATION = (
+    "attestation SHA names an earlier commit on this branch; stale, recheck")
+
+
+def _earlier_on_branch(
+    git: GitRepo,
+    token: str,
+    head: str,
+    integration_base: str,
+) -> bool:
+    """True when ``token`` resolves to a commit inside ``integration_base..head``.
+
+    That is a body written before later commits changed the patch. Only
+    the message changes: the code, severity, evidence and block stay as
+    they were. The base itself, a commit on another branch, a commit the
+    base already holds, and a token that does not resolve are not stale.
+    """
+    if not re.fullmatch(r"[0-9a-f]{7,40}", token):
+        return False
+    attested = git.try_rev_parse(token)
+    if attested is None or attested == head:
+        return False
+    if git.merge_base(attested, head) != attested:
+        return False
+    return git.merge_base(attested, integration_base) != attested
 
 
 def _attested_sha_matches(
@@ -2119,7 +2147,8 @@ def _effective_blocking(
     A waiver is an unfenced same-line ``one-way-ack:`` with a real
     reason plus a same-line ``verified-sha:`` that is a 7+ hex prefix
     of ``head``. Placeholder reasons do not waive. The finding stays
-    in the report; only the block is removed. Advisory mode (an empty
+    in the report, labelled ``acknowledged`` by :func:`_acknowledged_labels`;
+    only the block is removed. Advisory mode (an empty
     blocking list, or a list that names other codes) does not waive
     an unacknowledged one-way touch.
     """
@@ -2138,6 +2167,31 @@ def _effective_blocking(
             row.code == "MILESTONE_UNRECORDED" for row in findings):
         codes.add("MILESTONE_UNRECORDED")
     return tuple(sorted(codes))
+
+
+def _acknowledged_labels(
+    findings: list[Finding],
+    pr_body: str | None,
+    head: str,
+    implicit: frozenset[str],
+) -> list[Finding]:
+    """Label declared one-way rows ``acknowledged`` when the body waives them.
+
+    The test is :func:`_one_way_acknowledged`, the same one the waiver
+    uses, so the label cannot claim more than the waiver grants. Implicit
+    governance paths are never waived by ``one-way-ack`` and keep their
+    severity. Codes, order and blocking are unchanged.
+    """
+    if not any(row.code == "ONE_WAY_PATH_TOUCHED" and row.location not in implicit
+               for row in findings):
+        return findings
+    if not _one_way_acknowledged(pr_body, head):
+        return findings
+    return [
+        replace(row, severity="acknowledged")
+        if row.code == "ONE_WAY_PATH_TOUCHED" and row.location not in implicit
+        else row
+        for row in findings]
 
 
 def _one_way_acknowledged(pr_body: str | None, head: str) -> bool:
