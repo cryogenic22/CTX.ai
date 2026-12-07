@@ -14,5 +14,9 @@
     "SUPERSEDED_STILL_IN_CODE",
     "VERIFIER_EVIDENCE_MISSING",
     "LEDGER_UNAVAILABLE"
-  ]
+  ],
+  "required_checks": [
+    {"workflow": ".github/workflows/ci.yml", "job": "ci-required"}
+  ],
+  "ratifiers_file": ".github/ctx-ratifiers"
 }
