@@ -1,0 +1,91 @@
+name: Public hygiene
+
+# Nothing new in a pull request may tie public CTX.ai to a person, a
+# machine or a private project: home-directory paths with a real user
+# name, root's home, Claude Code scratch paths, session links or ids, and
+# private names (compared only as HMAC keyed by the CTX_HYGIENE_KEY secret;
+# without the secret that one check reports itself unavailable). Only what
+# the PR adds is read: added lines of every file, whatever .gitattributes
+# says (ledger files included), NUL bytes outside an allowlist of binary
+# types, new file paths, commit messages, and the PR title and description.
+# Files already on main are not scanned.
+#
+# The gate code and the names list are read from the base commit, so a
+# pull request cannot weaken the gate and pass in the same change. The one
+# exception is the pull request that introduces the gate, whose base has
+# none: it runs the gate from its own head and says so.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-hygiene-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  public-hygiene:
+    name: public-hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        # Same Node 24 pin as ci.yml. fetch-depth 0 so base, head and
+        # their merge base are present.
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6 (2026-07-16)
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load the gate from the base commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ref="${BASE}"
+          if ! git cat-file -e "${BASE}:scripts/check_public_hygiene.py" 2>/dev/null; then
+            ref="${HEAD}"
+            echo "::notice::The base commit has no hygiene gate yet, so this run uses the gate from the pull request head (bootstrap)."
+          fi
+          gate=/tmp/hygiene-gate
+          mkdir -p "${gate}/scripts" "${gate}/ctxpack/core"
+          git show "${ref}:scripts/check_public_hygiene.py" > "${gate}/scripts/check_public_hygiene.py"
+          git show "${ref}:ctxpack/core/artifact_privacy.py" > "${gate}/ctxpack/core/artifact_privacy.py"
+          git show "${ref}:.github/public-hygiene-names.hmac" > "${gate}/names.hmac"
+          : > "${gate}/ctxpack/__init__.py"
+          : > "${gate}/ctxpack/core/__init__.py"
+          echo "gate loaded from ${ref}"
+
+      - name: Write pull request title and description
+        # Read from the event payload, not through `env:`: Actions prints a
+        # step's env values in the log, which would repeat a leak in the
+        # title or description even after the author removed it.
+        run: |
+          python3 -I -c '
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              pull = json.load(event)["pull_request"]
+          for name, value in (("title", pull.get("title")), ("body", pull.get("body"))):
+              with open(f"/tmp/pr_{name}.md", "w", encoding="utf-8") as out:
+                  out.write((value or "") + "\n")
+          '
+
+      - name: Scan what this pull request adds
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          # Actions masks secrets in the log. A pull request from a fork gets
+          # no secrets, so its name check reports itself unavailable.
+          CTX_HYGIENE_KEY: ${{ secrets.CTX_HYGIENE_KEY }}
+        run: |
+          python3 -I /tmp/hygiene-gate/scripts/check_public_hygiene.py \
+            --repo . \
+            --base "${BASE}" \
+            --head "${HEAD}" \
+            --names /tmp/hygiene-gate/names.hmac \
+            --pr-title /tmp/pr_title.md \
+            --pr-body /tmp/pr_body.md

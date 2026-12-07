@@ -115,6 +115,11 @@ When a lesson visibly applies (or fails), bank a `ctx-incident:` row naming its 
   `ctxpack/benchmarks/**/results/`, never overwrite.
 - Retracted metric claims (26x cost, 93% retention) must not reappear;
   current numbers live in `paper/status-and-value-v0.5.md`.
+- CTX.ai is public. Nothing you add (code, tests, docs, ledger files,
+  commit messages, PR descriptions) may contain a local path naming a
+  real user, a session link or id, or the name of a private repository
+  or project. The `public-hygiene` check enforces this on what each pull
+  request adds; see `AGENTS.md`.
 
 ## Commands
 
