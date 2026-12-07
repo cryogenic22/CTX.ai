@@ -1,0 +1,13 @@
+# Private names that must not appear in public CTX.ai, as keyed hashes only:
+# one `hmac-sha256:<64 hex>` entry per name, never the name itself, plus one
+# `key-check` line once any entry exists. The key is the CTX_HYGIENE_KEY
+# Actions secret. Without it these values cannot be checked against a guessed
+# name, and the gate reports the name check as unavailable while its path and
+# session checks still run.
+#
+# Read by scripts/check_public_hygiene.py from the base commit of each pull
+# request. To add a name, with CTX_HYGIENE_KEY exported in your shell (never
+# typed on the command line), print the key-check line once and each entry:
+#   python scripts/check_public_hygiene.py --key-check
+#   python scripts/check_public_hygiene.py --hash-name "<name>"
+# and add the printed lines here.

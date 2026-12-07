@@ -184,6 +184,13 @@ GitHub sets `GITHUB_REPOSITORY` on hosted runners. Without `--ci`, or when
 the field is absent or empty, verify uses its existing prose rules and
 makes no API requests. Older ctxpack versions reject `required_checks`.
 
+Under `--ci`, a base contract that sets `require_verifier_evidence: true`
+without `required_checks` fails closed. A prose `verifier:` line is not
+evidence in CI mode, and there is no job to confirm it against, so verify
+emits `EVIDENCE_UNAVAILABLE` with evidence `required_checks not set`, which
+blocks. It makes no API request. Before this change that configuration
+accepted the prose line under `--ci`. Without `--ci` it still does.
+
 ### Workflow snippet for rollout R2
 
 In the workflow that owns `ci-required`, add a downstream verify job after
