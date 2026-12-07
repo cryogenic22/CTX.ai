@@ -179,8 +179,9 @@ def check_coverage(
              "verifier attestation required" + ("" if has_body else "; no PR body, reported missing"),
              no_contract if contract is None else "contract does not require verifier evidence",
              ["VERIFIER_EVIDENCE_MISSING"]),
-        _row("ci_evidence", ci and required_checks,
-             "GitHub Actions evidence for required checks",
+        _row("ci_evidence", ci and (required_checks or has("require_verifier_evidence")),
+             "GitHub Actions evidence for required checks" if required_checks
+             else "contract requires verifier evidence; no required_checks, reported unavailable",
              "not in --ci mode" if not ci else (
                  no_contract if contract is None else "contract has no required_checks"),
              ["EVIDENCE_UNAVAILABLE", "UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING"]),
