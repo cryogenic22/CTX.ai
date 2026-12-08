@@ -69,7 +69,7 @@ version.
 
 Verification is read-only and fail-loud. These are supported:
 
-- `ctxpack onboard --check` — hooks and MCP resolve to one ctxpack, and the CLAUDE.md block is current.
+- `ctxpack onboard --check` — hooks and MCP resolve to one ctxpack, and the CLAUDE.md block is current. It accepts the absolute-path form `onboard` writes and the portable form (`python3 -P -m ...`, with an optional `|| true` or single-quoted `|| echo` tail) and launches either to compare the imported ctxpack.
 - `ctxpack lessons --check` — the lessons registry is internally valid.
 - `ctxpack scorecard --check` — `scorecard-latest.json` still matches the inputs it recorded.
 - `ctxpack identity` — the probe `onboard --check` runs.

@@ -23,14 +23,24 @@ import sys
 from typing import Any, Optional  # noqa: F401
 
 # ── MCP SDK import ──
+# The tool table below is built from the SDK's types at import, so without
+# the SDK this module cannot load. Say so plainly: launched as the server,
+# print one line and exit 1; imported, raise ImportError with the same text
+# (it used to fail later with a NameError on `Tool`).
+MCP_MISSING_MESSAGE = (
+    "ctxpack MCP server: the `mcp` package is not installed, so the server "
+    "cannot start. Install it with: pip install \"mcp>=1.0,<2\"")
 try:
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import TextContent, Tool
 
     HAS_MCP = True
-except ImportError:
-    HAS_MCP = False
+except ImportError as _mcp_import_error:
+    if __name__ == "__main__":
+        print(MCP_MISSING_MESSAGE, file=sys.stderr)
+        sys.exit(1)
+    raise ImportError(MCP_MISSING_MESSAGE) from _mcp_import_error
 
 # ── CtxPack imports ──
 from ..core.errors import DiagnosticLevel, ParseError
@@ -1280,9 +1290,7 @@ def tool_error_result(name: str, exc: object) -> str:
 def create_server() -> "Server":
     """Create and configure the MCP server."""
     if not HAS_MCP:
-        raise ImportError(
-            "MCP SDK not installed. Install with: pip install mcp"
-        )
+        raise ImportError(MCP_MISSING_MESSAGE)
 
     server = Server("ctxpack")
 
@@ -1320,7 +1328,7 @@ def main() -> None:
     import asyncio
 
     if not HAS_MCP:
-        print("Error: MCP SDK not installed. Install with: pip install mcp", file=sys.stderr)
+        print(MCP_MISSING_MESSAGE, file=sys.stderr)
         sys.exit(1)
 
     asyncio.run(run_stdio())

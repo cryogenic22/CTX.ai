@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -P -m ctxpack.cli.main hook pre-compact"
+            "command": "python3 -P -m ctxpack.cli.main hook pre-compact || true"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -P -m ctxpack.cli.main hook session-start"
+            "command": "python3 -P -m ctxpack.cli.main hook session-start || echo 'CTX is off for this session: python3 could not start the ctxpack hook, so nothing will be recorded. Install ctxpack for python3 to turn it on.'"
           }
         ]
       }
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -P -m ctxpack.cli.main hook session-end"
+            "command": "python3 -P -m ctxpack.cli.main hook session-end || true"
           }
         ]
       }
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -P -m ctxpack.cli.main hook stop"
+            "command": "python3 -P -m ctxpack.cli.main hook stop || true"
           }
         ]
       }

@@ -2227,6 +2227,72 @@ def _split_command(command: str) -> "list[str]":
 _HOOK_CMD = _shell_join(_py_module_argv("ctxpack.cli.main", "hook"))
 _CTXPACK_HOOK_MARKERS = ("ctxpack hook", "ctxpack.cli.main hook")
 
+# Portable form, for hook and MCP configs that are committed and run on
+# other machines (cloud sessions included): a bare interpreter name in
+# place of this machine's absolute path, and a fail-open tail so that a
+# machine without ctxpack never fails a hook. SessionStart echoes one
+# warning line in that case, so CTX being off is visible to the session
+# rather than silent. `onboard --check` accepts this form and still
+# launches it to compare the imported ctxpack.
+_PORTABLE_PYTHON = "python3"
+_PORTABLE_PYTHON_NAMES = ("python", "python3")
+_CTX_OFF_WARNING = (
+    "CTX is off for this session: python3 could not start the ctxpack "
+    "hook, so nothing will be recorded. Install ctxpack for python3 to "
+    "turn it on.")
+_PORTABLE_MCP_ARGS = ["-P", "-m", "ctxpack.integrations.mcp_server"]
+
+
+def _portable_hook_command(event: str) -> str:
+    """The portable, fail-open hook command for ``event``."""
+    base = f"{_PORTABLE_PYTHON} -P -m ctxpack.cli.main hook {event}"
+    if event == "session-start":
+        return f"{base} || echo '{_CTX_OFF_WARNING}'"
+    return f"{base} || true"
+
+
+def _is_portable_python(name: str) -> bool:
+    """A bare interpreter name (``python3``, ``python3.12``, ``python``),
+    resolved through PATH on whichever machine runs the hook."""
+    if name in _PORTABLE_PYTHON_NAMES:
+        return True
+    head, dot, minor = name.partition(".")
+    return head == "python3" and bool(dot) and minor.isdigit()
+
+
+def _hook_command_problem(command: str, canonical_prefix: str) -> "str | None":
+    """Why ``command`` is not an accepted ctxpack hook launch, or None.
+
+    Accepted: this interpreter's canonical form, or the portable form
+    (``<bare python> -P -m ctxpack.cli.main hook ...``). Either may end in
+    one fail-open tail, ``|| true`` or ``|| echo '<text>'``; any other text
+    after ``||`` is rejected.
+    """
+    head, sep, tail = command.partition(" || ")
+    if sep:
+        tail = tail.strip()
+        single_quoted_echo = (
+            tail.startswith("echo '") and tail.endswith("'")
+            and tail.count("'") == 2)
+        if tail != "true" and not single_quoted_echo:
+            return (f"hook command has an unrecognised tail after `||` "
+                    f"(only `true` or a single-quoted echo): {command!r}")
+    if head.startswith(canonical_prefix + " "):
+        return None
+    tokens = head.split()
+    if (len(tokens) >= 5 and _is_portable_python(tokens[0])
+            and tokens[1:5] == ["-P", "-m", "ctxpack.cli.main", "hook"]):
+        return None
+    return (f"hook resolver not shadow-proof/current: {command!r} (expected "
+            f"prefix {canonical_prefix!r}, or the portable form "
+            f"'{_PORTABLE_PYTHON} -P -m ctxpack.cli.main hook ...')")
+
+
+def _is_portable_mcp_entry(entry: object) -> bool:
+    return (isinstance(entry, dict) and set(entry) == {"command", "args"}
+            and _is_portable_python(str(entry.get("command", "")))
+            and entry.get("args") == _PORTABLE_MCP_ARGS)
+
 _HOOK_SETTINGS: dict[str, list[dict[str, Any]]] = {
     "PreCompact": [{"hooks": [{"type": "command",
                                "command": f"{_HOOK_CMD} pre-compact"}]}],
@@ -2812,9 +2878,9 @@ def _onboard_check(project: str, *, probe=None) -> int:
             if not hook_cmds:
                 problems.append("no ctxpack hooks installed")
             for c in hook_cmds:
-                if not c.startswith(canonical_hook + " "):
-                    problems.append(f"hook resolver not shadow-proof/current: "
-                                    f"{c!r} (expected prefix {canonical_hook!r})")
+                problem = _hook_command_problem(c, canonical_hook)
+                if problem is not None:
+                    problems.append(problem)
             # Probe each DISTINCT launch prefix once (all hooks share one).
             seen: set = set()
             for c in hook_cmds:
@@ -2844,10 +2910,14 @@ def _onboard_check(project: str, *, probe=None) -> int:
             if entry is None:
                 problems.append("no ctxpack MCP server entry")
             else:
-                if entry != dict(_MCP_SERVER_ENTRY):
+                if (entry != dict(_MCP_SERVER_ENTRY)
+                        and not _is_portable_mcp_entry(entry)):
                     problems.append("MCP resolver differs from the canonical "
                                     "shadow-proof entry (read/write split risk): "
                                     f"got {entry}, expected {dict(_MCP_SERVER_ENTRY)}"
+                                    " or the portable entry "
+                                    f"{{'command': '{_PORTABLE_PYTHON}', 'args': "
+                                    f"{_PORTABLE_MCP_ARGS}}}"
                                     " — re-run `ctxpack onboard`")
                 mcp_tokens = ([str(entry.get("command", ""))]
                               + [str(a) for a in entry.get("args", [])])
