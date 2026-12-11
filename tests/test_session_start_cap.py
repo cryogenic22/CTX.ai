@@ -3,18 +3,22 @@
 Claude Code replaces a hook's ``additionalContext`` over 10,000 characters
 with a file path and a 2,000-character preview. The SessionStart hook for
 Claude Code therefore uses the lower of the configured brief budget and
-``CLAUDE_SESSION_START_MAX_CHARS``. ``ctxpack brief`` and the Cursor hook
-keep the configured budget (12,000 characters by default).
+``CLAUDE_SESSION_START_MAX_CHARS``, and its last line points at
+``ctxpack session resume`` for the full record. ``ctxpack brief`` and the
+Cursor hook keep the configured budget (12,000 characters by default) and
+add no pointer.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 
 from ctxpack.agent.brief import BriefConfig, brief, brief_result
-from ctxpack.agent.checkpoint import run_checkpoint
+from ctxpack.agent.checkpoint import _claude_project_dir_name, run_checkpoint
 from ctxpack.core import factid
 from ctxpack.core.tokens import count_budget
 
@@ -25,6 +29,7 @@ CLAUDE_SESSION_START_MAX_CHARS = 9000
 OLD = ("Decision: the renderer keeps the page title in the front matter of "
        "every page, so a site rename touches each page.")
 NEW = "Decision: the renderer stores the page title once, in mdsite.toml."
+RESUME = "`ctxpack session resume`"
 
 
 def _entry(role, text, sid, ts):
@@ -79,6 +84,10 @@ def _claude_context(ledger, tmp_path):
     return out["hookSpecificOutput"]["additionalContext"]
 
 
+def _last_line(text):
+    return text.rstrip("\n").rsplit("\n", 1)[-1]
+
+
 def test_claude_session_start_stays_under_the_cap(tmp_path):
     """Red on the parent commit: the default 12,000 budget passed through."""
     ledger = _large_ledger(tmp_path)
@@ -119,13 +128,18 @@ def test_integrity_warning_shares_the_capped_budget(tmp_path):
 
 
 def test_a_smaller_configured_budget_still_wins(tmp_path):
-    """Regression pin: a budget under the cap is used as configured."""
+    """Red on the parent commit, which had no resume pointer: a budget
+    under the cap is used as configured, pointer included."""
     ledger = _large_ledger(tmp_path)
     (tmp_path / "ctx" / "ctxpack.toml").write_text(
         "[brief]\nbudget = 3000\n", encoding="utf-8")
     emitted = _claude_context(ledger, tmp_path)
     assert count_budget(emitted, "chars") <= 3000
-    assert emitted.strip() == brief(ledger).strip()
+    pointer = _last_line(emitted)
+    assert RESUME in pointer
+    above = emitted.rstrip("\n")[:-len(pointer)]
+    room = 3000 - len(pointer + "\n")
+    assert above.strip() == brief(ledger, budget=room).strip()
 
 
 def test_brief_keeps_its_12000_default(tmp_path):
@@ -147,6 +161,7 @@ def test_cursor_session_start_is_not_capped(tmp_path):
     emitted = out["additional_context"]
     assert len(emitted) > CLAUDE_SESSION_START_MAX_CHARS
     assert emitted.strip() == brief(ledger).strip()
+    assert RESUME not in emitted
 
 
 def test_settings_helper_caps_chars_and_tokens():
@@ -165,3 +180,61 @@ def test_settings_helper_caps_chars_and_tokens():
     # A tokens budget of cap // 4 cannot let more than cap characters out.
     assert count_budget("x" * cap, "tokens") <= cap // 4
     assert count_budget("x" * (cap + 1), "tokens") > cap // 4
+
+
+def test_claude_session_start_ends_with_the_resume_pointer(tmp_path):
+    """Red on the parent commit: the last line was the Recall line."""
+    ledger = _large_ledger(tmp_path)
+    emitted = _claude_context(ledger, tmp_path)
+    assert RESUME in _last_line(emitted)
+    assert len(emitted) <= CLAUDE_SESSION_START_MAX_CHARS
+    # The pointer follows the brief; it does not replace the Recall line.
+    assert "Recall: `ctxpack session why <id>`." in emitted
+
+
+def test_resume_pointer_survives_both_warnings(tmp_path, monkeypatch):
+    """Red on the parent commit: no pointer after the warnings and brief."""
+    ledger = _large_ledger(tmp_path)
+    home = tmp_path / "home"
+    tdir = home / "projects" / _claude_project_dir_name(str(tmp_path))
+    tdir.mkdir(parents=True)
+    gone = tdir / "gonesess-0000-0000-0000-000000000000.jsonl"
+    gone.write_text(json.dumps({
+        "type": "user", "sessionId": gone.stem, "uuid": "u1",
+        "message": {"content": "an unpacked session"}}) + "\n",
+        encoding="utf-8")
+    when = time.time() - 86400
+    os.utime(gone, (when, when))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    for path in (tmp_path / "ctx").glob("session-*.ctx"):
+        path.write_text(path.read_text(encoding="utf-8") + "\n",
+                        encoding="utf-8")
+    emitted = _claude_context(ledger, tmp_path)
+    assert emitted.startswith("CTX WARNING: ledger integrity check failed")
+    assert "[ctx capture gap]" in emitted
+    assert RESUME in _last_line(emitted)
+    assert len(emitted) <= CLAUDE_SESSION_START_MAX_CHARS
+
+
+def test_tokens_budget_keeps_the_resume_pointer(tmp_path):
+    """Red on the parent commit: no pointer under a tokens budget."""
+    ledger = _large_ledger(tmp_path)
+    (tmp_path / "ctx" / "ctxpack.toml").write_text(
+        '[brief]\nbudget = 5000\nunit = "tokens"\n', encoding="utf-8")
+    emitted = _claude_context(ledger, tmp_path)
+    assert RESUME in _last_line(emitted)
+    assert len(emitted) <= CLAUDE_SESSION_START_MAX_CHARS
+
+
+def test_empty_ledger_emits_no_pointer_alone(tmp_path):
+    """Regression pin: with nothing to brief, the hook prints nothing."""
+    ledger = tmp_path / "ctx"
+    ledger.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-m", "ctxpack.cli.main", "hook", "session-start",
+         "--out", str(ledger)],
+        input=json.dumps({"session_id": "new", "cwd": str(tmp_path)}),
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ""

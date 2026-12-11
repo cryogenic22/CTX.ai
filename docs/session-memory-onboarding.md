@@ -121,7 +121,8 @@ or a withdrawal. It does not restate the old fact as the current decision.
   — negations are never compressed away (CI-gated).
 - **Resume with the ledger, not your memory.** New session? The SessionStart
   hook injects `ctxpack brief` (default 12000 characters; Claude Code's hook
-  stops at 9000, below its 10,000-character limit). The same text
+  stops at 9000, below its 10,000-character limit, and its last line points
+  at `ctxpack session resume`). The same text
   is `ctxpack brief`, `ctxpack.brief()`, and MCP `ctx/brief`. Order is
   conflicts and changed choices, open constraints, decisions, dead ends,
   plan progress when `plan.md` or `plan.json` is in the ledger, then file

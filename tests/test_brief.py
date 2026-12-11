@@ -553,7 +553,9 @@ def test_startup_hook_uses_the_composer(tmp_path, capsys):
     assert proc.returncode == 0, proc.stderr
     emitted = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "the hook and the brief share one composer" in emitted
-    assert emitted.strip() == text.strip()
+    # Claude Code's hook adds one last line pointing at the full record.
+    from ctxpack.cli.main import CLAUDE_SESSION_START_RESUME_LINE
+    assert emitted.strip() == f"{text.strip()}\n{CLAUDE_SESSION_START_RESUME_LINE}"
 
 
 def test_session_start_redaction_cannot_exceed_budget(tmp_path):
@@ -582,7 +584,10 @@ def test_session_start_redaction_cannot_exceed_budget(tmp_path):
     # the same budget for the brief body after reserving that warning.
     warning = (f"CTX WARNING: ledger integrity check failed ({path.name}); "
                "treat constraints as unverified.")
-    budget = count_budget(f"{warning}\n\n{raw}", "chars")
+    # Claude Code's hook ends with the resume pointer, inside the budget.
+    from ctxpack.cli.main import CLAUDE_SESSION_START_RESUME_LINE
+    budget = count_budget(
+        f"{warning}\n\n{raw}{CLAUDE_SESSION_START_RESUME_LINE}\n", "chars")
     (tmp_path / "ctx" / "ctxpack.toml").write_text(
         f"[brief]\nbudget = {budget}\n", encoding="utf-8")
     payload = json.dumps({"session_id": "new-session", "cwd": str(tmp_path)})
