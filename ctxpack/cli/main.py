@@ -1549,6 +1549,30 @@ class _EgressScanFailed(Exception):
     """The SessionStart egress scan raised. The hook emits nothing."""
 
 
+# Claude Code caps a hook's additionalContext at 10,000 characters. Over
+# the cap it shows a file path and a 2,000-character preview instead and
+# does not ask the model to read the file. Its SessionStart output stays
+# well under that, whatever the configured brief budget.
+CLAUDE_SESSION_START_MAX_CHARS = 9000
+
+
+def _claude_session_start_settings(settings):
+    """``settings`` with the budget lowered to Claude Code's cap if above it.
+
+    A ``tokens`` budget counts ``(chars + 3) // 4``, so a cap of
+    ``CLAUDE_SESSION_START_MAX_CHARS // 4`` tokens holds the text to the
+    same number of characters.
+    """
+    import dataclasses
+
+    cap = CLAUDE_SESSION_START_MAX_CHARS
+    if settings.unit == "tokens":
+        cap //= 4
+    if settings.budget <= cap:
+        return settings
+    return dataclasses.replace(settings, budget=cap)
+
+
 def _session_start_context(out_dir: str, settings, warning: str) -> "tuple[str, int]":
     """Brief plus gap warning, redacted, then fitted to the budget.
 
@@ -1747,6 +1771,8 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     try:
         from ..agent.brief import load_brief_settings
         settings = load_brief_settings(out_dir)
+        if harness != "cursor":
+            settings = _claude_session_start_settings(settings)
     except Exception as e:  # noqa: BLE001 — a broken ledger must not break
         outcome, error = FAILED, "startup_read_failed"
         exc = e
