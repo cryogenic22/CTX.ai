@@ -55,3 +55,6 @@ BACKLOG.md
 # CompactBench run-scoped workspaces (results/ stays tracked)
 ctxpack/benchmarks/compactbench/work/
 full_suite_result.txt
+
+# Lock sidecar that ctxpack checkpoint writes beside the ledger.
+.claude/ctx.ctxpack.lock
