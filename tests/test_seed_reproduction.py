@@ -1,0 +1,114 @@
+"""The committed seed ledger rebuilds byte for byte.
+
+`.ctx/seed/ledger-seed-2026-12-06.jsonl` was packed into `.claude/ctx/` with
+`ctxpack checkpoint --transcript .ctx/seed/ledger-seed-2026-12-06.jsonl
+--out .claude/ctx --as-of 2026-12-06`, on top of the ledger as it stood
+before the seed. Any change to what a pinned checkpoint writes (a new
+journal key, a different gist line) breaks that reproduction. This test
+reruns it from the committed files alone, so it also works in a shallow
+checkout without the earlier commit.
+
+The ledger before the seed is the first 46 journal rows, the first 177
+event rows and the twelve session files of the six earlier sessions, all
+still committed unchanged. Nothing reads the old `latest-gist.md` or
+`project-gist.md`, which the seed run rewrites. Every file the run writes
+must match the sha256 committed with the seed.
+
+If a change to pack output is deliberate, repack the seed in the same pull
+request, say so there, and update the pins below from the new files.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+
+from ctxpack.cli.main import main
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LEDGER = os.path.join(REPO, ".claude", "ctx")
+SEED = os.path.join(REPO, ".ctx", "seed", "ledger-seed-2026-12-06.jsonl")
+SEED_SHA256 = "4997b00dc859fed7db5f4eb495fbc110a937bdfb38ece97345045af12c478d79"
+
+# the ledger before the seed: name -> (rows kept from the committed file,
+# or None for the whole file; sha256 of the result)
+BEFORE = {
+    "checkpoints.jsonl": (46, "b8a94a8c26fd2968fa20ab04ad80bd418c2abb0bc7624d88275d114e471f2563"),
+    "events.jsonl": (177, "c7f283a999180fce616708c48fbaa6c121252084ea40a7ab4ba318428dac31b0"),
+    "session-04247ced-gist.md": (None, "e976a741c5f5efd615a679a830a1e4cfd603d2b39442c786f0394835df0194fb"),
+    "session-04247ced.ctx": (None, "ec56441dc53b98f7850ad43eaca43d34a8c2ff4fd962fedf1985597f68e45adb"),
+    "session-a21df970-gist.md": (None, "e189ab1430a00119f63abecfc6f0292d33fd237d76b4c835b867a2abcfad1625"),
+    "session-a21df970.ctx": (None, "9746abf94e3085cbe43e03a6f5b47678d497fd82c88874f089ef80725cc9ed6d"),
+    "session-a4fac788-gist.md": (None, "f3faf1ab7312d3f03f57dc18234a4dac7b5a82fe761e16ff8eb7b812f5028c8d"),
+    "session-a4fac788.ctx": (None, "d558bb6df24ff3f4c9e398dcf2ccc40be52b7a39f8ce046ceab6a94a942be4a9"),
+    "session-bae8e5d2-gist.md": (None, "c663143abde640d1909d6f50fa2e163a21b741f22ec15c78a59c165a603a0818"),
+    "session-bae8e5d2.ctx": (None, "bed997a046a3c0d1fede9405f4b0f63c6636281ff5fbcddbba27540f4775e48b"),
+    "session-bdfbd48b-gist.md": (None, "9742d113e239a366fad2d5d47ac3ad6abaf6296841248b38cbffff044a9eef05"),
+    "session-bdfbd48b.ctx": (None, "a9a7528b6f5834212adf41ab3bf26d17ecccbbf01bf2e7962bf4ba1c6b4e28c6"),
+    "session-eca3f61c-gist.md": (None, "4ff2637ba62380a9967775df771c643359158fee5a0448995f68f30d0e707ecb"),
+    "session-eca3f61c.ctx": (None, "f948cd69c6c40bad50269a0d93591ab554b3a54485f95e054715ca034ca34f93"),
+}
+
+# what the seed run wrote, as committed with the seed
+AFTER = {
+    "checkpoints.jsonl": "c97438b5ac3a261f40cddc3911e60499fd00fd4ae79d5e1a5495e984a20b5d26",
+    "events.jsonl": "3a4cd9f0991b4cd493f4fb162eee2975ce3ee7b41c7262820e2aa4886ef18d7e",
+    "latest-gist.md": "114da1e6b1a5897f12598e5451378a20be9c8e7cc4d9dc7e938b5bb88575e664",
+    "project-gist.md": "8cd76e08646eb6a6b93df10afe2ee15f75ebceeb26680d74bd8a6476c858611d",
+    "session-ledger-seed-2026-12-06-gist.md": "114da1e6b1a5897f12598e5451378a20be9c8e7cc4d9dc7e938b5bb88575e664",
+    "session-ledger-seed-2026-12-06.ctx": "a18d0c22d5eada9ed5a743a3fa60f87eab541bfb3af4844a427660f683a533d9",
+    **{name: sha for name, (rows, sha) in BEFORE.items() if rows is None},
+}
+# rows of the committed journal and event log that the seed run leaves
+AFTER_ROWS = {"checkpoints.jsonl": 47, "events.jsonl": 212}
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _rows(data: bytes, count: int) -> bytes:
+    end = 0
+    for _ in range(count):
+        end = data.index(b"\n", end) + 1
+    return data[:end]
+
+
+def _committed(name: str) -> bytes:
+    with open(os.path.join(LEDGER, name), "rb") as f:
+        return f.read()
+
+
+def test_the_pins_are_the_committed_seed():
+    """Regression pin: the pinned bytes are still what is committed. Later
+    checkpoints may append rows and rewrite the two rollup gists, so only
+    the parts the seed run left are compared."""
+    with open(SEED, "rb") as f:
+        assert _sha(f.read()) == SEED_SHA256
+    for name, sha in AFTER.items():
+        if name in AFTER_ROWS:
+            assert _sha(_rows(_committed(name), AFTER_ROWS[name])) == sha, name
+        elif name not in ("latest-gist.md", "project-gist.md"):
+            assert _sha(_committed(name)) == sha, name
+
+
+def test_the_seed_reproduces_byte_for_byte(tmp_path):
+    out = tmp_path / "ctx"
+    out.mkdir()
+    for name, (rows, sha) in BEFORE.items():
+        data = _committed(name)
+        if rows is not None:
+            data = _rows(data, rows)
+        assert _sha(data) == sha, f"cannot rebuild {name} as it was"
+        (out / name).write_bytes(data)
+    seed = tmp_path / os.path.basename(SEED)
+    shutil.copyfile(SEED, seed)
+
+    assert main(["checkpoint", "--transcript", str(seed), "--out", str(out),
+                 "--as-of", "2026-12-06"]) == 0
+
+    written = sorted(os.listdir(out))
+    assert written == sorted(AFTER)
+    for name in written:
+        assert _sha((out / name).read_bytes()) == AFTER[name], name

@@ -74,7 +74,7 @@ TRIGGERS = ("startup", "resume", "clear", "compact")
 OTHER_TRIGGER = "other"
 
 # A receipt pairs with a transcript record of the same text written at
-# most this many seconds after it. The receipt's time is cut to whole
+# or after it and less than this many seconds after it. The receipt's time is cut to whole
 # seconds and Claude Code writes its record as the hook exits, so real
 # pairs sit well under one second apart; an unchanged ledger repeats the
 # same text at every start, so a hash match alone would pair a dropped
@@ -405,19 +405,24 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
     SessionStart record Claude Code wrote, and ``last_assistant_ts`` how
     far the transcript had got.
 
-    Per receipt (session S, time t, sha256 h), oldest first:
+    Per receipt (session S, time t, sha256 h):
 
-    - ``seen``: S's row lists an unpaired record with sha256 h written
-      0 to :data:`SESSION_START_WINDOW_S` seconds after t. Each record
-      pairs with one receipt.
-    - ``not_seen``: no such record, the receipt came from the Claude Code
-      hook (it has a ``trigger``), S's transcript records SessionStart
-      output at all (one record or more), and an assistant turn came
-      :data:`SESSION_START_WINDOW_S` seconds or more after t.
+    - ``seen``: a record in S's row with sha256 h, written at or after t
+      and less than :data:`SESSION_START_WINDOW_S` seconds after it, was
+      paired with this receipt. Records are taken in time order, and each
+      pairs once, with the nearest earlier unpaired receipt of the same
+      text inside the window.
+    - ``not_seen``: no record was paired with it, the receipt came from
+      the Claude Code hook (it has a ``trigger``), S's transcript records
+      SessionStart output at all (one record or more), no unpaired record
+      of the same text is stamped up to the window's length before t
+      (clock skew could make that one this start), and an assistant turn
+      came :data:`SESSION_START_WINDOW_S` seconds or more after t.
     - ``cannot_tell``: anything else. That covers no checkpoint of S, a
-      row written before these fields existed, a legacy receipt with an
-      8-character session prefix, and a session that has not yet moved
-      past the window.
+      row without these fields (written before they existed, or for a
+      transcript with no SessionStart record), a legacy receipt with an
+      8-character session prefix, a record stamped just before the
+      receipt, and a session that has not yet moved past the window.
 
     The record is Claude Code's internal format, which can change without
     notice. ``seen`` means the transcript shows the start; nothing here
@@ -439,33 +444,64 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
         if rec is None or rec[1] != INJECTED:
             continue
         receipts.append((_parse_ts(row.get("ts")), index, rec, row))
-    # oldest first; an unparsable time sorts last and stays unpaired
-    receipts.sort(key=lambda item: (
-        item[0] is None, item[0] or datetime.datetime.min, item[1]))
 
-    used: dict[str, set] = {}
+    # Pair per session, record by record in time order: each record takes
+    # the NEAREST earlier unpaired receipt of the same text inside the
+    # window (ties by file order), so a dropped start just before a
+    # recorded one does not take its record.
+    by_session: dict[str, list[int]] = {}
+    for at_index, (when, _, (session, _, kind), row) in enumerate(receipts):
+        if kind == "full" and when is not None and row.get("sha256"):
+            by_session.setdefault(session, []).append(at_index)
+    paired: set[int] = set()
+    leftover: dict[str, list] = {}      # unpaired records, per session
+    for session, members in by_session.items():
+        records = last.get(session, {}).get("session_start_records")
+        if not isinstance(records, list):
+            continue
+        timed = []
+        for position, record in enumerate(records):
+            if not (isinstance(record, list) and len(record) == 2):
+                continue
+            at = _parse_ts(record[0])
+            if at is not None:
+                timed.append((at, position, str(record[1])))
+        timed.sort()
+        unpaired = []
+        for at, _, sha in timed:
+            best = None
+            for at_index in members:
+                when, index, _, row = receipts[at_index]
+                if (at_index in paired or row.get("sha256") != sha
+                        or not (when <= at < when + window)):
+                    continue
+                if best is None or (when, -index) > (
+                        receipts[best][0], -receipts[best][1]):
+                    best = at_index
+            if best is None:
+                unpaired.append((at, sha))
+            else:
+                paired.add(best)
+        leftover[session] = unpaired
+
     states: dict[str, int] = {state: 0 for state in _CHECK_STATES}
     by_trigger: dict[str, dict[str, int]] = {}
-    for when, _, (session, _, kind), row in receipts:
+    for at_index, (when, _, (session, _, kind), row) in enumerate(receipts):
         state = CANNOT_TELL
         journal = last.get(session) if kind == "full" else None
         records = (journal or {}).get("session_start_records")
-        sha = str(row.get("sha256") or "")
-        if when is not None and isinstance(records, list) and sha:
-            taken = used.setdefault(session, set())
-            for position, record in enumerate(records):
-                if (position in taken or not isinstance(record, list)
-                        or len(record) != 2 or record[1] != sha):
-                    continue
-                at = _parse_ts(record[0])
-                if at is not None and when <= at < when + window:
-                    taken.add(position)
-                    state = SEEN
-                    break
-            if state != SEEN and "trigger" in row and records:
-                moved = _parse_ts((journal or {}).get("last_assistant_ts"))
-                if moved is not None and moved >= when + window:
-                    state = NOT_SEEN
+        sha = row.get("sha256")
+        if at_index in paired:
+            state = SEEN
+        elif (when is not None and sha and "trigger" in row
+              and isinstance(records, list) and records
+              # an unpaired record of the same text stamped just before
+              # the receipt may be this start under clock skew
+              and not any(s == sha and when - window <= at < when
+                          for at, s in leftover.get(session, ()))):
+            moved = _parse_ts((journal or {}).get("last_assistant_ts"))
+            if moved is not None and moved >= when + window:
+                state = NOT_SEEN
         states[state] += 1
         key = (_bounded_trigger(row.get("trigger")) if "trigger" in row
                else "unrecorded")

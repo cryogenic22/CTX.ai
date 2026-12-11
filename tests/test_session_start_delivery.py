@@ -203,7 +203,9 @@ def test_journal_lists_session_start_records_without_their_text(tmp_path):
 def test_other_hooks_sidechains_and_other_sessions_are_not_listed(tmp_path):
     """Adversarial: the same context under a different hook event, in a
     sidechain, or stamped with another session id is not a SessionStart
-    record of this session."""
+    record of this session. Forward guard on `main` (passes there, which
+    writes none of these keys); fails on round 0, which wrote an empty
+    list for every row."""
     out = _checkpoint(tmp_path, [
         _turn("user", "go", "2026-12-01T09:00:01Z"),
         _start("2026-12-01T09:00:02Z", GIST_A, event="UserPromptSubmit"),
@@ -212,7 +214,11 @@ def test_other_hooks_sidechains_and_other_sessions_are_not_listed(tmp_path):
         _turn("assistant", "Done.", "2026-12-01T09:00:05Z"),
     ])
     row = _journal_rows(out)[-1]
-    assert row["session_start_records"] == []
+    # no SessionStart record of this session: the row carries none of the
+    # new keys, so it packs to the same bytes as before they existed
+    for key in ("session_start_records", "session_start_unparsed",
+                "last_assistant_ts"):
+        assert key not in row
 
 
 def test_unparsable_stdout_is_counted_not_listed(tmp_path):
@@ -294,17 +300,105 @@ def test_identical_text_pairs_once_and_only_inside_the_window(tmp_path):
     }
 
 
-def test_a_record_written_before_the_receipt_does_not_pair(tmp_path):
-    """The receipt's time is cut to whole seconds and is written before
-    Claude Code records the start, so a record earlier than the receipt
-    belongs to some other start."""
+def test_a_record_stamped_just_before_the_receipt_is_cannot_tell(tmp_path):
+    """A record never pairs with a later receipt. But an unpaired record of
+    the same text stamped shortly before the receipt may be this very start
+    under clock skew or a slow receipt write, so the receipt is "cannot
+    tell", not "not seen". A record further back than the window is some
+    other start."""
     out = _session(
         tmp_path,
-        _start("2026-12-01T09:00:00.500Z", GIST_A),
+        _start("2026-12-01T08:59:59.700Z", GIST_A),   # 0.3 s early
+        _start("2026-12-01T09:59:58.000Z", GIST_B),   # a clock 2 s behind
+        _start("2026-12-01T10:58:00.000Z", GIST_A),   # 60 s early
+        _turn("user", "go", "2026-12-01T11:00:01Z"),
+        _turn("assistant", "Done.", "2026-12-01T11:00:30Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+        _receipt("2026-12-01T10:00:00+00:00", GIST_B),
+        _receipt("2026-12-01T10:59:00+00:00", GIST_A),
+    ])
+    assert _counts(_check(out)) == (0, 1, 2)
+
+
+def test_each_record_pairs_with_the_nearest_earlier_receipt(tmp_path):
+    """A dropped start followed within the window by a recorded start of the
+    same text: the record belongs to the later receipt, so the per-trigger
+    split is right as well as the total."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:05.400Z", GIST_A, source="compact"),
+        _turn("user", "go", "2026-12-01T09:00:06Z"),
+        _turn("assistant", "Done.", "2026-12-01T09:00:30Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A, trigger="resume"),
+        _receipt("2026-12-01T09:00:05+00:00", GIST_A, trigger="compact"),
+    ])
+    assert _check(out)["by_trigger"] == {
+        "compact": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+        "resume": {"seen": 0, "not_seen": 1, "cannot_tell": 0},
+    }
+
+
+def test_records_pair_in_time_order_not_file_order(tmp_path):
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:03.400Z", GIST_A),
+        _start("2026-12-01T09:00:00.400Z", GIST_A),
+        _turn("user", "go", "2026-12-01T09:00:04Z"),
+        _turn("assistant", "Done.", "2026-12-01T09:00:30Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+        _receipt("2026-12-01T09:00:03+00:00", GIST_A),
+    ])
+    assert _counts(_check(out)) == (2, 0, 0)
+
+
+def test_each_receipt_takes_one_record(tmp_path):
+    """Regression pin (passes on the parent): two starts of the same text
+    in the same second, both recorded, are two seen starts; one receipt
+    never takes both records."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:00.300Z", GIST_A),
+        _start("2026-12-01T09:00:00.600Z", GIST_A),
         _turn("user", "go", "2026-12-01T09:00:01Z"),
         _turn("assistant", "Done.", "2026-12-01T09:00:30Z"))
-    _receipts(out, [_receipt("2026-12-01T09:00:01+00:00", GIST_A)])
-    assert _counts(_check(out)) == (0, 1, 0)
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+    ])
+    assert _counts(_check(out)) == (2, 0, 0)
+
+
+def test_unparsable_records_alone_give_cannot_tell(tmp_path):
+    """Regression pin (passes on the parent): a transcript whose only
+    SessionStart records cannot be read gives no reason to expect a
+    readable one, so a miss there is "cannot tell"."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T08:00:00Z", "", stdout="not json"),
+        _turn("user", "go", "2026-12-01T09:00:01Z"),
+        _turn("assistant", "Done.", "2026-12-01T09:00:30Z"))
+    _receipts(out, [_receipt("2026-12-01T08:30:00+00:00", GIST_A)])
+    assert _journal_rows(out)[-1]["session_start_unparsed"] == 1
+    assert _counts(_check(out)) == (0, 0, 1)
+
+
+def test_the_window_is_half_open(tmp_path):
+    """Regression pin (passes on the parent): a record pairs from the
+    receipt's second up to, but not including, 10 seconds after it."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:09.999Z", GIST_A),
+        _start("2026-12-01T10:00:10.000Z", GIST_B),
+        _turn("user", "go", "2026-12-01T10:00:11Z"),
+        _turn("assistant", "Done.", "2026-12-01T10:00:30Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+        _receipt("2026-12-01T10:00:00+00:00", GIST_B),
+    ])
+    assert _counts(_check(out)) == (1, 1, 0)
 
 
 def test_not_seen_needs_the_session_to_move_past_the_window(tmp_path):
