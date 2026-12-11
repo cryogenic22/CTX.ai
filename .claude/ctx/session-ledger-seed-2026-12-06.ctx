@@ -1,0 +1,311 @@
+§CTX v1.0 L2 DOMAIN:session-ledger-s
+COMPRESSED:2026-12-06 SOURCE_TOKENS:~948 CTX_TOKENS:~1290 RATIO:~0.9x
+
+±ENTITY-USER-REQUEST-8C95A22F
+REQUEST:Seed transcript for CTX.ai's own ledger: the owner-approved decisions and constraints of 6 December 2026, recorded from the tracking issue in public-safe wording.
+TURN:0
+FACT-ID:2d9a37042d0e9458
+BASIS:structural
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:user
+SRC:session:ledger-s#turn0
+±ENTITY-DECISION-63341663
+DECISION:Decision: CTX no longer competes with agent harnesses on in-session memory; it is the cross-harness record and merge-time fact-checker under whichever harness and AI reviewer is in use.
+TURN:1
+FACT-ID:7eb406090a421e04
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-38B3E1D3
+DECISION:Decision: CTX has three jobs: keep the reviewer rules file current, check agent claims against hard evidence at merge, and keep a tamper-evident decision record.
+TURN:1
+FACT-ID:c019edc7e789bde6
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-6513B166
+DECISION:Decision: the kill test has two independent exits, one for the memory and rules layer and one for the merge-time evidence checker.
+TURN:1
+FACT-ID:a15f533a039c41a7
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-0C7295DF
+DECISION:Decision: the memory and rules layer is killed if the decision-marker rate on merged pilot pull requests stays below a threshold set before the clock starts, or if the generated rules file does no better than a hand-kept CONSTRAINTS.md on the same reviewer and cases, held-out cases included.
+TURN:1
+FACT-ID:aa093d20911342aa
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-DD8CACCF
+DECISION:Decision: the merge-time evidence checker is judged on its own, by real overclaims caught that reviewers missed against false stops, and it stays if its catches are real and its noise is tolerable, whatever happens to the memory layer.
+TURN:1
+FACT-ID:5d4e1e9e0677010f
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-B448DE22
+DECISION:Decision: the 4-week kill-test clock starts only after CI-backed verifier evidence ships and the pilot repository's switch-over merges.
+TURN:1
+FACT-ID:ae65efb3426e2bc1
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-670A81FA
+DECISION:Decision: while verify is report-only, every finding is tagged weekly as useful or noise, and a false stop is a finding a reviewer tagged as noise.
+TURN:1
+FACT-ID:37e9b8b57114d06f
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-655BED0E
+RULE:Constraint: no rules-file generation until marker-only capture ships.
+STATED-TURN:1
+FACT-ID:b9d4151592cf1c44
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-EEAA2027
+DECISION:Decision: CTX.ai and its tracking repository use CTX as their own decision ledger, with verify in CI in report-only mode, before any wider rollout.
+TURN:1
+FACT-ID:351be29c4005c1d1
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-3813EB7B
+DECISION:Decision: Stage 0 ships one pull request per item: the public-hygiene check, bringing CTX.ai's ledger current from a committed seed transcript, portable hooks, a ledger for the tracking repository, and a weekly metrics Action.
+TURN:1
+FACT-ID:3c0e4111c95a49e5
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-016ECFE3
+DECISION:Decision: the weekly metrics run as a scheduled GitHub Action with a read-only token, writing only to a metrics branch, not as a local routine.
+TURN:1
+FACT-ID:d1caad46e31ad654
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-2477C07B
+DECISION:Decision: retiring the older ledger files that contain local paths is tested later and separately, by retention receipt, without rewriting public history.
+TURN:1
+FACT-ID:26064c94d1f09492
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-2211026F
+RULE:Constraint: every pull request on the tracked plan carries Decision and Constraint lines and banks its session.
+STATED-TURN:1
+FACT-ID:b446d9d4fb6e92be
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-9778E7FA
+RULE:Constraint: each pull request gets at most two review rounds, and the reviewer merges once it is approved and green.
+STATED-TURN:1
+FACT-ID:5b00d600c317b3b4
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-45427A3C
+RULE:Constraint: for Stage 0 work, verify stays report-only.
+STATED-TURN:1
+FACT-ID:10f633cc3d039172
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-6B9C6AED
+RULE:Constraint: CTX.ai is the only codebase; behaviour changes ship as a CTX.ai release, and other repositories pin a hash-checked wheel.
+STATED-TURN:1
+FACT-ID:d3c068546a7aa7d4
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-99ADED3C
+DECISION:Decision: after Stage 0 the build order is GitHub-confirmed verifier evidence first, then a fix for ledger collisions across parallel branches, then merge-time decision recording with a Decision section in the pull request template, then a finding when CTX is off, then small items, then a Stop-hook reminder as a backup only, and LEDGER_TAMPERED blocking last.
+TURN:1
+FACT-ID:16289f28e230a3be
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-1D3E26F2
+DECISION:Decision: rules-file generation and silent-rule-change detection are parked.
+TURN:1
+FACT-ID:3ac53348d9feabb5
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-1D77A105
+DECISION:Decision: the decision-against-decision conflict lint is to be replaced, after Stage 0, by subject-keyed decisions with a supersession check.
+TURN:1
+FACT-ID:38684d522a5fc5f8
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-5290AE4B
+RULE:Constraint: LEDGER_TAMPERED becomes blocking only after Phase 1 exit criterion 2 is met and then 2 clean weeks pass.
+STATED-TURN:1
+FACT-ID:a109fac10137e67d
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-EBA72BAB
+DECISION:Decision: the Phase 1 exit criteria and bars are approved as proposed.
+TURN:1
+FACT-ID:0882fb1b83894c8e
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-0DB6858A
+DECISION:Decision: Phase 1 exit criterion 1 is byte-identical checkpoint, briefing and verify output across 3 operating systems, Python 3.10 and 3.13, and PYTHONHASHSEED 0, 1 and random.
+TURN:1
+FACT-ID:a755a71c168c283b
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-DF07FF8C
+DECISION:Decision: Phase 1 exit criterion 2 is zero false LEDGER_TAMPERED with 3 parallel branches merged in all 6 orders, with every real-tamper fixture still caught.
+TURN:1
+FACT-ID:d719198d871e7562
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-5E8375DE
+DECISION:Decision: Phase 1 exit criterion 3 is a finding when a code-changing agent pull request banks no session.
+TURN:1
+FACT-ID:1c8fc3cc3e31b10f
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-E6209944
+DECISION:Decision: Phase 1 exit criterion 4 is an install proven in a real Claude cloud session.
+TURN:1
+FACT-ID:031510f710818849
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-D7B85F5F
+DECISION:Decision: Phase 1 exit criterion 5 is 100% of marked lines banked at merge over 20 consecutive pull requests.
+TURN:1
+FACT-ID:720ae79774ecd105
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-C924E5C7
+DECISION:Decision: Phase 1 exit criterion 6 is false alarms measured on at least 50 pull requests, with a finding code allowed to block only at 10% or less over at least 20 labelled findings.
+TURN:1
+FACT-ID:5f874783b8bc7c35
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-BB8DDB1F
+DECISION:Decision: Phase 1 exit criterion 7 is the evidence checker working on live CI, where a green run exits 0 and a failed job gives VERIFIER_EVIDENCE_MISSING.
+TURN:1
+FACT-ID:d66411ecfdf57210
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-3C7FA11E
+DECISION:Decision: Phase 1 exit criterion 8 is the public-hygiene gate required on CTX.ai main.
+TURN:1
+FACT-ID:877206e33c57bc18
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-DECISION-D58A043E
+DECISION:Decision: Phase 1 exit criterion 9 is every committed seed reproducing byte for byte.
+TURN:1
+FACT-ID:6f4622c24c8901cd
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-CONSTRAINT-26C77F48
+RULE:Constraint: CTX.ai is public, so nothing committed there (ledger, docs, pull request descriptions) may contain local paths, private repository names, private project details or session links.
+STATED-TURN:1
+FACT-ID:92ba5214bc39818e
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-LITERAL-FAE31ECE
+VALUE:100%
+KIND:number_unit
+TURN:1
+FACT-ID:52cc95a1c0366f77
+BASIS:literal_extractor
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1
+±ENTITY-LITERAL-1DF30FFD
+VALUE:10%
+KIND:number_unit
+TURN:1
+FACT-ID:ae2281969da76145
+BASIS:literal_extractor
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:ledger-s#turn1

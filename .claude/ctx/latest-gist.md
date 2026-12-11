@@ -1,52 +1,47 @@
-# Session memory (session eca3f61c, 287 turns)
+# Session memory (session ledger-seed-2026-12-06, 2 turns)
 
 Deterministic ledger recovered from the session transcript. Full detail: `ctxpack hydrate` on the session .ctx, or grep the raw transcript.
 
+_Decision lint armed: 264 comparisons over 24 decisions — 264 constraint pairs (168 turn-gated), 0 protected-subject checks; 0 unresolved._
+
+## Constraints (verbatim — do not violate)
+- Constraint: no rules-file generation until marker-only capture ships. (turn 1, fact b9d4151592cf1c44)
+- Constraint: every pull request on the tracked plan carries Decision and Constraint lines and banks its session. (turn 1, fact b446d9d4fb6e92be)
+- Constraint: each pull request gets at most two review rounds, and the reviewer merges once it is approved and green. (turn 1, fact 5b00d600c317b3b4)
+- Constraint: for Stage 0 work, verify stays report-only. (turn 1, fact 10f633cc3d039172)
+- Constraint: CTX.ai is the only codebase; behaviour changes ship as a CTX.ai release, and other repositories pin a hash-checked wheel. (turn 1, fact d3c068546a7aa7d4)
+- Constraint: LEDGER_TAMPERED becomes blocking only after Phase 1 exit criterion 2 is met and then 2 clean weeks pass. (turn 1, fact a109fac10137e67d)
+- Constraint: CTX.ai is public, so nothing committed there (ledger, docs, pull request descriptions) may contain local paths, private repository names, private project details or session links. (turn 1, fact 92ba5214bc39818e)
+
 ## Decisions
-- Decision: current-session lint comparisons gate on strictly-earlier constraint turns (integer turn carried per constraint; cross-session rows always apply), because the old same-turn-only skip let a decision be flagged against future text — a retroactive conflict the contract for (turn 281)
-- Decision: the onboard conventions block is bumped to v4 with the turn-FINAL marker rule and the Supersedes: override convention, because the v3 template silently withheld both from cohort repos on refresh. (turn 281)
-- Decision: the checkpoint journal carries lint_status/lint_error/lint_ledgers_skipped, because a swallowed lint exception journaled the same zeros as a clean run and the governance signal could die silently. (turn 281)
-- Decision: the resume-probe ctx arm (v2) appends the source session's session-literals block, because the baseline arm under-modeled the documented read path — this is the fix pre-registered on 2026-07-05, not post-hoc tuning, and the result files self-describe via the new ctx_arm (turn 281)
-- Decision: the two remaining KP_SDLC literal misses stand as graded; before the next probe run, pre-register a same-turn disambiguation rule (skip or hint probes where more than one same-kind literal shares the source turn), because "the exact path near turn N" is degenerate when  (turn 281)
+- Decision: CTX no longer competes with agent harnesses on in-session memory; it is the cross-harness record and merge-time fact-checker under whichever harness and AI reviewer is in use. (turn 1, fact 7eb406090a421e04)
+- Decision: CTX has three jobs: keep the reviewer rules file current, check agent claims against hard evidence at merge, and keep a tamper-evident decision record. (turn 1, fact c019edc7e789bde6)
+- Decision: the kill test has two independent exits, one for the memory and rules layer and one for the merge-time evidence checker. (turn 1, fact a15f533a039c41a7)
+- Decision: the memory and rules layer is killed if the decision-marker rate on merged pilot pull requests stays below a threshold set before the clock starts, or if the generated rules file does no better than a hand-kept CONSTRAINTS.md on the same reviewer and cases, held-out cases included. (turn 1, fact aa093d20911342aa)
+- Decision: the merge-time evidence checker is judged on its own, by real overclaims caught that reviewers missed against false stops, and it stays if its catches are real and its noise is tolerable, whatever happens to the memory layer. (turn 1, fact 5d4e1e9e0677010f)
+- Decision: the 4-week kill-test clock starts only after CI-backed verifier evidence ships and the pilot repository's switch-over merges. (turn 1, fact ae65efb3426e2bc1)
+- Decision: while verify is report-only, every finding is tagged weekly as useful or noise, and a false stop is a finding a reviewer tagged as noise. (turn 1, fact 37e9b8b57114d06f)
+- Decision: CTX.ai and its tracking repository use CTX as their own decision ledger, with verify in CI in report-only mode, before any wider rollout. (turn 1, fact 351be29c4005c1d1)
+- Decision: Stage 0 ships one pull request per item: the public-hygiene check, bringing CTX.ai's ledger current from a committed seed transcript, portable hooks, a ledger for the tracking repository, and a weekly metrics Action. (turn 1, fact 3c0e4111c95a49e5)
+- Decision: the weekly metrics run as a scheduled GitHub Action with a read-only token, writing only to a metrics branch, not as a local routine. (turn 1, fact d1caad46e31ad654)
+- Decision: retiring the older ledger files that contain local paths is tested later and separately, by retention receipt, without rewriting public history. (turn 1, fact 26064c94d1f09492)
+- Decision: after Stage 0 the build order is GitHub-confirmed verifier evidence first, then a fix for ledger collisions across parallel branches, then merge-time decision recording with a Decision section in the pull request template, then a finding when CTX is off, then small items, then a Stop-hook reminder as a backup only, and LEDGER_TAMPERED blocking last. (turn 1, fact 16289f28e230a3be)
+- Decision: rules-file generation and silent-rule-change detection are parked. (turn 1, fact 3ac53348d9feabb5)
+- Decision: the decision-against-decision conflict lint is to be replaced, after Stage 0, by subject-keyed decisions with a supersession check. (turn 1, fact 38684d522a5fc5f8)
+- Decision: the Phase 1 exit criteria and bars are approved as proposed. (turn 1, fact 0882fb1b83894c8e)
+- Decision: Phase 1 exit criterion 1 is byte-identical checkpoint, briefing and verify output across 3 operating systems, Python 3.10 and 3.13, and PYTHONHASHSEED 0, 1 and random. (turn 1, fact a755a71c168c283b)
+- Decision: Phase 1 exit criterion 2 is zero false LEDGER_TAMPERED with 3 parallel branches merged in all 6 orders, with every real-tamper fixture still caught. (turn 1, fact d719198d871e7562)
+- Decision: Phase 1 exit criterion 3 is a finding when a code-changing agent pull request banks no session. (turn 1, fact 1c8fc3cc3e31b10f)
+- Decision: Phase 1 exit criterion 4 is an install proven in a real Claude cloud session. (turn 1, fact 031510f710818849)
+- Decision: Phase 1 exit criterion 5 is 100% of marked lines banked at merge over 20 consecutive pull requests. (turn 1, fact 720ae79774ecd105)
+- Decision: Phase 1 exit criterion 6 is false alarms measured on at least 50 pull requests, with a finding code allowed to block only at 10% or less over at least 20 labelled findings. (turn 1, fact 5f874783b8bc7c35)
+- Decision: Phase 1 exit criterion 7 is the evidence checker working on live CI, where a green run exits 0 and a failed job gives VERIFIER_EVIDENCE_MISSING. (turn 1, fact d66411ecfdf57210)
+- Decision: Phase 1 exit criterion 8 is the public-hygiene gate required on CTX.ai main. (turn 1, fact 877206e33c57bc18)
+- Decision: Phase 1 exit criterion 9 is every committed seed reproducing byte for byte. (turn 1, fact 6f4622c24c8901cd)
 
 ## Exact identifiers (verbatim)
-- d2ed148 [git_sha] (turn 281)
-- tests/test_conflict_lint.py [path] (turn 281)
-- 3b25fbf [git_sha] (turn 281)
-- e393408 [git_sha] (turn 281)
-- 619d5850a72200b7 [git_sha] (turn 281)
-
-## Memory incidents (ctx telemetry)
-- ctx-incident: saved | fact="rank/v1+lint ship state and next action after /clear" | expected="one-call resume restores working state" | got="ctxpack session resume returned all 13 decisions, commits f2e7dae/b29352f/db9f37a/2f27a0a, and the drift-re-run next step" | evidence="zero transcript greps needed this session" (turn 281)
-- ctx-incident: native-better | fact="pre-registered ctx-arm fix wording (arm under-models session_literals/why read path)" | expected="ledger why/recall surfaces the registration text" | got="session why 'under-models' returned found=false (235 entities searched); wording recovered from auto-memory automem-drift-baseline-2026-07-05.md" | evidence="why output found:false; the registration existed on (turn 281)
+- 100% [number_unit] (turn 1, fact 52cc95a1c0366f77)
+- 10% [number_unit] (turn 1, fact ae2281969da76145)
 
 ## What was asked
-- continue (turn 1)
-- done? (turn 238)
-- I’m mostly aligned (turn 282)
-
-## Tasks
-- Re-materialize CTX_mod + KP_SDLC ledgers under rank/v1 (turn 35)
-- Run drift + recall probe re-runs (rank/v1 delta) (turn 37)
-- Fix same-session temporal filtering in conflict_lint.py (turn 92)
-- Update onboard CLAUDE.md template with turn-final + Supersedes conventions (turn 94)
-- Journal lint_status so lint crashes are distinguishable from clean (turn 96)
-
-## Errors seen
-- Exit code 1 warning: in the working copy of 'ctxpack/benchmarks/agentic/resume_probe.py', LF will be replaced by CRLF the next time Git touches it warning: in the working copy of 'tests/test_resume_probe.py', LF will be replaced by CRLF the (turn 205)
-- Exit code 1 repo=KP_SDLC set=recall probes=20 (decision, literal, rationale) arms=['ctx', 'grep', 'closed', 'automem'] [ 1/20] decision ???? ctx=4051bpe [ 2/20] literal ???? ctx=4020bpe [ 3/20] rationale ???? ctx=4060bpe [ 4/20] decision ?? (turn 221)
-- Exit code 1 Traceback (most recent call last): File "<string>", line 1, in <module> import json,sys; d=json.load(sys.stdin); [print(r['turn'], r['kind'], r['value'][:70]) for r in d['literals'] if 480 <= r['turn'] <= 600] ~~~~~~~~~^^^^^^^^^ (turn 254)
-- Exit code 1 Exception calling "Substring" with "2" argument(s): "Index and length must refer to a location within the string. Parameter name: length" At line:1 char:138 + ... tFrom-Json; ($j.results | Where-Object { $_.arm -eq 'ctx' }).answ (turn 261)
-- <tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error> (turn 273)
-
-## Files changed
-- C:\Users\kapil\Documents\CTX_mod\ctxpack\benchmarks\agentic\resume_probe.py (3 edits) (turn 80)
-- C:\Users\kapil\Documents\CTX_mod\tests\test_resume_probe.py (3 edits) (turn 88)
-- C:\Users\kapil\Documents\CTX_mod\ctxpack\cli\main.py (2 edits) (turn 146)
-- C:\Users\kapil\Documents\CTX_mod\tests\test_onboard.py (2 edits) (turn 154)
-- C:\Users\kapil\Documents\CTX_mod\ctxpack\agent\conflict_lint.py (10 edits) (turn 177)
-- C:\Users\kapil\Documents\CTX_mod\ctxpack\agent\checkpoint.py (2 edits) (turn 182)
-- C:\Users\kapil\Documents\CTX_mod\tests\test_conflict_lint.py (2 edits) (turn 190)
-- C:\Users\kapil\AppData\Local\Temp\claude\C--Users-kapil-Documents-CTX-mod\eca3f61c-a652-42b3-b60b-d427b24bbc5c\scratchpad\commitmsg.txt (1 edits) (turn 208)
-- C:\Users\kapil\.claude\projects\C--Users-kapil-Documents-CTX-mod\memory\rank-v1-conflict-lint-shipped.md (2 edits) (turn 270)
-- C:\Users\kapil\.claude\projects\C--Users-kapil-Documents-CTX-mod\memory\MEMORY.md (2 edits) (turn 276)
+- Seed transcript for CTX.ai's own ledger: the owner-approved decisions and constraints of 6 December 2026, recorded from the tracking issue in public-safe wording. (turn 0, fact 2d9a37042d0e9458)
