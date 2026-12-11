@@ -6,7 +6,9 @@
 before the seed. Any change to what a pinned checkpoint writes (a new
 journal key, a different gist line) breaks that reproduction. This test
 reruns it from the committed files alone, so it also works in a shallow
-checkout without the earlier commit.
+checkout without the earlier commit. It reads each file as the blob
+committed at HEAD, not from the working copy, since a Windows checkout with
+`core.autocrlf` turns every LF in the working copy into CRLF.
 
 The ledger before the seed is the first 46 journal rows, the first 177
 event rows and the twelve session files of the six earlier sessions, all
@@ -22,13 +24,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
+import subprocess
 
 from ctxpack.cli.main import main
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LEDGER = os.path.join(REPO, ".claude", "ctx")
-SEED = os.path.join(REPO, ".ctx", "seed", "ledger-seed-2026-12-06.jsonl")
+LEDGER = ".claude/ctx"
+SEED = ".ctx/seed/ledger-seed-2026-12-06.jsonl"
 SEED_SHA256 = "4997b00dc859fed7db5f4eb495fbc110a937bdfb38ece97345045af12c478d79"
 
 # the ledger before the seed: name -> (rows kept from the committed file,
@@ -75,35 +77,42 @@ def _rows(data: bytes, count: int) -> bytes:
     return data[:end]
 
 
-def _committed(name: str) -> bytes:
-    with open(os.path.join(LEDGER, name), "rb") as f:
-        return f.read()
+def _committed(path: str) -> bytes:
+    # the raw blob at HEAD: no line-ending or other checkout filter applies
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    return subprocess.check_output(
+        ["git", "-C", REPO, "cat-file", "blob", f"HEAD:{path}"], env=env)
+
+
+def _ledger(name: str) -> bytes:
+    return _committed(f"{LEDGER}/{name}")
 
 
 def test_the_pins_are_the_committed_seed():
     """Regression pin: the pinned bytes are still what is committed. Later
     checkpoints may append rows and rewrite the two rollup gists, so only
     the parts the seed run left are compared."""
-    with open(SEED, "rb") as f:
-        assert _sha(f.read()) == SEED_SHA256
+    assert _sha(_committed(SEED)) == SEED_SHA256
     for name, sha in AFTER.items():
         if name in AFTER_ROWS:
-            assert _sha(_rows(_committed(name), AFTER_ROWS[name])) == sha, name
+            assert _sha(_rows(_ledger(name), AFTER_ROWS[name])) == sha, name
         elif name not in ("latest-gist.md", "project-gist.md"):
-            assert _sha(_committed(name)) == sha, name
+            assert _sha(_ledger(name)) == sha, name
 
 
 def test_the_seed_reproduces_byte_for_byte(tmp_path):
     out = tmp_path / "ctx"
     out.mkdir()
     for name, (rows, sha) in BEFORE.items():
-        data = _committed(name)
+        data = _ledger(name)
         if rows is not None:
             data = _rows(data, rows)
         assert _sha(data) == sha, f"cannot rebuild {name} as it was"
         (out / name).write_bytes(data)
-    seed = tmp_path / os.path.basename(SEED)
-    shutil.copyfile(SEED, seed)
+    seed = tmp_path / SEED.rsplit("/", 1)[1]
+    seed.write_bytes(_committed(SEED))
+    assert _sha(seed.read_bytes()) == SEED_SHA256
 
     assert main(["checkpoint", "--transcript", str(seed), "--out", str(out),
                  "--as-of", "2026-12-06"]) == 0
