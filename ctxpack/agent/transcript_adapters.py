@@ -40,6 +40,7 @@ Zero runtime dependencies (stdlib only).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -60,6 +61,12 @@ class NormalizedTranscript:
     adapter: str = ""
     capture_inputs: list[tuple[str, str, str, str]] = field(default_factory=list)
     raw_lines: int = 0  # parseable JSONL objects seen (hollow guard)
+    # SessionStart delivery evidence (Claude Code only). ``None`` means
+    # the adapter does not look, which is not the same as "looked and
+    # found none" (absent is not zero). See _session_start_record.
+    session_start_records: "Optional[list[list[str]]]" = None
+    session_start_unparsed: int = 0
+    last_assistant_ts: str = ""
 
 
 def read_jsonl(path: str) -> "list[dict]":
@@ -94,7 +101,17 @@ class ClaudeCodeAdapter:
 
     def normalize(self, rows: "list[dict]") -> NormalizedTranscript:
         out = NormalizedTranscript(adapter=self.name, raw_lines=len(rows))
+        starts: "list[tuple[str, str, str]]" = []
+        unparsed: "list[str]" = []
         for d in rows:
+            if d.get("type") == "attachment" and not d.get("isSidechain"):
+                found = _session_start_record(d)
+                if found is not None:
+                    if found[1]:
+                        starts.append(found)
+                    else:
+                        unparsed.append(found[2])
+                continue
             if d.get("type") not in ("user", "assistant"):
                 continue
             if d.get("isMeta"):
@@ -110,7 +127,48 @@ class ClaudeCodeAdapter:
             out.entries.append(d)
             if not out.session_id:
                 out.session_id = str(d.get("sessionId", ""))
+            if d.get("type") == "assistant" and d.get("timestamp"):
+                out.last_assistant_ts = str(d.get("timestamp"))
+        # Records stamped with another session's id are not this
+        # session's starts; a record with no id is kept.
+        mine = ("", out.session_id)
+        out.session_start_records = [
+            [ts, sha] for ts, sha, sid in starts if sid in mine]
+        out.session_start_unparsed = sum(1 for sid in unparsed if sid in mine)
         return out
+
+
+def _session_start_record(d: dict) -> "Optional[tuple[str, str, str]]":
+    """``(timestamp, sha256, session id)`` of a SessionStart ``hook_success``
+    attachment, with an empty sha256 when its stdout carries no
+    ``additionalContext`` string; ``None`` for any other row.
+
+    Claude Code writes this row when a SessionStart hook's output reaches
+    the session, and ``stdout`` holds the hook's JSON. The sha256 is over
+    the same UTF-8 text the hook's receipt hashes, so the two can be paired
+    without keeping the text. This is Claude Code's internal format and can
+    change without notice: a reader may say only that the record was seen
+    in the transcript, never that the model read it.
+    """
+    att = d.get("attachment")
+    if not isinstance(att, dict) or att.get("type") != "hook_success":
+        return None
+    if att.get("hookEvent") != "SessionStart":
+        return None
+    ts = str(d.get("timestamp") or "")
+    sid = str(d.get("sessionId") or "")
+    context = None
+    try:
+        payload = json.loads(str(att.get("stdout") or ""))
+        if isinstance(payload, dict):
+            spec = payload.get("hookSpecificOutput")
+            if isinstance(spec, dict):
+                context = spec.get("additionalContext")
+    except (ValueError, RecursionError):
+        context = None
+    if not isinstance(context, str) or not ts:
+        return ts, "", sid
+    return ts, hashlib.sha256(context.encode("utf-8")).hexdigest(), sid
 
 
 # ── Codex CLI rollout ────────────────────────────────────────────────

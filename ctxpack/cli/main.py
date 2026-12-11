@@ -1887,10 +1887,15 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         record_hook_failure(
             out_dir, event=str(args.event), code=error or "hook_error",
             exc=exc, session=receipt_sid)
+    # What started the session (Claude Code's `source`: startup, resume,
+    # clear or compact), so delivery can be counted per kind of start.
+    # Cursor's input has no such field, and a missing one stays missing.
+    trigger = None if harness == "cursor" else payload.get("source")
     record_injection(out_dir, session_id=receipt_sid,
                      context=gist, outcome=outcome, error=error,
                      exc=exc, gap_warning=bool(warning),
-                     outgoing_redactions=outgoing_redactions)
+                     outgoing_redactions=outgoing_redactions,
+                     trigger=trigger)
     return 0
 
 

@@ -414,6 +414,12 @@ class ParsedTranscript:
     # journal row takes its ts from here so the row reproduces.
     last_timestamp: str = ""
     marker_provenance: dict[str, dict] = field(default_factory=dict)
+    # SessionStart records the transcript shows (``[timestamp, sha256]``
+    # pairs, never the text), for the delivery check in session stats.
+    # ``None`` when the adapter does not look (absent is not zero).
+    session_start_records: "Optional[list[list[str]]]" = None
+    session_start_unparsed: int = 0
+    last_assistant_ts: str = ""
 
 
 def _clean(text: str, limit: int = 300) -> str:
@@ -1418,4 +1424,7 @@ def parse_transcript(
                 [str(entry.get("timestamp") or "") for entry in entries])
             if _ISO_TS_RE.match(ts)
         ), ""),
+        session_start_records=normalized.session_start_records,
+        session_start_unparsed=normalized.session_start_unparsed,
+        last_assistant_ts=normalized.last_assistant_ts,
     )

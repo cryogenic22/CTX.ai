@@ -203,6 +203,17 @@ Key metrics and how to read them:
   journal. This page does not turn them into a token-savings figure.
 - **`checkpoint_latency_ms`** is recorded on the same journal. This page
   does not state a latency bound.
+- **`startup_injection`** counts what the SessionStart hook wrote to its
+  stdout (`measures: emitted_to_hook_stdout`), and `by_trigger` splits it
+  by Claude Code's `source` (startup, resume, clear, compact).
+  **`startup_injection.transcript_check`** says, for each emitted start,
+  whether Claude Code's transcript shows it: `seen`, `not_seen` or
+  `cannot_tell`. It pairs a receipt with a transcript record of the same
+  text written up to 10 seconds later, and says `not_seen` only for a
+  receipt from the Claude Code hook, in a transcript that records
+  SessionStart output, once the session has moved past those 10 seconds.
+  It reads Claude Code's own transcript format, which can change without
+  notice, and `seen` does not mean the model read or used the text.
 
 ### The two-week protocol (per repo)
 
