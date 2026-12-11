@@ -9,10 +9,18 @@ on:
 # Exit 1 is a blocking finding. Exit 2 means verify could not run.
 # contents: read is enough to check out the PR.
 # actions: write is required to upload the findings artifact when
-# the workflow token is restricted.
+# the workflow token is restricted. It also covers the read access
+# verify needs to confirm the contract's required_checks through the
+# Actions API.
 permissions:
   contents: read
   actions: write
+
+# A newer event on the same pull request (a push or a body edit)
+# replaces a run that is still waiting for CI.
+concurrency:
+  group: ctx-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -58,7 +66,38 @@ jobs:
               os.environ.get("PR_BODY") or "", encoding="utf-8")
           PY
 
+      - name: Wait for CI on this head
+        # needs: cannot reach a job in another workflow file, and moving
+        # verify into ci.yml would stop it re-running when the PR body is
+        # edited. So this job waits until every CI run for the head commit
+        # has finished, then verify reads one snapshot of ci-required.
+        # After 45 minutes verify runs anyway and reports the job as not
+        # passed, so waiting can never turn into a pass.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          filter='[.workflow_runs[] | select(.path | startswith(".github/workflows/ci.yml")) | .status]
+            | if length == 0 then "missing" elif all(. == "completed") then "completed" else "running" end'
+          deadline=$((SECONDS + 2700))
+          while :; do
+            state=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" \
+              --jq "${filter}") || state="error"
+            echo "CI runs for ${HEAD_SHA}: ${state}"
+            if [ "${state}" = "completed" ]; then
+              break
+            fi
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "::warning::CI has not finished; verify reports what it sees"
+              break
+            fi
+            sleep 30
+          done
+
       - name: ctxpack verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           /tmp/ctx-venv/bin/ctxpack verify \

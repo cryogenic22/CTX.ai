@@ -1,0 +1,11 @@
+# Ratifiers for this repository's governance files (SSH allowed_signers format).
+#
+# `.ctx/contract.json` names this file as its `ratifiers_file`. ctxpack verify
+# reads it from the base commit of a pull request: a change to the contract or
+# to this file is ratified by a commit signed with a key listed here, carrying
+# a `Ratifies:` trailer that names every governance path it changes.
+#
+# One principal: the repository owner, GitHub handle cryogenic22. No key is
+# listed yet. The owner adds a single line, "cryogenic22 <public key>", in a
+# pull request of their own. That first change cannot be ratified (this file
+# has no key at its base) and merges on the owner's go.
