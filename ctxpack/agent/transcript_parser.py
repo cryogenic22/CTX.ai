@@ -77,6 +77,8 @@ _DECISION_MARKER_RE = re.compile(
     + SCOPE_PAREN + r"\s*:"
 )
 _MARKER_WORD_RE = re.compile(r"(?i)(decision|conclusion|verdict|confirmed)")
+# An entry timestamp counts only when it starts with an ISO date.
+_ISO_TS_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T|$)")
 
 
 def decision_marker(text: str) -> str:
@@ -408,6 +410,9 @@ class ParsedTranscript:
     adapter: str = ""
     captured_context: list[dict] = field(default_factory=list)
     context_timestamp: str = ""
+    # Last ISO-dated entry timestamp (main thread): a pinned (--as-of)
+    # journal row takes its ts from here so the row reproduces.
+    last_timestamp: str = ""
     marker_provenance: dict[str, dict] = field(default_factory=dict)
 
 
@@ -1406,6 +1411,11 @@ def parse_transcript(
         context_timestamp=next((
             ts for ts in ([str(entry.get("timestamp") or "") for entry in entries]
                           + [row.get("ts", "") for row in captured])
-            if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T|$)", ts)
+            if _ISO_TS_RE.match(ts)
         ), "") if capture.unmarked else "",
+        last_timestamp=next((
+            ts for ts in reversed(
+                [str(entry.get("timestamp") or "") for entry in entries])
+            if _ISO_TS_RE.match(ts)
+        ), ""),
     )

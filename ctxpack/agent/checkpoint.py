@@ -797,6 +797,10 @@ def _write_checkpoint(
     separator, previous = next_journal_link(out_dir)
     corpus = parsed.corpus
 
+    # A caller-pinned date (--as-of) makes the journal row reproducible
+    # too: ts from the transcript, no latency. Read before the unmarked
+    # branch below fills as_of in on its own.
+    pinned = as_of is not None
     resolve_entities(corpus, supersede_by_recency=True)
     _apply_id_resolution(corpus.entities, _prior_fact_ids(out_dir))
     conflicts = detect_conflicts(corpus)
@@ -868,9 +872,14 @@ def _write_checkpoint(
     lit_fidelity, lit_extracted, lit_recovered = _literal_fidelity(
         corpus, ledger_text)
     import datetime
+    if capture.unmarked:
+        journal_ts = parsed.context_timestamp
+    elif pinned:
+        journal_ts = parsed.last_timestamp or str(as_of)
+    else:
+        journal_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
     journal_entry = {
-        "ts": (parsed.context_timestamp if capture.unmarked
-               else datetime.datetime.now(datetime.timezone.utc).isoformat()),
+        "ts": journal_ts,
         "session": parsed.session_id,
         "turns": parsed.last_turn,
         # turns this checkpoint added over this session's previous one —
@@ -888,7 +897,7 @@ def _write_checkpoint(
         # built over receipts must be able to tell versions apart.
         "extractor": factid.EXTRACTOR_VERSION,
         "redaction": redaction.REDACTION_VERSION,
-        **({} if capture.unmarked else {
+        **({} if capture.unmarked or pinned else {
             "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}),
         # identifier fidelity across the fold (feedback #7): 1.0 = the
         # ledger is lossless for ids; a dip means the read path dropped one
