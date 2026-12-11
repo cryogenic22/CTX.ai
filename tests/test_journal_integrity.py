@@ -23,6 +23,44 @@ BASE = "50e95496328302e5d4ed761a338656976d87773f"
 LEDGER = ".claude/ctx"
 TARGET = "session-bdfbd48b.ctx"
 CONTRACT = ".ctx/contract.json"
+# A shallow CI checkout has no BASE, so _actual_ledger rebuilds BASE's ledger
+# from HEAD and checks every file against BASE's own sha256. The journal and
+# events log only grow, so BASE's copies are their first rows at HEAD, and
+# BASE's latest-gist.md was a copy of session-eca3f61c's gist. Each checkpoint
+# rewrites project-gist.md, so it cannot be rebuilt and the fallback leaves it
+# out; none of the commands these tests run reads it.
+BASE_LEDGER = {  # name at BASE: (name at HEAD, rows kept or None, sha256)
+    "checkpoints.jsonl": ("checkpoints.jsonl", 46,
+                          "b8a94a8c26fd2968fa20ab04ad80bd418c2abb0bc7624d88275d114e471f2563"),
+    "events.jsonl": ("events.jsonl", 177,
+                     "c7f283a999180fce616708c48fbaa6c121252084ea40a7ab4ba318428dac31b0"),
+    "latest-gist.md": ("session-eca3f61c-gist.md", None,
+                       "4ff2637ba62380a9967775df771c643359158fee5a0448995f68f30d0e707ecb"),
+    "session-04247ced-gist.md": (None, None,
+                                 "e976a741c5f5efd615a679a830a1e4cfd603d2b39442c786f0394835df0194fb"),
+    "session-04247ced.ctx": (None, None,
+                             "ec56441dc53b98f7850ad43eaca43d34a8c2ff4fd962fedf1985597f68e45adb"),
+    "session-a21df970-gist.md": (None, None,
+                                 "e189ab1430a00119f63abecfc6f0292d33fd237d76b4c835b867a2abcfad1625"),
+    "session-a21df970.ctx": (None, None,
+                             "9746abf94e3085cbe43e03a6f5b47678d497fd82c88874f089ef80725cc9ed6d"),
+    "session-a4fac788-gist.md": (None, None,
+                                 "f3faf1ab7312d3f03f57dc18234a4dac7b5a82fe761e16ff8eb7b812f5028c8d"),
+    "session-a4fac788.ctx": (None, None,
+                             "d558bb6df24ff3f4c9e398dcf2ccc40be52b7a39f8ce046ceab6a94a942be4a9"),
+    "session-bae8e5d2-gist.md": (None, None,
+                                 "c663143abde640d1909d6f50fa2e163a21b741f22ec15c78a59c165a603a0818"),
+    "session-bae8e5d2.ctx": (None, None,
+                             "bed997a046a3c0d1fede9405f4b0f63c6636281ff5fbcddbba27540f4775e48b"),
+    "session-bdfbd48b-gist.md": (None, None,
+                                 "9742d113e239a366fad2d5d47ac3ad6abaf6296841248b38cbffff044a9eef05"),
+    "session-bdfbd48b.ctx": (None, None,
+                             "a9a7528b6f5834212adf41ab3bf26d17ecccbbf01bf2e7962bf4ba1c6b4e28c6"),
+    "session-eca3f61c-gist.md": (None, None,
+                                 "4ff2637ba62380a9967775df771c643359158fee5a0448995f68f30d0e707ecb"),
+    "session-eca3f61c.ctx": (None, None,
+                             "f948cd69c6c40bad50269a0d93591ab554b3a54485f95e054715ca034ca34f93"),
+}
 
 
 def _env(seed="0"):
@@ -67,13 +105,23 @@ def _actual_ledger(repo):
     available = subprocess.run(
         ["git", "-C", str(ROOT), "cat-file", "-e", f"{BASE}^{{commit}}"],
         capture_output=True, env=_env(), check=False)
-    # Shallow CI checkouts still contain the same ledger blobs at HEAD.
-    revision = BASE if available.returncode == 0 else "HEAD"
-    names = _git(ROOT, "ls-tree", "-r", "--name-only", "-z", revision, "--", LEDGER)
-    for raw in names.split(b"\0"):
-        if raw:
-            name = raw.decode()
-            _write(repo, name, _git(ROOT, "show", f"{revision}:{name}"))
+    if available.returncode == 0:
+        names = _git(ROOT, "ls-tree", "-r", "--name-only", "-z", BASE, "--", LEDGER)
+        for raw in names.split(b"\0"):
+            if raw:
+                name = raw.decode()
+                _write(repo, name, _git(ROOT, "show", f"{BASE}:{name}"))
+    else:
+        for name, (source, rows, _) in BASE_LEDGER.items():
+            data = _git(ROOT, "show", f"HEAD:{LEDGER}/{source or name}")
+            if rows is not None:
+                end = 0
+                for _ in range(rows):
+                    end = data.index(b"\n", end) + 1
+                data = data[:end]
+            _write(repo, f"{LEDGER}/{name}", data)
+    for name, (_, _, sha) in BASE_LEDGER.items():
+        assert _digest((repo / LEDGER / name).read_bytes()) == sha, name
     assert _digest((repo / LEDGER / JOURNAL).read_bytes()) == "b8a94a8c26fd2968fa20ab04ad80bd418c2abb0bc7624d88275d114e471f2563"
     return repo / LEDGER
 
