@@ -181,7 +181,9 @@ def test_session_stats_aggregates_journal(ledger, tmp_path):
     t2 = _write_transcript(tmp_path, "cafebabe-session", name="s2.jsonl")
     run_checkpoint(t2, ledger, as_of="2026-07-03")
     t1 = _write_transcript(tmp_path, "feedbeef-session", name="s1b.jsonl")
-    run_checkpoint(t1, ledger, as_of="2026-07-03")
+    # A live pack (no --as-of), the only kind that records latency_ms:
+    # pinned packs leave it out so their journal row reproduces.
+    run_checkpoint(t1, ledger)
 
     stats = session_stats(ledger)
     assert stats["sessions"] == 2
@@ -191,6 +193,16 @@ def test_session_stats_aggregates_journal(ledger, tmp_path):
     assert stats["checkpoint_latency_ms"]["max"] > 0
     assert len(stats["gist_bpe"]["latest_per_session"]) == 2
     assert stats["turns_packed"] > 0
+
+
+def test_session_stats_latency_absent_for_pinned_only_journal(ledger):
+    """Pinned packs record no latency, so the stats give an empty block,
+    never a zero. Red on the parent, where pinned rows carried latency."""
+    from ctxpack.agent.session_reader import session_stats
+
+    stats = session_stats(ledger)
+    assert stats["checkpoints"] == 1
+    assert stats["checkpoint_latency_ms"] == {}
 
 
 def test_session_stats_missing_journal_raises(tmp_path):
