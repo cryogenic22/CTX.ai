@@ -1549,13 +1549,44 @@ class _EgressScanFailed(Exception):
     """The SessionStart egress scan raised. The hook emits nothing."""
 
 
-def _session_start_context(out_dir: str, settings, warning: str) -> "tuple[str, int]":
+# Claude Code caps a hook's additionalContext at 10,000 characters. Over
+# the cap it shows a file path and a 2,000-character preview instead and
+# does not ask the model to read the file. Its SessionStart output stays
+# well under that, whatever the configured brief budget.
+CLAUDE_SESSION_START_MAX_CHARS = 9000
+# The last line of that output, inside the same cap: the capped brief can
+# leave facts out, and this command prints the full record.
+CLAUDE_SESSION_START_RESUME_LINE = (
+    "Resume: `ctxpack session resume` for the full gist, decisions, "
+    "constraints, failed approaches and exact identifiers.")
+
+
+def _claude_session_start_settings(settings):
+    """``settings`` with the budget lowered to Claude Code's cap if above it.
+
+    A ``tokens`` budget counts ``(chars + 3) // 4``, so a cap of
+    ``CLAUDE_SESSION_START_MAX_CHARS // 4`` tokens holds the text to the
+    same number of characters.
+    """
+    import dataclasses
+
+    cap = CLAUDE_SESSION_START_MAX_CHARS
+    if settings.unit == "tokens":
+        cap //= 4
+    if settings.budget <= cap:
+        return settings
+    return dataclasses.replace(settings, budget=cap)
+
+
+def _session_start_context(out_dir: str, settings, warning: str,
+                           footer: str = "") -> "tuple[str, int]":
     """Brief plus gap warning, redacted, then fitted to the budget.
 
     Each candidate is redacted before it is measured. The loop shrinks
     the composer budget until the redacted text fits, so a
     ``[REDACTED:type]`` replacement cannot push the hook over budget.
-    A scanner exception becomes :class:`_EgressScanFailed`.
+    A scanner exception becomes :class:`_EgressScanFailed`. A ``footer``
+    becomes the last line of any non-empty output, inside the budget.
     """
     from ..agent.checkpoint import read_startup_context
     from ..core.redaction import redact as _redact_outgoing
@@ -1566,13 +1597,21 @@ def _session_start_context(out_dir: str, settings, warning: str) -> "tuple[str, 
 
     def compose(room: int) -> str:
         reserve = count_budget(warning + "\n\n", unit) if warning else 0
+        if footer:
+            # The body ends with a newline, so the footer adds itself and
+            # one more. Any shortfall is caught by the measure below.
+            reserve += count_budget(footer + "\n", unit)
         brief_room = room - reserve
         body = ""
         if brief_room > 0:
             body = read_startup_context(out_dir, budget=brief_room, unit=unit)
         if warning:
-            return f"{warning}\n\n{body}" if body else warning
-        return body
+            text = f"{warning}\n\n{body}" if body else warning
+        else:
+            text = body
+        if footer and text:
+            text = text.rstrip("\n") + "\n" + footer + "\n"
+        return text
 
     def redact_or_fail(text: str) -> "tuple[str, int]":
         try:
@@ -1747,6 +1786,8 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     try:
         from ..agent.brief import load_brief_settings
         settings = load_brief_settings(out_dir)
+        if harness != "cursor":
+            settings = _claude_session_start_settings(settings)
     except Exception as e:  # noqa: BLE001 — a broken ledger must not break
         outcome, error = FAILED, "startup_read_failed"
         exc = e
@@ -1791,8 +1832,9 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             # on the redacted text. `[REDACTED:type]` is longer than some
             # secrets; measuring only the pre-redaction brief lets that
             # expansion push the hook over its budget.
+            footer = "" if harness == "cursor" else CLAUDE_SESSION_START_RESUME_LINE
             gist, outgoing_redactions = _session_start_context(
-                out_dir, settings, warning)
+                out_dir, settings, warning, footer)
         except _EgressScanFailed as e:
             # FAIL-CLOSED: a scan crash must never present as a healthy
             # empty result, and unscanned bytes are never emitted.
