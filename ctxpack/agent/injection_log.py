@@ -66,6 +66,26 @@ INJECTED = "injected"   # non-empty context handed to the agent
 EMPTY = "empty"         # hook ran, had nothing to say (fresh repo, or a gap)
 FAILED = "failed"       # hook raised; the session started with no memory
 
+# What started the session, from the ``source`` field of Claude Code's
+# SessionStart input. Only these values persist; anything else is
+# "other" (TM-7: no caller-supplied string reaches a row). A payload with
+# no ``source`` leaves no ``trigger`` key: absent is not zero.
+TRIGGERS = ("startup", "resume", "clear", "compact")
+OTHER_TRIGGER = "other"
+
+# A receipt pairs with a transcript record of the same text written at
+# or after it and less than this many seconds after it. The receipt's time is cut to whole
+# seconds and Claude Code writes its record as the hook exits, so real
+# pairs sit well under one second apart; an unchanged ledger repeats the
+# same text at every start, so a hash match alone would pair a dropped
+# start with a later one.
+SESSION_START_WINDOW_S = 10
+
+
+def _bounded_trigger(value: object) -> str:
+    return value if value in TRIGGERS else OTHER_TRIGGER  # type: ignore[return-value]
+
+
 # TM-7: this journal is written where no scanner ever looks, so it must
 # never receive free exception text — a message can embed secret bytes
 # (a token inside an OSError path). Only these stable codes persist;
@@ -103,14 +123,18 @@ def record_injection(out_dir: str,
                      exc: object = None,
                      gap_warning: bool = False,
                      outgoing_redactions: int = 0,
-                     source: str = "session-start") -> None:
+                     source: str = "session-start",
+                     trigger: object = None) -> None:
     """Append one injection row. Never raises.
 
     ``error`` takes a stable code from :data:`ERROR_CODES`; ``exc`` the
     raising exception OBJECT, persisted only as its
     :func:`classify_exception` category. Free text handed to ``error``
     coerces to ``unknown_error``, and no parameter can put a
-    caller-supplied string on the row (TM-7/TC-13)."""
+    caller-supplied string on the row (TM-7/TC-13). ``trigger`` is the
+    harness's own ``source`` value: one of :data:`TRIGGERS` persists as
+    itself, any other value as ``"other"``, and ``None`` (no ``source``
+    in the payload) writes no ``trigger`` key."""
     try:
         text = context or ""
         if not outcome:
@@ -127,6 +151,8 @@ def record_injection(out_dir: str,
                        if text else ""),
             "gap_warning": bool(gap_warning),
         }
+        if trigger is not None:
+            row["trigger"] = _bounded_trigger(trigger)
         if outgoing_redactions:
             # egress scan hits — the emitted bytes were already
             # type-only redacted; the count is the audit trail
@@ -326,6 +352,19 @@ def injection_stats(ledger_dir: str) -> dict[str, Any]:
                             "mean": round(sum(sizes) / len(sizes), 1)}
                            if sizes else {}),
     }
+    by_trigger: dict[str, int] = {}
+    unrecorded = 0
+    for row, _ in valid_rows:
+        if "trigger" in row:
+            key = _bounded_trigger(row.get("trigger"))
+            by_trigger[key] = by_trigger.get(key, 0) + 1
+        else:
+            unrecorded += 1
+    # what started each session, where the hook recorded it; rows from
+    # before the field existed (or from a harness with no `source`) are
+    # counted as unrecorded, never folded into a value
+    stats["by_trigger"] = dict(sorted(by_trigger.items()))
+    stats["trigger_unrecorded"] = unrecorded
     if valid_rows:
         latest = valid_rows[-1][0]
         stats["latest"] = {"outcome": latest.get("outcome"),
@@ -333,3 +372,146 @@ def injection_stats(ledger_dir: str) -> dict[str, Any]:
                            "sha256": str(latest.get("sha256") or "")[:16],
                            "ts": latest.get("ts")}
     return stats
+
+
+def _parse_ts(value: object):
+    """An aware UTC datetime from an ISO timestamp, else ``None``."""
+    if not isinstance(value, str) or not value:
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        when = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    return when.astimezone(datetime.timezone.utc)
+
+
+SEEN = "seen"
+NOT_SEEN = "not_seen"
+CANNOT_TELL = "cannot_tell"
+_CHECK_STATES = (SEEN, NOT_SEEN, CANNOT_TELL)
+
+
+def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
+    """Pair each ``injected`` receipt with the transcript's own record of
+    the start: ``seen`` / ``not_seen`` / ``cannot_tell``. ``{}`` when the
+    receipt log is absent (unmeasured, never "none seen").
+
+    ``journal_rows`` are checkpoint journal rows; the LAST row per session
+    is used, since every checkpoint re-reads the whole transcript. Its
+    ``session_start_records`` lists ``[timestamp, sha256]`` for each
+    SessionStart record Claude Code wrote, and ``last_assistant_ts`` how
+    far the transcript had got.
+
+    Per receipt (session S, time t, sha256 h):
+
+    - ``seen``: a record in S's row with sha256 h, written at or after t
+      and less than :data:`SESSION_START_WINDOW_S` seconds after it, was
+      paired with this receipt. Records are taken in time order, and each
+      pairs once, with the nearest earlier unpaired receipt of the same
+      text inside the window.
+    - ``not_seen``: no record was paired with it, the receipt came from
+      the Claude Code hook (it has a ``trigger``), S's transcript records
+      SessionStart output at all (one record or more), no unpaired record
+      of the same text is stamped up to the window's length before t
+      (clock skew could make that one this start), and an assistant turn
+      came :data:`SESSION_START_WINDOW_S` seconds or more after t.
+    - ``cannot_tell``: anything else. That covers no checkpoint of S, a
+      row without these fields (written before they existed, or for a
+      transcript with no SessionStart record), a legacy receipt with an
+      8-character session prefix, a record stamped just before the
+      receipt, and a session that has not yet moved past the window.
+
+    The record is Claude Code's internal format, which can change without
+    notice. ``seen`` means the transcript shows the start; nothing here
+    says the model read it or used it.
+    """
+    got = _read_rows(ledger_dir)
+    if got is None:
+        return {}
+    rows, _ = got
+    last: dict[str, dict] = {}
+    for row in journal_rows:
+        if isinstance(row, dict):
+            last[str(row.get("session", ""))] = row
+    window = datetime.timedelta(seconds=SESSION_START_WINDOW_S)
+
+    receipts = []
+    for index, row in enumerate(rows):
+        rec = _receipt_session_outcome(row)
+        if rec is None or rec[1] != INJECTED:
+            continue
+        receipts.append((_parse_ts(row.get("ts")), index, rec, row))
+
+    # Pair per session, record by record in time order: each record takes
+    # the NEAREST earlier unpaired receipt of the same text inside the
+    # window (ties by file order), so a dropped start just before a
+    # recorded one does not take its record.
+    by_session: dict[str, list[int]] = {}
+    for at_index, (when, _, (session, _, kind), row) in enumerate(receipts):
+        if kind == "full" and when is not None and row.get("sha256"):
+            by_session.setdefault(session, []).append(at_index)
+    paired: set[int] = set()
+    leftover: dict[str, list] = {}      # unpaired records, per session
+    for session, members in by_session.items():
+        records = last.get(session, {}).get("session_start_records")
+        if not isinstance(records, list):
+            continue
+        timed = []
+        for position, record in enumerate(records):
+            if not (isinstance(record, list) and len(record) == 2):
+                continue
+            at = _parse_ts(record[0])
+            if at is not None:
+                timed.append((at, position, str(record[1])))
+        timed.sort()
+        unpaired = []
+        for at, _, sha in timed:
+            best = None
+            for at_index in members:
+                when, index, _, row = receipts[at_index]
+                if (at_index in paired or row.get("sha256") != sha
+                        or not (when <= at < when + window)):
+                    continue
+                if best is None or (when, -index) > (
+                        receipts[best][0], -receipts[best][1]):
+                    best = at_index
+            if best is None:
+                unpaired.append((at, sha))
+            else:
+                paired.add(best)
+        leftover[session] = unpaired
+
+    states: dict[str, int] = {state: 0 for state in _CHECK_STATES}
+    by_trigger: dict[str, dict[str, int]] = {}
+    for at_index, (when, _, (session, _, kind), row) in enumerate(receipts):
+        state = CANNOT_TELL
+        journal = last.get(session) if kind == "full" else None
+        records = (journal or {}).get("session_start_records")
+        sha = row.get("sha256")
+        if at_index in paired:
+            state = SEEN
+        elif (when is not None and sha and "trigger" in row
+              and isinstance(records, list) and records
+              # an unpaired record of the same text stamped just before
+              # the receipt may be this start under clock skew
+              and not any(s == sha and when - window <= at < when
+                          for at, s in leftover.get(session, ()))):
+            moved = _parse_ts((journal or {}).get("last_assistant_ts"))
+            if moved is not None and moved >= when + window:
+                state = NOT_SEEN
+        states[state] += 1
+        key = (_bounded_trigger(row.get("trigger")) if "trigger" in row
+               else "unrecorded")
+        bucket = by_trigger.setdefault(
+            key, {name: 0 for name in _CHECK_STATES})
+        bucket[state] += 1
+    return {
+        "measures": "sessionstart_record_in_transcript",
+        "window_s": SESSION_START_WINDOW_S,
+        "checked": len(receipts),
+        **states,
+        "by_trigger": dict(sorted(by_trigger.items())),
+    }

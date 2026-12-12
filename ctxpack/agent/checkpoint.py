@@ -930,6 +930,22 @@ def _write_checkpoint(
         **({"lint_ledgers_skipped": lint_meta["ledgers_skipped"]}
            if lint_meta.get("ledgers_skipped") else {}),
         **({"archive": True} if archive else {}),
+        # SessionStart evidence, copied from the transcript only (timestamp
+        # and sha256 of each recorded context, never the text), so a pinned
+        # row still reproduces. `ctxpack session stats` pairs these with the
+        # hook's receipts. Written only when the transcript holds at least
+        # one SessionStart record, so a transcript with none packs to the
+        # same bytes as before these fields existed (the committed seed
+        # depends on that). A row without them reads "cannot tell", never
+        # "not seen".
+        **({} if not (parsed.session_start_records
+                      or parsed.session_start_unparsed) else {
+            "session_start_records": parsed.session_start_records or [],
+            **({"session_start_unparsed": parsed.session_start_unparsed}
+               if parsed.session_start_unparsed else {}),
+            **({"last_assistant_ts": parsed.last_assistant_ts}
+               if parsed.last_assistant_ts else {}),
+        }),
         "stats": parsed.stats.to_dict(),
     }
     append_text(

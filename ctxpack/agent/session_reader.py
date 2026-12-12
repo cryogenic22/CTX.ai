@@ -884,8 +884,18 @@ def session_stats(ledger_dir: str = DEFAULT_LEDGER_DIR) -> dict[str, Any]:
     # fold joins zero-recall sessions to what their receipts prove
     # (injected / empty / failed); a session without a receipt stays
     # unmeasured — never "never given anything".
-    from .injection_log import fold_emission_receipts, injection_stats
+    from .injection_log import (
+        check_session_starts,
+        fold_emission_receipts,
+        injection_stats,
+    )
     startup_injection = injection_stats(ledger_dir)
+    if startup_injection:
+        # Best effort: whether each emitted start shows up in Claude Code's
+        # transcript (seen / not seen / cannot tell), never whether the
+        # model read it.
+        startup_injection["transcript_check"] = check_session_starts(
+            ledger_dir, rows)
     sessions_read_path = classify_read_path(
         last_per_session.values(), fold_emission_receipts(ledger_dir))
 
