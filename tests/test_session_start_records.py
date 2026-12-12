@@ -521,7 +521,8 @@ def test_seen_is_the_most_pairs_possible(tmp_path):
     """400 seeded random cases, receipts on whole seconds and records on
     tenths, two texts, records in random row order: the number of "seen"
     receipts equals the largest one-to-one pairing an exhaustive search
-    finds."""
+    finds. Record stamps carry three fraction digits, as Claude Code
+    writes them; Python 3.10 reads only three or six."""
     rng = random.Random(84)
     texts = [_sha(GIST_A), _sha(GIST_B)]
     for case in range(400):
@@ -534,7 +535,7 @@ def test_seen_is_the_most_pairs_possible(tmp_path):
         row_order = records[:]
         rng.shuffle(row_order)
         out = _ledger_row(tmp_path / str(case), [
-            [f"2026-12-01T09:00:{at:04.1f}Z", sha] for at, sha in row_order], [
+            [f"2026-12-01T09:00:{at:06.3f}Z", sha] for at, sha in row_order], [
             {**_receipt(f"2026-12-01T09:00:{when:02d}+00:00", GIST_A),
              "sha256": sha} for when, sha in receipts],
             last="2026-12-01T10:00:00Z")
