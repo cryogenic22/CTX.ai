@@ -669,7 +669,7 @@ def test_the_check_never_claims_delivery_or_use(tmp_path):
     assert check["measures"] == "sessionstart_record_in_transcript"
     assert check["window_s"] == 10
     words = json.dumps(check).lower()
-    for word in ("deliver", "read", "used", "consum"):
+    for word in ("deliver", "read", "used", "consum"):  # wording-ok: the words this guard forbids
         assert word not in words
 
 

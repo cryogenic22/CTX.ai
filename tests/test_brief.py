@@ -569,7 +569,10 @@ def test_session_start_redaction_cannot_exceed_budget(tmp_path):
     secret = "glpat-abcdefghij"
     ledger = _pack(tmp_path, [
         _entry("assistant",
-               "Decision: keep the long filler policy because " + ("x" * 240)),
+               # Long enough that the budget below stays above the Claude
+               # Code SessionStart floor (MIN_SESSION_START_BUDGET), which
+               # would otherwise raise it.
+               "Decision: keep the long filler policy because " + ("x" * 700)),
         _entry("assistant",
                "Decision: pin the retry helper and keep the plain token slot.",
                ts="2026-10-04T12:00:00Z"),

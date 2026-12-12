@@ -80,3 +80,31 @@ as `dev`.
 `python -m pytest tests/ -q` (full suite is slow — scope to touched files
 first). See `AGENT_COORDINATION.md` → Current Repo State for the last known
 green command.
+
+## Rules and what enforces them
+
+Each rule names the check that fails when it is broken. "Prose" means no
+check exists: the rule holds only while the agent and the reviewer keep
+it. CI jobs are in `.github/workflows/ci.yml` unless another workflow is
+named.
+
+| Rule | What enforces it |
+|---|---|
+| Nothing added names a local path, a session link or a private name | `scripts/check_public_hygiene.py`, run from the base commit by the `public-hygiene` workflow. Private names are checked only when the `CTX_HYGIENE_KEY` secret is set. |
+| Generated session output carries no machine path | C3, `tests/test_output_hygiene.py` (job `test`): SessionStart output and `ctxpack session resume`. `ctxpack brief` is not covered yet; its case is `xfail(strict=True)`. |
+| Zero runtime dependencies in `ctxpack/` core | Job `core`: installs with no extras, imports `ctxpack`, runs `ctxpack --help`, and fails if an optional package is present. `pyproject.toml` lists no dependencies. An import reached only when a command runs is not caught. |
+| Layers do not cross | `lint-imports` in job `quality`; the contracts are in `pyproject.toml`. |
+| Mypy errors do not grow | `scripts/check_mypy_ratchet.py` in job `quality`. |
+| Negations are never stripped or reordered | `tests/test_negation_preservation.py` (job `test`). |
+| Packing is byte-deterministic | `tests/test_p0_trust_repairs.py` (job `test`); job `replay-byte-pin` compares a replay report with pinned bytes. |
+| A pinned pack never reads the clock | C2, `tests/test_pinned_checkpoint_bytes.py`: packs the seed under a moving clock, pinned by `--as-of` and by `CTXPACK_AS_OF` alone. |
+| The committed seed reproduces byte for byte | `tests/test_seed_reproduction.py` (job `test`). |
+| SessionStart output fits Claude Code's limit and ends with the resume pointer | C1, `tests/test_session_start_limits.py`, measured in UTF-16 units as Claude Code measures it. |
+| Say "emitted" or "recorded", not "delivered" | C4, `scripts/check_wording.py`, a step of the `public-hygiene` job loaded from the base commit. A line about something else passes with `wording-ok: <reason>` on it. <!-- wording-ok: names the word the check forbids --> |
+| Public number claims trace to the claims ledger | `scripts/check_claims.py` in job `gates`. It fails on an uncovered number in `README.md`, an unknown claim id, a missing or changed cited artifact, or a retracted claim; uncovered numbers in `docs/` and `paper/` only warn. |
+| Version has one source | `scripts/check_version.py` in jobs `quality` and `artifact`. |
+| Shipped docs carry no owner path | `scripts/check_doc_privacy.py` in job `gates`. |
+| PR attests the verified head | `ctxpack verify --ci` in `.github/workflows/ctx-verify.yml`: `ATTESTATION_SHA_MISMATCH` and `VERIFIER_EVIDENCE_MISSING` block. It runs the published 1.4.0 wheel, not the pull request's own code. |
+| Eval results are immutable | Partly. `scripts/check_claims.py` fails when a result file that a claims-ledger row cites with a sha256 no longer matches it, and `tests/test_scorecard.py::test_scorecard_versioned_write_never_overwrites` covers scorecard writes. Any other file under `ctxpack/benchmarks/**/results/` can be overwritten with no check failing. |
+| `Decision:` and `Constraint:` lines for real choices | Prose (judgment): whether a choice is real is a judgment. `verify` only warns (`UNRECORDED_MARKER`, non-blocking). |
+| Board handoff before you stop | Prose: `scripts/coordination_check.py` reports the board's state, is not run in CI, and exits 1 only when the board file is missing. |

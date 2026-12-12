@@ -172,7 +172,9 @@ def test_settings_helper_caps_chars_and_tokens():
     _claude_session_start_settings = cli._claude_session_start_settings
     cap = CLAUDE_SESSION_START_MAX_CHARS
     assert _claude_session_start_settings(BriefConfig()).budget == cap
-    small = BriefConfig(budget=500)
+    # A budget between the floor (MIN_SESSION_START_BUDGET, 1,000) and the
+    # cap is used as is; tests/test_session_start_limits.py covers the floor.
+    small = BriefConfig(budget=3000)
     assert _claude_session_start_settings(small) is small
     tokens = _claude_session_start_settings(
         BriefConfig(budget=5000, unit="tokens"))
