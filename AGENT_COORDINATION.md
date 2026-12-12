@@ -2408,3 +2408,13 @@ or untracked document state belongs in the release manifest by implication.
 - **Tests and gates:** see the PR body for the full suite and the gates.
 - **Risks:** a hand-edited journal row is the only way to reach this case, since the hash chain covers real rows. The quadratic pairing cost the #85 review measured is unchanged and out of scope here, as #87 says.
 - **Open reviewer questions:** none.
+
+### 2026-12-12 — Claude Code — #88 review leftover: untimed number text, and a corrected can-fail claim
+
+- **Branch:** `claude/f2-record-text-case` off `main` `45e8a71` (the #88 merge). Follows the #88 review (7645375771), which could not reproduce one can-fail claim.
+- **Correction to the #87 entry above:** it says that checking the string only for timed entries turns 3 tests red. The variant behind that count was a different one: it passed untimed text through `str()`. With the four cases #88 merged, the four weakened versions give: no string check, 2 red; untimed text passed through `str()`, 3 red; the string check only for entries with a readable time and `str()` kept for untimed text, 1 red; the same without `str()`, 0 red. That last variant is a real gap: a record with no usable time and a number text blocks nothing under it, and no case covered that.
+- **What changed:** one case, `number-text-naive-time`, added to `test_an_unreadable_record_entry_gives_cannot_tell`. No product code changes.
+- **Red on parent `45e8a71`:** none, since `main` has the fix. Under the variant that passed all four cases, the new case fails with `assert (1, 1, 0) == (1, 0, 1)`; on `22cbd99`, before the fix, it fails the same way. With five cases the four variants give 3, 4, 2 and 1 red.
+- **Tests and gates:** see the PR body.
+- **Risks:** none beyond a test; what a checkpoint writes is unchanged.
+- **Open reviewer questions:** none.
