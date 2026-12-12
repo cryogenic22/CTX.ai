@@ -61,7 +61,7 @@ class NormalizedTranscript:
     adapter: str = ""
     capture_inputs: list[tuple[str, str, str, str]] = field(default_factory=list)
     raw_lines: int = 0  # parseable JSONL objects seen (hollow guard)
-    # SessionStart delivery evidence (Claude Code only). ``None`` means
+    # SessionStart records (Claude Code only). ``None`` means
     # the adapter does not look, which is not the same as "looked and
     # found none" (absent is not zero). See _session_start_record.
     session_start_records: "Optional[list[list[str]]]" = None

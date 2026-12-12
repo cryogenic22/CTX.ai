@@ -415,7 +415,8 @@ class ParsedTranscript:
     last_timestamp: str = ""
     marker_provenance: dict[str, dict] = field(default_factory=dict)
     # SessionStart records the transcript shows (``[timestamp, sha256]``
-    # pairs, never the text), for the delivery check in session stats.
+    # pairs, never the text), for the SessionStart record check in
+    # session stats.
     # ``None`` when the adapter does not look (absent is not zero).
     session_start_records: "Optional[list[list[str]]]" = None
     session_start_unparsed: int = 0

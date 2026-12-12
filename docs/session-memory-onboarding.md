@@ -208,14 +208,18 @@ Key metrics and how to read them:
   by Claude Code's `source` (startup, resume, clear, compact).
   **`startup_injection.transcript_check`** says, for each emitted start,
   whether Claude Code's transcript shows it: `seen`, `not_seen` or
-  `cannot_tell`. Each transcript record pairs with the nearest receipt
-  of the same text written at or before it and less than 10 seconds
-  earlier. The check says `not_seen` only for a receipt from the Claude
-  Code hook, in a transcript that records SessionStart output, once the
-  session has moved 10 seconds past the receipt, and never when an
-  unpaired record of the same text is stamped just before the receipt
-  (clock skew reads `cannot_tell`). The journal row carries these
-  records only when the transcript holds at least one.
+  `cannot_tell`. A transcript record pairs once, with a receipt of the
+  same text written at or before it and less than 10 seconds earlier.
+  The check pairs as many records as it can, and among the ways to do
+  that each record, in time order, prefers the nearest earlier receipt.
+  The check says `not_seen` only for a receipt from the Claude Code
+  hook, in a transcript that records SessionStart output, once the
+  session has moved 10 seconds past the receipt. It never says
+  `not_seen` when an unpaired record of the same text is stamped just
+  before the receipt (clock skew), or when a record of the same text,
+  or an entry too broken to show its text, has a time that cannot be
+  read; both read `cannot_tell`. The journal row carries these records
+  only when the transcript holds at least one.
   It reads Claude Code's own transcript format, which can change without
   notice, and `seen` does not mean the model read or used the text.
 
