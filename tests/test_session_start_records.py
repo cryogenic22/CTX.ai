@@ -451,12 +451,19 @@ def test_a_record_without_a_usable_time_gives_cannot_tell(tmp_path, naive):
     ["2026-12-01T09:00:00.500Z", None],
     ["2026-12-01T09:00:00.500Z", 42],
     ["2026-12-01T09:00:00.500", None],
-], ids=["not-a-pair", "null-text", "number-text", "null-text-naive-time"])
+    ["2026-12-01T09:00:00.500", 42],
+], ids=["not-a-pair", "null-text", "number-text", "null-text-naive-time",
+        "number-text-naive-time"])
 def test_an_unreadable_record_entry_gives_cannot_tell(tmp_path, broken):
     """An entry that is not a [time, sha256] pair, or whose text is not a
     string, could be any start at all, so no unpaired receipt of that
-    session reads "not seen". Red on 22cbd99 for the three cases with a
-    non-string text (#87); "not-a-pair" is a regression pin there."""
+    session reads "not seen". Red on 22cbd99 for the four cases with a
+    non-string text (#87); "not-a-pair" is a regression pin there. The
+    naive-time cases cover the record with no usable time: a null text
+    and a number text must both block, whatever the time.
+    "number-text-naive-time" came after #88 merged as 45e8a71 and passes
+    there, so it is a regression pin on that commit; it is the only case
+    red when the string check covers only records with a readable time."""
     out = _ledger_row(tmp_path, [
         ["2026-12-01T09:00:00.400Z", _sha(GIST_A)], broken], [
         _receipt("2026-12-01T09:00:00+00:00", GIST_A),
