@@ -463,7 +463,8 @@ def test_an_unreadable_record_entry_gives_cannot_tell(tmp_path, broken):
     and a number text must both block, whatever the time.
     "number-text-naive-time" came after #88 merged as 45e8a71 and passes
     there, so it is a regression pin on that commit; it is the only case
-    red when the string check covers only records with a readable time."""
+    red when the string check covers only records with a readable time
+    and untimed text is not passed through str()."""
     out = _ledger_row(tmp_path, [
         ["2026-12-01T09:00:00.400Z", _sha(GIST_A)], broken], [
         _receipt("2026-12-01T09:00:00+00:00", GIST_A),
