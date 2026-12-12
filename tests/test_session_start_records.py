@@ -1,8 +1,8 @@
-"""SessionStart delivery check: seen / not seen / cannot tell.
+"""SessionStart record check: seen / not seen / cannot tell.
 
 The receipt in ``injections.jsonl`` proves only that the hook wrote bytes
-to its stdout. Claude Code records a delivered SessionStart in the session
-transcript as an ``attachment`` row of type ``hook_success`` whose
+to its stdout. Claude Code records a SessionStart it passed on in the
+session transcript as an ``attachment`` row of type ``hook_success`` whose
 ``stdout`` carries the hook's JSON. The checkpoint copies what the
 transcript shows (timestamp and sha256 of each SessionStart context, never
 the text) into its journal row, and ``ctxpack session stats`` pairs those
@@ -18,9 +18,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import random
+
+import pytest
 
 from ctxpack.agent.checkpoint import _claude_project_dir_name, run_checkpoint
-from ctxpack.agent.injection_log import INJECTION_LOG, injection_stats
+from ctxpack.agent.injection_log import (
+    INJECTION_LOG, SESSION_START_WINDOW_S, injection_stats,
+)
 from ctxpack.agent.session_reader import session_stats
 from ctxpack.cli.main import main
 
@@ -399,6 +404,142 @@ def test_the_window_is_half_open(tmp_path):
         _receipt("2026-12-01T10:00:00+00:00", GIST_B),
     ])
     assert _counts(_check(out)) == (1, 1, 0)
+
+
+def _ledger_row(tmp_path, records, receipts,
+                last="2026-12-01T11:00:00Z"):
+    """A ledger whose journal row is written by hand, so its records can be
+    in any order and of any shape. The adapter writes them in transcript
+    order."""
+    out = tmp_path / "ctx"
+    out.mkdir(parents=True)
+    row = {"session": SID, "session_start_records": records,
+           "last_assistant_ts": last}
+    (out / "checkpoints.jsonl").write_text(json.dumps(row) + "\n",
+                                           encoding="utf-8")
+    _receipts(out, receipts)
+    return out
+
+
+@pytest.mark.parametrize("naive", ["2026-12-01T09:59:59",
+                                   "2026-12-01T10:00:00.300"])
+def test_a_record_without_a_usable_time_gives_cannot_tell(tmp_path, naive):
+    """A record whose time cannot be parsed (a naive timestamp, stamped
+    just before or just after the receipt) could be any start of its text,
+    so an unpaired receipt of that text is "cannot tell", not "not seen".
+    A receipt of other text still reads "not seen"."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:00.400Z", GIST_A),
+        _start(naive, GIST_A),
+        _turn("user", "go", "2026-12-01T10:40:00Z"),
+        _turn("assistant", "Done.", "2026-12-01T11:00:00Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A, trigger="resume"),
+        _receipt("2026-12-01T10:00:00+00:00", GIST_A, trigger="compact"),
+        _receipt("2026-12-01T10:30:00+00:00", GIST_B, trigger="clear"),
+    ])
+    assert _check(out)["by_trigger"] == {
+        "clear": {"seen": 0, "not_seen": 1, "cannot_tell": 0},
+        "compact": {"seen": 0, "not_seen": 0, "cannot_tell": 1},
+        "resume": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+    }
+
+
+def test_an_unreadable_record_entry_gives_cannot_tell(tmp_path):
+    """An entry that is not a [time, sha256] pair could be any start at
+    all, so no unpaired receipt of that session reads "not seen"."""
+    out = _ledger_row(tmp_path, [
+        ["2026-12-01T09:00:00.400Z", _sha(GIST_A)], "not a record"], [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A),
+        _receipt("2026-12-01T10:00:00+00:00", GIST_B, trigger="compact"),
+    ])
+    assert _counts(_check(out)) == (1, 0, 1)
+
+
+def test_pairing_pairs_as_many_records_as_possible(tmp_path):
+    """Nearest-earlier alone is greedy. Receipts at :00 and :09, records at
+    :09.1 and :10.0, same text: the :10.0 record can only pair with the :09
+    receipt, so the :09.1 record must take the :00 one. Both starts are
+    recorded, and both read "seen"."""
+    out = _session(
+        tmp_path,
+        _start("2026-12-01T09:00:09.100Z", GIST_A),
+        _start("2026-12-01T09:00:10.000Z", GIST_A),
+        _turn("user", "go", "2026-12-01T09:00:11Z"),
+        _turn("assistant", "Done.", "2026-12-01T09:00:30Z"))
+    _receipts(out, [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A, trigger="resume"),
+        _receipt("2026-12-01T09:00:09+00:00", GIST_A, trigger="compact"),
+    ])
+    assert _check(out)["by_trigger"] == {
+        "compact": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+        "resume": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+    }
+
+
+def test_records_out_of_order_in_the_journal_row_still_pair(tmp_path):
+    """Regression pin (passes on the #82 merge commit, whose nearest-earlier
+    pairing gives the same answer in either order). The check sorts the
+    records by time itself. Taken in row order here, the :05.5 record would
+    claim the :00 receipt first and the :00.5 record would be left over;
+    this test fails if that sort is removed."""
+    out = _ledger_row(tmp_path, [
+        ["2026-12-01T09:00:05.500Z", _sha(GIST_A)],
+        ["2026-12-01T09:00:00.500Z", _sha(GIST_A)]], [
+        _receipt("2026-12-01T09:00:00+00:00", GIST_A, trigger="resume"),
+        _receipt("2026-12-01T09:00:05+00:00", GIST_A, trigger="compact"),
+    ], last="2026-12-01T09:00:30Z")
+    assert _check(out)["by_trigger"] == {
+        "compact": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+        "resume": {"seen": 1, "not_seen": 0, "cannot_tell": 0},
+    }
+
+
+def _most_pairs_by_search(records, receipts, window):
+    """The most one-to-one pairs, by trying every assignment."""
+    best = 0
+
+    def walk(step, used, count):
+        nonlocal best
+        if count + len(records) - step <= best:
+            return
+        if step == len(records):
+            best = count
+            return
+        at, sha = records[step]
+        for spot, (when, text) in enumerate(receipts):
+            if spot not in used and text == sha and when <= at < when + window:
+                walk(step + 1, used | {spot}, count + 1)
+        walk(step + 1, used, count)
+
+    walk(0, frozenset(), 0)
+    return best
+
+
+def test_seen_is_the_most_pairs_possible(tmp_path):
+    """400 seeded random cases, receipts on whole seconds and records on
+    tenths, two texts, records in random row order: the number of "seen"
+    receipts equals the largest one-to-one pairing an exhaustive search
+    finds. Record stamps carry three fraction digits, as Claude Code
+    writes them; Python 3.10 reads only three or six."""
+    rng = random.Random(84)
+    texts = [_sha(GIST_A), _sha(GIST_B)]
+    for case in range(400):
+        receipts = [(rng.randrange(0, 25), rng.choice(texts))
+                    for _ in range(rng.randint(1, 5))]
+        records = [(rng.randrange(0, 300) / 10, rng.choice(texts))
+                   for _ in range(rng.randint(0, 5))]
+        expected = _most_pairs_by_search(
+            sorted(records), receipts, SESSION_START_WINDOW_S)
+        row_order = records[:]
+        rng.shuffle(row_order)
+        out = _ledger_row(tmp_path / str(case), [
+            [f"2026-12-01T09:00:{at:06.3f}Z", sha] for at, sha in row_order], [
+            {**_receipt(f"2026-12-01T09:00:{when:02d}+00:00", GIST_A),
+             "sha256": sha} for when, sha in receipts],
+            last="2026-12-01T10:00:00Z")
+        assert _check(out)["seen"] == expected, (case, receipts, records)
 
 
 def test_not_seen_needs_the_session_to_move_past_the_window(tmp_path):

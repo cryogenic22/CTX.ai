@@ -37,6 +37,7 @@ worse than no telemetry.
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import hashlib
 import json
@@ -394,6 +395,28 @@ CANNOT_TELL = "cannot_tell"
 _CHECK_STATES = (SEEN, NOT_SEEN, CANNOT_TELL)
 
 
+def _most_pairs(records, free, times, taken, window) -> int:
+    """How many of ``records`` (``(time, sha256)``, in time order) can still
+    pair one to one with the receipts in ``free`` that are not in ``taken``.
+
+    Each record takes the earliest free receipt of its text inside its
+    window. A record only pairs with a receipt of its own text, so each
+    text can be counted on its own. Within one text, a record's window
+    holds a run of that text's receipts in time order, and both ends of
+    the run only move later as the record's time does, so this greedy pass
+    finds the largest number of pairs."""
+    used = set(taken)
+    count = 0
+    for at, sha in records:
+        low = bisect.bisect_right(times, at - window)
+        for spot in range(low, bisect.bisect_right(times, at)):
+            if free[spot][2] not in used and free[spot][3] == sha:
+                used.add(free[spot][2])
+                count += 1
+                break
+    return count
+
+
 def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
     """Pair each ``injected`` receipt with the transcript's own record of
     the start: ``seen`` / ``not_seen`` / ``cannot_tell``. ``{}`` when the
@@ -409,20 +432,23 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
 
     - ``seen``: a record in S's row with sha256 h, written at or after t
       and less than :data:`SESSION_START_WINDOW_S` seconds after it, was
-      paired with this receipt. Records are taken in time order, and each
-      pairs once, with the nearest earlier unpaired receipt of the same
-      text inside the window.
+      paired with this receipt. Pairing is one to one and pairs as many
+      records as it can; among the ways to do that, records taken in time
+      order each prefer the nearest earlier receipt of their text.
     - ``not_seen``: no record was paired with it, the receipt came from
       the Claude Code hook (it has a ``trigger``), S's transcript records
-      SessionStart output at all (one record or more), no unpaired record
-      of the same text is stamped up to the window's length before t
-      (clock skew could make that one this start), and an assistant turn
-      came :data:`SESSION_START_WINDOW_S` seconds or more after t.
+      SessionStart output at all (one record or more), and an assistant
+      turn came :data:`SESSION_START_WINDOW_S` seconds or more after t.
+      Two kinds of record could still be this start, so either one keeps
+      the receipt out of ``not_seen``: an unpaired record of the same text
+      stamped up to the window's length before t (clock skew), and a
+      record whose time cannot be read (no time zone, say) that has the
+      same text or an entry too broken to show its text.
     - ``cannot_tell``: anything else. That covers no checkpoint of S, a
       row without these fields (written before they existed, or for a
       transcript with no SessionStart record), a legacy receipt with an
-      8-character session prefix, a record stamped just before the
-      receipt, and a session that has not yet moved past the window.
+      8-character session prefix, either kind of record above, and a
+      session that has not yet moved past the window.
 
     The record is Claude Code's internal format, which can change without
     notice. ``seen`` means the transcript shows the start; nothing here
@@ -445,44 +471,65 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
             continue
         receipts.append((_parse_ts(row.get("ts")), index, rec, row))
 
-    # Pair per session, record by record in time order: each record takes
-    # the NEAREST earlier unpaired receipt of the same text inside the
-    # window (ties by file order), so a dropped start just before a
-    # recorded one does not take its record.
+    # Pair per session as many records as possible, one to one. Records go
+    # in time order, and each takes the nearest earlier receipt of its
+    # text inside the window (ties by file order) that still lets the
+    # records after it reach that maximum, so a dropped start just before
+    # a recorded one does not take its record, and no record is left
+    # unpaired that some other pairing would have paired.
     by_session: dict[str, list[int]] = {}
     for at_index, (when, _, (session, _, kind), row) in enumerate(receipts):
         if kind == "full" and when is not None and row.get("sha256"):
             by_session.setdefault(session, []).append(at_index)
     paired: set[int] = set()
     leftover: dict[str, list] = {}      # unpaired records, per session
+    untimed: dict[str, list] = {}       # text of records with no usable time
     for session, members in by_session.items():
         records = last.get(session, {}).get("session_start_records")
         if not isinstance(records, list):
             continue
-        timed = []
+        timed, unknown = [], []
         for position, record in enumerate(records):
-            if not (isinstance(record, list) and len(record) == 2):
-                continue
-            at = _parse_ts(record[0])
-            if at is not None:
+            entry = isinstance(record, list) and len(record) == 2
+            at = _parse_ts(record[0]) if entry else None
+            if at is None:
+                # None: an unreadable entry, which could be any start
+                unknown.append(str(record[1]) if entry else None)
+            else:
                 timed.append((at, position, str(record[1])))
         timed.sort()
+        pending = [(at, sha) for at, _, sha in timed]
+        # (time, file position, receipt, sha256), earliest first
+        free = sorted((receipts[at_index][0], receipts[at_index][1],
+                       at_index, receipts[at_index][3].get("sha256"))
+                      for at_index in members)
+        times = [entry[0] for entry in free]
+        goal = _most_pairs(pending, free, times, set(), window)
+        taken: set[int] = set()
         unpaired = []
-        for at, _, sha in timed:
-            best = None
-            for at_index in members:
-                when, index, _, row = receipts[at_index]
-                if (at_index in paired or row.get("sha256") != sha
-                        or not (when <= at < when + window)):
+        for step, (at, sha) in enumerate(pending):
+            low = bisect.bisect_right(times, at - window)
+            high = bisect.bisect_right(times, at)
+            nearest_first = sorted(
+                range(low, high), reverse=True,
+                key=lambda spot: (free[spot][0], -free[spot][1]))
+            choice = None
+            for spot in nearest_first:
+                at_index = free[spot][2]
+                if at_index in taken or free[spot][3] != sha:
                     continue
-                if best is None or (when, -index) > (
-                        receipts[best][0], -receipts[best][1]):
-                    best = at_index
-            if best is None:
+                rest = _most_pairs(pending[step + 1:], free, times,
+                                   taken | {at_index}, window)
+                if len(taken) + 1 + rest == goal:
+                    choice = at_index
+                    break
+            if choice is None:
                 unpaired.append((at, sha))
             else:
-                paired.add(best)
+                taken.add(choice)
+        paired |= taken
         leftover[session] = unpaired
+        untimed[session] = unknown
 
     states: dict[str, int] = {state: 0 for state in _CHECK_STATES}
     by_trigger: dict[str, dict[str, int]] = {}
@@ -498,7 +545,10 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
               # an unpaired record of the same text stamped just before
               # the receipt may be this start under clock skew
               and not any(s == sha and when - window <= at < when
-                          for at, s in leftover.get(session, ()))):
+                          for at, s in leftover.get(session, ()))
+              # a record with no usable time could be this start
+              and not any(s is None or s == sha
+                          for s in untimed.get(session, ()))):
             moved = _parse_ts((journal or {}).get("last_assistant_ts"))
             if moved is not None and moved >= when + window:
                 state = NOT_SEEN
