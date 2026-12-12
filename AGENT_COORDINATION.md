@@ -2399,6 +2399,16 @@ or untracked document state belongs in the release manifest by implication.
 - **Not in scope (as #84 says):** `session_start_unparsed` is still not reported, and the last row per session can still turn an earlier `seen` into `cannot_tell`. The guard against new "delivery" wording is #83's wording check, once it merges.
 - **Open reviewer questions:** none.
 
+### 2026-12-12 — Claude Code — SessionStart record check: non-string record text (#87)
+
+- **Branch:** `claude/f2-record-text-check` off `main` `22cbd99` (the #85 merge). The leftover the #85 review filed as #87.
+- **What changed:** in `check_session_starts` (`ctxpack/agent/injection_log.py`), a record entry counts as a `[time, text]` pair only when its text is a string. Any other entry, such as `[time, null]` or `[time, 42]`, is unreadable and keeps every unpaired receipt of its session out of `not_seen`, as the docstring already said. Before, such text was read as the string "None" or "42", so it blocked nothing. The docstring and the CHANGELOG bullet now say what "too broken to show its text" means.
+- **Red on parent `22cbd99`:** `test_an_unreadable_record_entry_gives_cannot_tell` is now parametrised over four broken entries. The three with non-string text fail there (`assert (1, 1, 0) == (1, 0, 1)`); "not-a-pair" passes and is a regression pin.
+- **Can-fail checks:** dropping the string check (2 tests red) and checking it only for timed entries (3 red) are both caught.
+- **Tests and gates:** see the PR body for the full suite and the gates.
+- **Risks:** a hand-edited journal row is the only way to reach this case, since the hash chain covers real rows. The quadratic pairing cost the #85 review measured is unchanged and out of scope here, as #87 says.
+- **Open reviewer questions:** none.
+
 ### 2026-12-12 — Claude Code — review findings moved into checks (#83, C1 to C4)
 
 - **Branch:** `claude/review-finding-checks` off `main` `2281157`, one commit per class in the issue's order, then the rule table. It does not depend on #85; the only shared line is the `wording-ok:` marker in `tests/test_session_start_delivery.py`, which #85 renames.

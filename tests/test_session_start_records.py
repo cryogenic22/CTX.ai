@@ -446,11 +446,19 @@ def test_a_record_without_a_usable_time_gives_cannot_tell(tmp_path, naive):
     }
 
 
-def test_an_unreadable_record_entry_gives_cannot_tell(tmp_path):
-    """An entry that is not a [time, sha256] pair could be any start at
-    all, so no unpaired receipt of that session reads "not seen"."""
+@pytest.mark.parametrize("broken", [
+    "not a record",
+    ["2026-12-01T09:00:00.500Z", None],
+    ["2026-12-01T09:00:00.500Z", 42],
+    ["2026-12-01T09:00:00.500", None],
+], ids=["not-a-pair", "null-text", "number-text", "null-text-naive-time"])
+def test_an_unreadable_record_entry_gives_cannot_tell(tmp_path, broken):
+    """An entry that is not a [time, sha256] pair, or whose text is not a
+    string, could be any start at all, so no unpaired receipt of that
+    session reads "not seen". Red on 22cbd99 for the three cases with a
+    non-string text (#87); "not-a-pair" is a regression pin there."""
     out = _ledger_row(tmp_path, [
-        ["2026-12-01T09:00:00.400Z", _sha(GIST_A)], "not a record"], [
+        ["2026-12-01T09:00:00.400Z", _sha(GIST_A)], broken], [
         _receipt("2026-12-01T09:00:00+00:00", GIST_A),
         _receipt("2026-12-01T10:00:00+00:00", GIST_B, trigger="compact"),
     ])

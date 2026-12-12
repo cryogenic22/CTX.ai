@@ -443,7 +443,8 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
       the receipt out of ``not_seen``: an unpaired record of the same text
       stamped up to the window's length before t (clock skew), and a
       record whose time cannot be read (no time zone, say) that has the
-      same text or an entry too broken to show its text.
+      same text or an entry too broken to show its text (not a
+      ``[time, text]`` pair, or a text that is not a string).
     - ``cannot_tell``: anything else. That covers no checkpoint of S, a
       row without these fields (written before they existed, or for a
       transcript with no SessionStart record), a legacy receipt with an
@@ -490,13 +491,16 @@ def check_session_starts(ledger_dir: str, journal_rows) -> dict[str, Any]:
             continue
         timed, unknown = [], []
         for position, record in enumerate(records):
-            entry = isinstance(record, list) and len(record) == 2
+            # a [time, text] pair whose text is a string; anything else
+            # could be any start at all
+            entry = (isinstance(record, list) and len(record) == 2
+                     and isinstance(record[1], str))
             at = _parse_ts(record[0]) if entry else None
             if at is None:
                 # None: an unreadable entry, which could be any start
-                unknown.append(str(record[1]) if entry else None)
+                unknown.append(record[1] if entry else None)
             else:
-                timed.append((at, position, str(record[1])))
+                timed.append((at, position, record[1]))
         timed.sort()
         pending = [(at, sha) for at, _, sha in timed]
         # (time, file position, receipt, sha256), earliest first
