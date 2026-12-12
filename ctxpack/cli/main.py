@@ -1552,8 +1552,15 @@ class _EgressScanFailed(Exception):
 # Claude Code caps a hook's additionalContext at 10,000 characters. Over
 # the cap it shows a file path and a 2,000-character preview instead and
 # does not ask the model to read the file. Its SessionStart output stays
-# well under that, whatever the configured brief budget.
+# well under that, whatever the configured brief budget. Claude Code
+# counts as JavaScript does, in UTF-16 units, so the output is measured
+# with claude_len() as well as in the budget's own unit.
 CLAUDE_SESSION_START_MAX_CHARS = 9000
+# The smallest budget the Claude Code SessionStart path uses, in
+# characters (a quarter of it in tokens). Both warnings at their longest
+# realistic size plus the resume line come to about 540 characters; a
+# smaller budget printed the warnings without the line, or nothing.
+MIN_SESSION_START_BUDGET = 1000
 # The last line of that output, inside the same cap: the capped brief can
 # leave facts out, and this command prints the full record.
 CLAUDE_SESSION_START_RESUME_LINE = (
@@ -1561,25 +1568,36 @@ CLAUDE_SESSION_START_RESUME_LINE = (
     "constraints, failed approaches and exact identifiers.")
 
 
+def claude_len(text: str) -> int:
+    """Length as Claude Code counts it: UTF-16 code units, as JavaScript's
+    ``string.length`` does. A character outside the Basic Multilingual
+    Plane (most emoji) counts two."""
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
+
+
 def _claude_session_start_settings(settings):
-    """``settings`` with the budget lowered to Claude Code's cap if above it.
+    """``settings`` with the budget held between
+    ``MIN_SESSION_START_BUDGET`` and Claude Code's cap.
 
     A ``tokens`` budget counts ``(chars + 3) // 4``, so a cap of
     ``CLAUDE_SESSION_START_MAX_CHARS // 4`` tokens holds the text to the
-    same number of characters.
+    same number of characters, and the floor rounds up to keep its room.
     """
     import dataclasses
 
-    cap = CLAUDE_SESSION_START_MAX_CHARS
+    cap, floor = CLAUDE_SESSION_START_MAX_CHARS, MIN_SESSION_START_BUDGET
     if settings.unit == "tokens":
-        cap //= 4
-    if settings.budget <= cap:
+        cap, floor = cap // 4, -(-floor // 4)
+    budget = min(max(settings.budget, floor), cap)
+    if budget == settings.budget:
         return settings
-    return dataclasses.replace(settings, budget=cap)
+    return dataclasses.replace(settings, budget=budget)
 
 
 def _session_start_context(out_dir: str, settings, warning: str,
-                           footer: str = "") -> "tuple[str, int]":
+                           footer: str = "",
+                           max_units: "int | None" = None,
+                           ) -> "tuple[str, int]":
     """Brief plus gap warning, redacted, then fitted to the budget.
 
     Each candidate is redacted before it is measured. The loop shrinks
@@ -1587,6 +1605,8 @@ def _session_start_context(out_dir: str, settings, warning: str,
     ``[REDACTED:type]`` replacement cannot push the hook over budget.
     A scanner exception becomes :class:`_EgressScanFailed`. A ``footer``
     becomes the last line of any non-empty output, inside the budget.
+    With ``max_units``, the text must also fit that many UTF-16 units,
+    measured with :func:`claude_len`.
     """
     from ..agent.checkpoint import read_startup_context
     from ..core.redaction import redact as _redact_outgoing
@@ -1620,6 +1640,14 @@ def _session_start_context(out_dir: str, settings, warning: str,
             raise _EgressScanFailed() from exc
         return redacted, sum(counts.values())
 
+    def overflow(text: str) -> int:
+        """How far ``text`` is over, in the budget's unit; 0 if it fits."""
+        over = count_budget(text, unit) - limit
+        if max_units is not None:
+            units = claude_len(text) - max_units
+            over = max(over, -(-units // 4) if unit == "tokens" else units)
+        return max(over, 0)
+
     room = limit
     previous = None
     for _ in range(24):
@@ -1627,17 +1655,17 @@ def _session_start_context(out_dir: str, settings, warning: str,
             break
         raw = compose(room)
         redacted, n = redact_or_fail(raw)
-        if count_budget(redacted, unit) <= limit:
+        excess = overflow(redacted)
+        if not excess:
             return redacted, n
         if redacted == previous:
             room = room // 2
         else:
-            overflow = count_budget(redacted, unit) - limit
-            room = room - max(overflow, 1)
+            room = room - excess
         previous = redacted
     if warning:
         redacted, n = redact_or_fail(warning)
-        if count_budget(redacted, unit) <= limit:
+        if not overflow(redacted):
             return redacted, n
     return "", 0
 
@@ -1832,9 +1860,11 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             # on the redacted text. `[REDACTED:type]` is longer than some
             # secrets; measuring only the pre-redaction brief lets that
             # expansion push the hook over its budget.
-            footer = "" if harness == "cursor" else CLAUDE_SESSION_START_RESUME_LINE
+            claude = harness != "cursor"
             gist, outgoing_redactions = _session_start_context(
-                out_dir, settings, warning, footer)
+                out_dir, settings, warning,
+                CLAUDE_SESSION_START_RESUME_LINE if claude else "",
+                CLAUDE_SESSION_START_MAX_CHARS if claude else None)
         except _EgressScanFailed as e:
             # FAIL-CLOSED: a scan crash must never present as a healthy
             # empty result, and unscanned bytes are never emitted.
