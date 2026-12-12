@@ -15,11 +15,15 @@ import datetime
 import os
 
 
-def as_of_date(explicit: str | None = None) -> str:
-    """Resolve the header date: explicit arg > CTXPACK_AS_OF env > today."""
+def pinned_as_of(explicit: str | None = None) -> str | None:
+    """The pinned date, or ``None`` when the pack is not pinned: explicit
+    arg > CTXPACK_AS_OF env. The one place that says whether a pack is
+    pinned; a pinned pack must not read the clock anywhere."""
     if explicit:
         return explicit
-    env = os.environ.get("CTXPACK_AS_OF", "")
-    if env:
-        return env
-    return datetime.date.today().isoformat()
+    return os.environ.get("CTXPACK_AS_OF", "") or None
+
+
+def as_of_date(explicit: str | None = None) -> str:
+    """Resolve the header date: explicit arg > CTXPACK_AS_OF env > today."""
+    return pinned_as_of(explicit) or datetime.date.today().isoformat()
