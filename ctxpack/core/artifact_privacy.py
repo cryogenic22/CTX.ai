@@ -213,3 +213,49 @@ def scan_public_line(
                 column = text.lower().find(candidate.split(" ")[0])
                 found.append((PUBLIC_PRIVATE_NAME, column + 1))
     return sorted(set(found), key=lambda row: (row[1], row[0]))
+
+
+_DRIVE_BEFORE_RE = re.compile(r"(?:^|(?<=[^\w]))[A-Za-z]:$")
+_URL_TAIL_RE = re.compile(r"[^\s\"'`<>)\]]*")
+REDACTED_HOME = "~"
+REDACTED_SCRATCH = "<scratch>"
+REDACTED_SESSION_URL = "<session link>"
+REDACTED_SESSION_ID = "<session id>"
+
+
+def redact_public_text(text: str) -> str:
+    """``text`` with what :func:`scan_public_line` reports, other than a
+    private name, replaced: a home directory (with any drive letter before
+    it) or ``/root`` becomes ``~``, a session scratch directory
+    ``<scratch>``, a session link ``<session link>`` and a session id
+    ``<session id>``. The same patterns, placeholder and fictional-user
+    allowances and URL masking as the scan, so the scan finds nothing in
+    the result. Every replacement is shorter than what it replaces.
+
+    For rendered output only (SessionStart, ``session resume``). Ledger
+    rows are append-only and hash-chained, and are never rewritten.
+    """
+    text = re.sub(f"(?:{_SESSION_URL_RE.pattern}){_URL_TAIL_RE.pattern}",
+                  REDACTED_SESSION_URL, text, flags=re.IGNORECASE)
+    text = _SESSION_ID_RE.sub(REDACTED_SESSION_ID, text)
+    text = _SCRATCH_RE.sub(lambda m: REDACTED_SCRATCH + m.group(0)[-1], text)
+    text = _ROOT_HOME_RE.sub(
+        lambda m: (m.group(0)[:m.group(0).rfind("/root")] + REDACTED_HOME
+                   + m.group(0)[-1]),
+        text)
+    urls = [m.span() for m in _HTTP_URL_SPAN_RE.finditer(text)]
+    out, last = [], 0
+    for match in _HOME_USER_RE.finditer(text):
+        user = match.group(1)
+        if (user[0] in _PLACEHOLDER_START
+                or user.lower() in FICTIONAL_HOME_USERS
+                or any(start <= match.start() < end for start, end in urls)):
+            continue
+        start = match.start()
+        drive = _DRIVE_BEFORE_RE.search(text, last, start)
+        if drive is not None:
+            start = drive.start()
+        out.append(text[last:start] + REDACTED_HOME)
+        last = match.end()
+    out.append(text[last:])
+    return "".join(out)

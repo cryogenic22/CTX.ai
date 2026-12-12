@@ -1609,6 +1609,7 @@ def _session_start_context(out_dir: str, settings, warning: str,
     measured with :func:`claude_len`.
     """
     from ..agent.checkpoint import read_startup_context
+    from ..core.artifact_privacy import redact_public_text
     from ..core.redaction import redact as _redact_outgoing
     from ..core.tokens import count_budget
 
@@ -1636,6 +1637,9 @@ def _session_start_context(out_dir: str, settings, warning: str,
     def redact_or_fail(text: str) -> "tuple[str, int]":
         try:
             redacted, counts = _redact_outgoing(text)
+            # Machine paths and session references from older ledger rows
+            # are dropped at render time; the rows themselves never change.
+            redacted = redact_public_text(redacted)
         except Exception as exc:  # noqa: BLE001 — fail closed at the caller
             raise _EgressScanFailed() from exc
         return redacted, sum(counts.values())
