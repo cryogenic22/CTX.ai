@@ -312,6 +312,11 @@ def set_aside(pending: str | os.PathLike[str]) -> None:
         _replace_file(os.fspath(path), os.fspath(target))
 
 
+def is_leftover_name(name: str) -> bool:
+    """True for the name of a pending file or of a file set aside."""
+    return bool(_WAITING.match(name) or _ASIDE.match(name))
+
+
 def leftover_files(ledger_dir: str | os.PathLike[str]) -> list[str]:
     """Names of files a killed checkpoint left that no reader uses.
 

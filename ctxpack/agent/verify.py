@@ -38,15 +38,17 @@ import sys
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..core.model import KeyValue
 from ..core.parser import parse
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
+from .decided_removal import decided_removals
 from .diff_text import added_by_path
 from .journal_integrity import (
-    journal_bytes, journal_extension_issue, leftover_files, verify_journal_integrity,
+    JOURNAL, is_leftover_name, journal_bytes, journal_extension_issue, leftover_files,
+    recover_pending, settle_views, verify_journal_integrity,
 )
 from .ledger import (
     committed_events, committed_paths, read_ledger_text, session_ctx_name, uncommitted_rows,
@@ -130,14 +132,14 @@ _SUPERSEDES_FIELD = re.compile(
     r"(?im)^SUPERSEDES-FACT-ID:[ \t]*([0-9a-fA-F]{64}|[0-9a-fA-F]{16})[ \t]*$")
 _DEFAULT_SHA = (
     re.compile(
-        r"(?im)^[ \t>*-]*(?:verified-sha|attested-sha|head-sha)"
-        r"\s*:\s*([0-9a-fA-F]{7,40})\b"),
+        r"(?im)^[ \t>*_-]*(?:verified-sha|attested-sha|head-sha)"
+        r"(?:\*{1,2}|_{1,2})?\s*:(?:\*{1,2}|_{1,2})?\s*`?([0-9a-fA-F]{7,40})\b"),
 )
 # One-way acknowledgement is the ``verified-sha`` label only. A
 # placeholder such as ``<7+ char head sha>`` does not match.
 _VERIFIED_SHA_LINE = re.compile(
     r"(?im)^[ \t>*-]*(?:\*{1,2}|_{1,2})?verified-sha"
-    r"(?:\*{1,2}|_{1,2})?[ \t]*:[ \t]*([0-9a-fA-F]{7,40})\b")
+    r"(?:\*{1,2}|_{1,2})?[ \t]*:(?:\*{1,2}|_{1,2})?[ \t]*`?([0-9a-fA-F]{7,40})\b")
 # ``[ \t]`` after the colon keeps the reason on the same line. ``\s``
 # would swallow the newline and treat the next line as the reason.
 _ONE_WAY_ACK = re.compile(
@@ -270,6 +272,7 @@ class _Marked:
     line: str
     payload: str
     location: str
+    alone: bool = False  # no text follows on the next line
 
 
 @dataclass
@@ -467,12 +470,14 @@ def _committed_integrity_findings(
             if after != before:
                 report = verify_journal_integrity(after)
                 issues.extend(report.issues)
-                try:
-                    rewrite = journal_extension_issue(journal_bytes(before), journal_bytes(after))
-                except OSError:
-                    rewrite = "checkpoint journal unreadable"
-                if rewrite:
-                    issues.append(rewrite)
+                if not _only_behind(git, base, head, relative):
+                    try:
+                        rewrite = journal_extension_issue(
+                            journal_bytes(before), journal_bytes(after))
+                    except OSError:
+                        rewrite = "checkpoint journal unreadable"
+                    if rewrite:
+                        issues.append(rewrite)
             findings.extend(_finding(
                 "LEDGER_TAMPERED", relative, "ledger integrity check failed", issue, None,
             ) for issue in sorted(set(issues)))
@@ -483,6 +488,55 @@ def _committed_integrity_findings(
                 name, None,
             ) for name in report.pending)
     return findings
+
+
+def _only_behind(git: GitRepo, base: str, head: str, relative: str) -> bool:
+    """True when head holds a fork point's ledger and dropped no row of another.
+
+    Pending and set-aside files and event rows that a killed checkpoint left
+    without a journal row do not count, and a finished checkpoint equals the
+    same one still waiting to be finished.
+    Branches merged both ways have several merge bases. A head that merged
+    the base's rows in and then took them out equals the older one only.
+    """
+    path = JOURNAL if relative == "." else f"{relative}/{JOURNAL}"
+    journal = git.blob(head, path) or b""
+    forks = {fork: git.blob(fork, path) or b"" for fork in git.merge_bases(base, head)}
+    if any(journal_extension_issue(earlier, journal) for earlier in forks.values()):
+        return False
+    ledger = git.entries(head, relative)
+    if any(git.entries(fork, relative) == ledger for fork in forks):
+        return True
+    same = [fork for fork, earlier in forks.items() if earlier == journal]
+    settled = _settled_files(git, head, relative) if same else None
+    return settled is not None and any(
+        _settled_files(git, fork, relative) == settled for fork in same)
+
+
+def _settled_files(git: GitRepo, rev: str, relative: str) -> dict[str, bytes] | None:
+    """The ledger at ``rev`` as the next checkpoint would find it, without leftovers.
+
+    This runs the writer's own recovery on a copy. A missing ledger has no
+    files, as has one that a killed first checkpoint left. None when what is
+    there is not a directory or cannot be read or settled.
+    """
+    with tempfile.TemporaryDirectory(prefix="ctxpack-settled-") as temp:
+        ledger = Path(temp) / "ledger"  # its lock file lands beside it
+        try:
+            if not git.entries(rev, relative):
+                return {}
+            if materialize_ledger(git, rev, ledger, relative) != "ok":
+                return None
+            recover_pending(os.fspath(ledger))
+            settle_views(os.fspath(ledger))
+            leftovers = set(leftover_files(ledger))
+            files = {path.relative_to(ledger).as_posix(): path.read_bytes()
+                     for path in sorted(ledger.rglob("*")) if path.is_file()}
+        except (OSError, ValueError):
+            return None
+    # A killed first checkpoint leaves events.jsonl with no row that counts.
+    return {name: data for name, data in files.items()
+            if name not in leftovers and (data or name != "events.jsonl")}
 
 
 def evaluate_evidence(
@@ -584,7 +638,7 @@ def _all_findings(
     marked = _collect_markers(commits, pr_body, pr_label)
     findings.extend(_unrecorded(marked, facts, readable))
     findings.extend(_stale(facts, git, effective_base, head, trees))
-    findings.extend(_superseded_in_code(facts, changed, blobs, head))
+    findings.extend(_superseded_in_code(facts, changed, blobs, head, _ledger_dirs(selected)))
     findings.extend(_reasserted(
         facts, git, effective_base, head, commits, pr_body, pr_label, selected))
     findings.extend(_milestone_rows(loaded, commits, git))
@@ -601,6 +655,11 @@ def _ledger_sidecar(selected: str | None) -> str | None:
     if not selected or selected == ".":
         return None
     return selected.rstrip("/") + SIDECAR_SUFFIX
+
+
+def _ledger_dirs(selected: str | None) -> tuple[str, ...]:
+    """Committed ledger directories. Their files are ctxpack's own output."""
+    return tuple(sorted({DEFAULT_REPO_LEDGER, selected or DEFAULT_REPO_LEDGER} - {"."}))
 
 
 def _body_findings(
@@ -952,6 +1011,7 @@ class GitRepo:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._raw_names: dict[str, bytes] = {}
 
     def run(self, *args: str, check: bool = True,
             input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -1049,6 +1109,13 @@ class GitRepo:
                 rows.append((sha, message.replace("\r\n", "\n")))
         return rows
 
+    def merge_bases(self, base: str, head: str) -> list[str]:
+        """Every best common ancestor, or none when the histories do not meet."""
+        proc = self.run("merge-base", "--all", base, head, check=False)
+        if proc.returncode not in (0, 1):
+            raise VerifyError("git merge-base failed")
+        return sorted(proc.stdout.decode("ascii").split())
+
     def merge_base(self, base: str, head: str) -> str | None:
         """Best common ancestor, or None when the histories do not meet."""
         proc = self.run("merge-base", base, head, check=False)
@@ -1065,35 +1132,82 @@ class GitRepo:
         ``verify`` passes the merge base (or the named base when the
         histories do not meet), which is ``git diff base...head``.
         """
-        proc = self.run("diff", "--name-only", "-z", base, head)
-        names: list[str] = []
-        for raw in proc.stdout.split(b"\0"):
-            if not raw:
-                continue
-            names.append(raw.decode("utf-8").replace("\\", "/"))
-        return sorted(set(names))
+        # Without --no-renames git lists only where a moved file went.
+        proc = self.run("diff", "--name-only", "--no-renames", "-z", base, head)
+        return sorted(self._names(proc.stdout))
+
+    def merged_cleanly(self, sha: str, path: str) -> bool:
+        """True when ``sha`` merges two parents and holds their plain merge of ``path``."""
+        parents = self.run("rev-list", "--parents", "-n", "1", sha).stdout.decode("ascii").split()[1:]
+        return (len(parents) == 2
+                and self._merged(parents[0], parents[1], path) == self.entries(sha, path))
+
+    def _merged(self, ours: str, theirs: str, path: str) -> bytes | None:
+        """The file entry a three-way merge gives, or None when both sides changed it.
+
+        Two merge bases are merged first, as git does. Taking just one of
+        them would let a merge that drops the base's edit look clean.
+        """
+        left, right = self.entries(ours, path), self.entries(theirs, path)
+        forks = self.merge_bases(ours, theirs)
+        if not 1 <= len(forks) <= 2:
+            return None
+        start = (self.entries(forks[0], path) if len(forks) == 1
+                 else self._merged(forks[0], forks[1], path))
+        if start is None:
+            return None
+        if left == right or right == start:
+            return left
+        return right if left == start else None
 
     def commit_paths(self, sha: str, *, no_renames: bool = False) -> list[str]:
         """Paths this commit changes, including a parentless root commit."""
         proc = self.run(
             "diff-tree", "--no-commit-id", "--name-only", "-z",
             "-r", "--root", "-m", *(("--no-renames",) if no_renames else ()), sha)
-        names: list[str] = []
-        for raw in proc.stdout.split(b"\0"):
-            if raw:
-                names.append(raw.decode("utf-8").replace("\\", "/"))
-        return sorted(set(names))
+        return sorted(self._names(proc.stdout))
 
     def tree(self, rev: str) -> set[str]:
-        proc = self.run("ls-tree", "-r", "--name-only", "-z", rev)
-        paths: set[str] = set()
-        for raw in proc.stdout.split(b"\0"):
-            if raw:
-                paths.add(raw.decode("utf-8").replace("\\", "/"))
-        return paths
+        return self._names(self.run("ls-tree", "-r", "--name-only", "-z", rev).stdout)
+
+    def entries(self, rev: str, path: str) -> bytes:
+        """Modes, object ids and names under ``path``, empty when it is absent."""
+        return self.run("ls-tree", "-r", "-z", rev, "--",
+                        f":(literal){path}" if path != "." else ".").stdout
+
+    def _names(self, listing: bytes) -> set[str]:
+        """Names from a ``-z`` listing.
+
+        A byte that is not UTF-8 becomes a lone surrogate, which no UTF-8 name
+        can contain, so the name never stands for another file. ``_finding``
+        shows it as ``%E9``. The original bytes are kept for :meth:`blob`.
+        """
+        names: set[str] = set()
+        for raw in listing.split(b"\0"):
+            if not raw:
+                continue
+            try:
+                names.add(raw.decode("utf-8").replace("\\", "/"))
+            except UnicodeDecodeError:
+                name = raw.decode("utf-8", "surrogateescape").replace("\\", "/")
+                if self._raw_names.setdefault(name, raw) != raw:
+                    raise VerifyError("two file names differ only in their slashes")
+                names.add(name)
+        return names
 
     def blob(self, rev: str, path: str) -> bytes | None:
-        proc = self.run("cat-file", "blob", f"{rev}:{path}", check=False)
+        spec = f"{rev}:{path}"
+        if path in self._raw_names:
+            # The object id, as the bytes may not survive a command line and a
+            # newline in them would end a line of standard input.
+            listing = self.run("ls-tree", "-r", "-z", "--full-tree", rev).stdout
+            entries = (row.partition(b"\t") for row in listing.split(b"\0"))
+            found = [entry.split()[2] for entry, _, name in entries
+                     if name == self._raw_names[path]]
+            if not found:
+                return None
+            spec = found[0].decode("ascii")
+        proc = self.run("cat-file", "blob", spec, check=False)
         if proc.returncode != 0:
             return None
         return proc.stdout
@@ -1191,6 +1305,10 @@ def _governance_touches(
     last = 0
     for index, sha in enumerate(commits):
         paths = governance.implicit.intersection(git.commit_paths(sha, no_renames=True))
+        if paths:
+            # Merging the base brings its accepted edits in. A merge is a touch
+            # only where it differs from what git merges without a conflict.
+            paths = frozenset(path for path in paths if not git.merged_cleanly(sha, path))
         if paths:
             touched.update(paths)
             writers.append(sha)
@@ -1440,19 +1558,20 @@ def _collect_markers(
 ) -> list[_Marked]:
     marked: list[_Marked] = []
     for sha, message in commits:
-        for kind, line, payload in _marker_lines(message):
-            marked.append(_Marked(kind, line, payload, sha))
+        for kind, line, payload, alone in _marker_lines(message):
+            marked.append(_Marked(kind, line, payload, sha, alone))
     if pr_body is not None:
-        for kind, line, payload in _marker_lines(pr_body):
-            marked.append(_Marked(kind, line, payload, pr_label))
+        for kind, line, payload, alone in _marker_lines(pr_body):
+            marked.append(_Marked(kind, line, payload, pr_label, alone))
     return marked
 
 
-def _marker_lines(text: str) -> list[tuple[str, str, str]]:
+def _marker_lines(text: str) -> list[tuple[str, str, str, bool]]:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    found: list[tuple[str, str, str]] = []
+    found: list[tuple[str, str, str, bool]] = []
     fenced = False
-    for raw in text.split("\n"):
+    lines = text.split("\n")
+    for raw, after in zip(lines, [*lines[1:], ""]):
         stripped = raw.strip()
         if stripped.startswith("```"):
             fenced = not fenced
@@ -1467,7 +1586,8 @@ def _marker_lines(text: str) -> list[tuple[str, str, str]]:
         payload = " ".join(match.group(2).split())
         if len(payload) < 8:
             continue
-        found.append((kind, " ".join(stripped.split()), payload))
+        alone = not after.strip() or _MARKER_LINE.match(after.strip()) is not None
+        found.append((kind, " ".join(stripped.split()), payload, alone))
     return found
 
 
@@ -1524,16 +1644,46 @@ def _stale(
     trees: Mapping[str, set[str]],
 ) -> list[Finding]:
     rows: list[Finding] = []
+    removals = {
+        fact: _decided_removals(fact, trees[head]) for fact in facts
+        if fact.live and fact.kind == "DECISION"}
+    decided = frozenset(name for names in removals.values() for name in names)
     for fact in facts:
         if not fact.live:
             continue
+        # A decision, constraint or rejection is judged on its own words. Other
+        # kinds only record a mention, so a decision to remove the path settles it.
+        expected = (removals.get(fact, frozenset())
+                    if fact.kind in _COMMITMENTS else decided)
         for ident in _identifiers("\n".join(fact.texts)):
-            if _identifier_stale(ident, git, base, head, trees):
+            if ident not in expected and _identifier_stale(ident, git, base, head, trees):
                 rows.append(_finding(
                     "STALE_IDENTIFIER", fact.source,
                     "live fact names an identifier missing at head",
                     ident, fact.fact_id or None))
     return rows
+
+
+_COMMITMENTS = frozenset({"DECISION", "CONSTRAINT", "FAILED-APPROACH"})
+_NAMED = re.compile(f"{_BACKTICK.pattern}|{_BARE_PATH.pattern}")
+
+
+def _decided_removals(fact: _Fact, tree: set[str]) -> frozenset[str]:
+    """Paths this decision orders removed, spelled as :func:`_identifiers`.
+
+    Every name the decision keeps must be a file or directory in ``tree``.
+    A name that is neither, such as ``New.java``, ``Makefile`` or a library,
+    cannot be told from a lost file, so the check still fires. A symbol is
+    never returned, so the check on symbols stays as it was.
+    """
+    def present(name: str) -> bool:
+        name = name.strip().replace("\\", "/")
+        folder = name.rstrip("/") + "/"
+        return _path_exists(name, tree) or any(path.startswith(folder) for path in tree)
+
+    names = (name.strip().replace("\\", "/")
+             for name in decided_removals(fact.texts[0], _NAMED, present))
+    return frozenset(name for name in names if _is_path(name))
 
 
 def _identifiers(text: str) -> list[str]:
@@ -1606,9 +1756,16 @@ def _superseded_in_code(
     changed: Sequence[str],
     blobs: _BlobCache,
     head: str,
+    ledger_dirs: Sequence[str] = (),
 ) -> list[Finding]:
     texts: list[tuple[str, str]] = []
     for path in changed:
+        # The ledger keeps the old choice on record. It is not code.
+        if any(path.startswith(directory + "/")
+               and (path.endswith((".ctx", ".md", ".json", ".jsonl"))
+                    or is_leftover_name(path[len(directory) + 1:]))
+               for directory in ledger_dirs):
+            continue
         body = blobs.text(head, path)
         if body is not None:
             texts.append((path, body))
@@ -1665,7 +1822,8 @@ def _conflicts(
             sources=[],
         ))
         locations[fact_id] = location
-    rows = lint_decisions(entities, os.fspath(ledger), "verify01")
+    # The lint itself clears a constraint that a later fact provably retired.
+    rows = lint_decisions(entities, os.fspath(ledger), "verify01", ignore=_repeats(marked))
     findings: list[Finding] = []
     for row in rows:
         if row.get("resolved"):
@@ -1680,6 +1838,51 @@ def _conflicts(
             str(row.get("phrase") or ""),
             against_id))
     return findings
+
+
+_STATEMENT_MARKER = re.compile(
+    r"^(?:[-*\u2022>]\s*)*_{0,2}(?:decision|constraint)[*_]*\s*:[\s*_]*")
+
+
+def _restates(decision: str, constraint: str) -> bool:
+    """True when the decision is the constraint again, word for word.
+
+    Case, spacing, backticks, the marker, a final full stop and a final
+    ", ever" are ignored. Any other shorter form may drop a limit or part of
+    an exception ("unless the tests pass on main"), so it is not a repeat.
+    """
+    ours, theirs = (
+        _STATEMENT_MARKER.sub("", " ".join(
+            text.replace("`", "").replace("\u2019", "'").casefold().split()))
+        .rstrip(" .").removesuffix(", ever") for text in (decision, constraint))
+    return ours == theirs
+
+
+def _repeats(marked: Sequence[_Marked]) -> Callable[[str, str], bool]:
+    """Whether a decision line in the commits or the PR body only repeats a constraint.
+
+    The line must stand alone each time it is stated: "except on Friday" may
+    follow on the next line, where the lint does not see it.
+    """
+    stated: dict[str, list[_Marked]] = {}
+    for mark in marked:
+        if mark.kind == "decision":
+            stated.setdefault(_payload(_decision_line(mark)), []).append(mark)
+
+    def repeats(decision: str, constraint: str) -> bool:
+        marks = stated.get(_payload(decision), [])
+        return bool(marks) and all(
+            mark.alone and _restates(mark.line, constraint) for mark in marks)
+    return repeats
+
+
+def _decision_line(mark: _Marked) -> str:
+    return mark.line if mark.line.lower().startswith("decision:") else (
+        "Decision: " + mark.payload)
+
+
+def _payload(line: str) -> str:
+    return " ".join((line.split(":", 1)[1] if ":" in line else line).split())
 
 
 def _decision_rows(
@@ -1706,9 +1909,7 @@ def _decision_rows(
             sup_id, sup_reason = "", ""
             if index + 1 < len(lines) and lines[index + 1].kind == "supersedes":
                 sup_id, sup_reason = _split_supersedes(lines[index + 1].payload)
-            line = mark.line if mark.line.lower().startswith("decision:") else (
-                "Decision: " + mark.payload)
-            raw.append((line, location, sup_id, sup_reason))
+            raw.append((_decision_line(mark), location, sup_id, sup_reason))
     for fact in facts:
         if fact.kind != "DECISION" or fact.superseded:
             continue
@@ -1721,9 +1922,7 @@ def _decision_rows(
         raw.append((" ".join(text.split()), fact.source, "", ""))
     dedup: dict[str, tuple[str, str, str, str]] = {}
     for line, location, sup_id, sup_reason in raw:
-        payload = line.split(":", 1)[1].strip() if ":" in line else line
-        key = " ".join(payload.split())
-        dedup.setdefault(key, (line, location, sup_id, sup_reason))
+        dedup.setdefault(_payload(line), (line, location, sup_id, sup_reason))
     rows: list[tuple[str, str, str, str, str]] = []
     for key in sorted(dedup):
         line, location, sup_id, sup_reason = dedup[key]
@@ -2282,9 +2481,10 @@ def _ack_reason_ok(reason: str) -> bool:
 
     Rejects angle-bracket placeholders, whitespace, punctuation-only
     text, and the case-insensitive stubs ``todo``, ``tbd``, ``n/a``,
-    ``na``, ``none``, ``placeholder``, and ``reason``.
+    ``na``, ``none``, ``placeholder``, and ``reason``. Markdown emphasis
+    and backticks around the reason are not part of it.
     """
-    text = " ".join(reason.split())
+    text = " ".join(reason.split()).strip("*_` ")
     if not text:
         return False
     if "<" in text or ">" in text:
@@ -2572,6 +2772,8 @@ def _glob_normalize(value: str) -> str:
 
 
 def _glob_match(path: str, pattern: str) -> bool:
+    if _shown(path) != path and _glob_match(_shown(path), pattern):
+        return True
     path = _glob_normalize(path)
     pattern = _glob_normalize(pattern)
     if _glob_parts(path.split("/"), pattern.split("/")):
@@ -2612,6 +2814,12 @@ def _segment_regex(pattern: str) -> str:
     return "".join(out)
 
 
+def _shown(text: str) -> str:
+    """``text`` with each byte that was not UTF-8 written as ``%E9``."""
+    return re.sub("[\udc80-\udcff]",
+                  lambda match: f"%{ord(match.group()) - 0xDC00:02X}", text)
+
+
 def _finding(
     code: str,
     location: str,
@@ -2619,13 +2827,13 @@ def _finding(
     evidence: str,
     fact_id: str | None,
 ) -> Finding:
-    cleaned = " ".join(str(evidence).split())[:_EVIDENCE_CHARS]
+    cleaned = _shown(" ".join(str(evidence).split()))[:_EVIDENCE_CHARS]
     fid = fact_id or None
     return Finding(
         code=code,
         severity=SEVERITY[code],
         fact_id=fid,
-        location=location.replace("\\", "/"),
+        location=_shown(location).replace("\\", "/"),
         message=message,
         evidence=cleaned,
     )

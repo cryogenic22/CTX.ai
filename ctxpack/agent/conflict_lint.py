@@ -76,7 +76,7 @@ import os
 import re
 from datetime import datetime
 from functools import partial
-from typing import Optional
+from typing import Callable, Optional
 
 from .live_set import resolve_supersedes_target
 from .transcript_parser import decision_marker
@@ -383,7 +383,9 @@ def _banked_constraints(
 def lint_decisions(corpus_entities, out_dir: str,
                    current_session_id: str,
                    protected: "Optional[list[dict]]" = None,
-                   meta: "Optional[dict]" = None) -> "list[dict]":
+                   meta: "Optional[dict]" = None,
+                   ignore: "Optional[Callable[[str, str], bool]]" = None,
+                   ) -> "list[dict]":
     """Lint the current session's canonical decisions against durable
     memory. Returns conflict rows (resolved ones included, flagged) —
     deterministic for a given (corpus, other ledgers, protected.json).
@@ -397,7 +399,10 @@ def lint_decisions(corpus_entities, out_dir: str,
     reports zero collisions both when it ran clean and when it had
     nothing to compare; without the comparison count those two are
     indistinguishable, and "0 conflicts" gets read as proof the lint
-    works when it may only be proof that nothing was in scope."""
+    works when it may only be proof that nothing was in scope.
+    ``ignore(decision, constraint)`` lets a caller leave a colliding
+    constraint pair out before it takes one of the ``MAX_ROWS`` places or
+    hides another pair with the same ids."""
     from .ledger import ledger_stem
     try:
         sid_label = ledger_stem(current_session_id or "")
@@ -484,6 +489,8 @@ def lint_decisions(corpus_entities, out_dir: str,
                 continue
             key = (d_fid, "constraint_collision", c_fid)
             if key in seen:
+                continue
+            if ignore is not None and ignore(value, c_text):
                 continue
             seen.add(key)
             resolved = bool(sup_reason) and sup_target == c_fid
