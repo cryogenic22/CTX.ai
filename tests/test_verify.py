@@ -307,6 +307,82 @@ def test_constraint_conflict(tmp_path: Path) -> None:
     }
 
 
+@pytest.mark.parametrize("reason, journalled, codes", [
+    ("the flag was removed", True, []),
+    ("", True, ["CONSTRAINT_CONFLICT"]),
+    ("the flag was removed", False, ["CONSTRAINT_CONFLICT"]),
+])
+def test_retired_constraint_is_not_a_live_conflict(
+        tmp_path: Path, reason: str, journalled: bool,
+        codes: list[str]) -> None:
+    """With a reason and a journal record: red on parent, which reported
+    the retired constraint as live. Without either one the retirement is
+    not proven: forward guard, the finding stays."""
+    repo, spec = _range_repo(tmp_path, DECISION)
+    ledger = tmp_path / "ledger"
+    _ledger(ledger, [
+        _section("ENTITY-CONSTRAINT-C0FFEE00", [
+            ("CONSTRAINT", CONSTRAINT),
+            ("FACT-ID", "c0ffee0000000001"),
+            ("BASIS", "marker_stated"),
+            ("STATUS", "current"),
+            ("TURN", "1"),
+        ]),
+        _section("ENTITY-RETRACT-E1E1E1E1", [
+            ("RETRACTS-FACT-ID", "c0ffee0000000001"),
+            *([("REASON", reason)] if reason else []),
+            ("FACT-ID", "e1e1e1e1e1e1e1e1"),
+            ("BASIS", "marker_stated"),
+            ("TURN", "2"),
+        ]),
+        _section("ENTITY-DECISION-D1D1D1D1", [
+            ("DECISION", DECISION),
+            ("FACT-ID", "d1d1d1d1d1d1d1d1"),
+            ("BASIS", "marker_stated"),
+            ("STATUS", "current"),
+            ("TURN", "3"),
+        ]),
+    ])
+    if journalled:
+        journal = ledger / "checkpoints.jsonl"
+        row = json.loads(journal.read_text(encoding="utf-8").splitlines()[-1])
+        row["retirements"] = [{"by": "e1e1e1e1e1e1e1e1",
+                               "target": "c0ffee0000000001",
+                               "turn": 2, "ts": ""}]
+        journal.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    report = verify(spec, repo=repo, ledger_dir=ledger)
+    assert [row.code for row in report.findings] == codes
+
+
+def test_one_change_text_decision_does_not_clear_another(tmp_path: Path) -> None:
+    """Forward guard: decisions read from the change text have no order in
+    time, so one naming another in ``Supersedes:`` clears no conflict."""
+    old = "Decision: enable the legacy billing bypass for beta tenants"
+    old_id = "d1" * 8
+    message = (f"{old}\n\nDecision: zero beta tenants get the new flow\n"
+               f"Supersedes: {old_id} - replaced by the new flow")
+    repo, spec = _range_repo(tmp_path, message)
+    ledger = tmp_path / "ledger"
+    _ledger(ledger, [
+        _section("ENTITY-CONSTRAINT-C0FFEE00", [
+            ("CONSTRAINT", CONSTRAINT),
+            ("FACT-ID", "c0ffee0000000001"),
+            ("BASIS", "marker_stated"),
+            ("STATUS", "current"),
+            ("TURN", "1"),
+        ]),
+        _section("ENTITY-DECISION-D1D1D1D1", [
+            ("DECISION", old),
+            ("FACT-ID", old_id),
+            ("BASIS", "marker_stated"),
+            ("STATUS", "current"),
+            ("TURN", "2"),
+        ]),
+    ])
+    report = verify(spec, repo=repo, ledger_dir=ledger)
+    assert "CONSTRAINT_CONFLICT" in {row.code for row in report.findings}
+
+
 def test_clean_fixture_is_empty_and_exits_zero(tmp_path: Path) -> None:
     repo, spec = _range_repo(tmp_path, "edit the readme title")
     ledger = tmp_path / "ledger"

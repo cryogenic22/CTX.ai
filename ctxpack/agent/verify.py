@@ -271,15 +271,10 @@ class _Field:
 
 
 @dataclass
-class _Source:
-    turn: int
-
-
-@dataclass
 class _Entity:
     name: str
     fields: list[_Field]
-    sources: list[_Source]
+    sources: list
 
 
 _GOVERNANCE_PATHS = frozenset({
@@ -1602,7 +1597,9 @@ def _conflicts(
                 _Field("SUPERSEDES-FACT-ID", sup_id),
                 _Field("SUPERSEDES-REASON", sup_reason),
             ],
-            sources=[_Source(10**6 + index)],
+            # Text order says nothing about time, so no turn: one decision
+            # here must never clear another as "later".
+            sources=[],
         ))
         locations[fact_id] = location
     rows = lint_decisions(entities, os.fspath(ledger), "verify01")
