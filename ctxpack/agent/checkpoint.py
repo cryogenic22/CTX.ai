@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Iterable, Optional
 
 from ..core import factid, rank, redaction
+from ..core.packer.clock import pinned_as_of
 from ..core.packer.compressor import compress
 from ..core.packer.conflict import detect_conflicts
 from ..core.packer.entity_resolver import resolve_entities
@@ -797,10 +798,11 @@ def _write_checkpoint(
     separator, previous = next_journal_link(out_dir)
     corpus = parsed.corpus
 
-    # A caller-pinned date (--as-of) makes the journal row reproducible
-    # too: ts from the transcript, no latency. Read before the unmarked
-    # branch below fills as_of in on its own.
-    pinned = as_of is not None
+    # A pinned date (--as-of or CTXPACK_AS_OF) makes the journal row
+    # reproducible too: ts from the transcript, no latency. Read before
+    # the unmarked branch below fills as_of in on its own.
+    pin = pinned_as_of(as_of)
+    pinned = pin is not None
     resolve_entities(corpus, supersede_by_recency=True)
     _apply_id_resolution(corpus.entities, _prior_fact_ids(out_dir))
     conflicts = detect_conflicts(corpus)
@@ -875,7 +877,7 @@ def _write_checkpoint(
     if capture.unmarked:
         journal_ts = parsed.context_timestamp
     elif pinned:
-        journal_ts = parsed.last_timestamp or str(as_of)
+        journal_ts = parsed.last_timestamp or str(pin)
     else:
         journal_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
     journal_entry = {

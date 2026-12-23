@@ -14,6 +14,11 @@ name: Public hygiene
 # pull request cannot weaken the gate and pass in the same change. The one
 # exception is the pull request that introduces the gate, whose base has
 # none: it runs the gate from its own head and says so.
+#
+# The same job runs scripts/check_wording.py, also from the base commit:
+# added lines, title and description say the hook "emitted" session
+# context or the transcript "recorded" it, never that the agent received
+# it. Its bootstrap rule is the same.
 
 on:
   pull_request:
@@ -59,6 +64,13 @@ jobs:
           : > "${gate}/ctxpack/__init__.py"
           : > "${gate}/ctxpack/core/__init__.py"
           echo "gate loaded from ${ref}"
+          wording="${BASE}"
+          if ! git cat-file -e "${BASE}:scripts/check_wording.py" 2>/dev/null; then
+            wording="${HEAD}"
+            echo "::notice::The base commit has no wording check yet, so this run uses it from the pull request head (bootstrap)."
+          fi
+          git show "${wording}:scripts/check_wording.py" > "${gate}/scripts/check_wording.py"
+          echo "wording check loaded from ${wording}"
 
       - name: Write pull request title and description
         # Read from the event payload, not through `env:`: Actions prints a
@@ -89,3 +101,17 @@ jobs:
             --names /tmp/hygiene-gate/names.hmac \
             --pr-title /tmp/pr_title.md \
             --pr-body /tmp/pr_body.md
+
+      - name: Check wording in what this pull request adds
+        # Runs even when the scan above fails, so one run shows both.
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I /tmp/hygiene-gate/scripts/check_wording.py \
+            --repo . \
+            --base "${BASE}" \
+            --head "${HEAD}" \
+            --pr-title-file /tmp/pr_title.md \
+            --pr-body-file /tmp/pr_body.md
