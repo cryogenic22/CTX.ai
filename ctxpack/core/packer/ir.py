@@ -99,6 +99,9 @@ class IRField:
     confidence: float = 1.0
     observation_count: int = 0
     expires_at: Optional[float] = None
+    # One line of a code block: repeats and order carry meaning, so it is
+    # never merged with an equal line or moved by its content.
+    is_code: bool = False
 
 
 @dataclass
@@ -121,16 +124,23 @@ class IREntity:
     confidence: float = 1.0
     observation_count: int = 0
     expires_at: Optional[float] = None
+    # Descriptions from other sources that the one in ``annotations`` replaced.
+    replaced_descriptions: list[str] = field(default_factory=list)
 
 
 @dataclass
 class IRWarning:
-    """A conflict or issue detected during packing."""
+    """A conflict or issue detected during packing.
+
+    ``in_pack`` is False for one that is only reported to the caller, because
+    writing it into the pack would change the bytes of existing packs.
+    """
 
     entity: str
     message: str
     severity: Severity = Severity.WARNING
     source: Optional[IRSource] = None
+    in_pack: bool = True
 
 
 @dataclass

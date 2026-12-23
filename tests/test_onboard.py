@@ -725,3 +725,56 @@ def test_onboard_check_real_probe_fails_on_missing_executable(tmp_path, capsys):
     rc = main(["onboard", "--project-dir", str(tmp_path), "--check"])
     assert rc == 1
     assert "not found" in capsys.readouterr().err.lower()
+
+
+# ── INST-3: a server that cannot start is not reported as launching ──
+# RED on 08c84fd unless the docstring says otherwise.
+
+def _probe_with(**extra):
+    from ctxpack.cli.main import _runtime_identity
+    ver, root = _runtime_identity()
+    return lambda prefix, cwd: ({"version": ver, "root": root, **extra}, None)
+
+
+def test_onboard_check_warns_when_mcp_package_is_missing(tmp_path, capsys):
+    if sys.version_info < (3, 11):
+        pytest.skip("needs the 3.11 -P baseline")
+    from ctxpack.cli.main import _onboard_check
+    assert _onboard(tmp_path) == 0
+    capsys.readouterr()
+    # Exit 0: hooks and the CLI are supported without the [mcp] extra.
+    assert _onboard_check(
+        str(tmp_path), probe=_probe_with(mcp_available=False)) == 0
+    captured = capsys.readouterr()
+    assert "MCP server cannot start" in captured.err
+    assert 'pip install "mcp>=1.0,<2"' in captured.err
+    assert "both launch" not in captured.out
+
+
+@pytest.mark.parametrize("extra", [{}, {"mcp_available": True}])
+def test_onboard_check_treats_unreported_mcp_as_unknown(tmp_path, capsys, extra):
+    """Forward guard: a probe that does not report the key is not "missing"."""
+    if sys.version_info < (3, 11):
+        pytest.skip("needs the 3.11 -P baseline")
+    from ctxpack.cli.main import _onboard_check
+    assert _onboard(tmp_path) == 0
+    capsys.readouterr()
+    assert _onboard_check(str(tmp_path), probe=_probe_with(**extra)) == 0
+    captured = capsys.readouterr()
+    assert "both launch" in captured.out and captured.err == ""
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_identity_and_onboard_report_the_mcp_package(
+        tmp_path, capsys, monkeypatch, missing):
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a: (None if missing else object()) if name == "mcp"
+        else real(name, *a))
+    assert main(["identity", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["mcp_available"] is not missing
+    assert _onboard(tmp_path) == 0
+    hint = 'pip install "mcp>=1.0,<2"' in capsys.readouterr().out
+    assert hint is missing

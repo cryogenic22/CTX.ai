@@ -150,9 +150,12 @@ def _extract_single_entity(data: dict, source: IRSource) -> IREntity:
         if key == "aliases":
             if isinstance(val, list):
                 aliases = [str(a) for a in val]
+            elif val is not None:
+                aliases = [str(val)]
             continue
         if key == "description":
-            annotations["description"] = description
+            if val is not None:
+                annotations["description"] = description
             continue
 
         comp_key, comp_val = _compress_field(key, val)

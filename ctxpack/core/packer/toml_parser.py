@@ -215,6 +215,8 @@ def _extract_single_entity(
         if key == "aliases":
             if isinstance(val, list):
                 aliases = [str(a) for a in val]
+            elif val is not None:
+                aliases = [str(val)]
             continue
         if key == "description":
             annotations["description"] = str(val)

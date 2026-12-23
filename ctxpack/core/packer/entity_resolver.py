@@ -106,16 +106,23 @@ def _merge_entities(
     all_fields: list[IRField] = []
     all_sources: list[IRSource] = []
     all_annotations: dict[str, str] = {}
+    descriptions: list[str] = []
     max_salience = 0.0
 
     for entity in group:
         all_aliases.update(entity.aliases)
         all_sources.extend(entity.sources)
         all_annotations.update(entity.annotations)
+        descriptions.extend(entity.replaced_descriptions)
+        descriptions.append(entity.annotations.get("description", ""))
         max_salience = max(max_salience, entity.salience)
         all_fields.extend(entity.fields)
 
-    # Dedup fields: same key + same raw_value → keep one, union sources
+    # The last description wins; keep the others so they can be reported
+    current = all_annotations.get("description", "")
+    replaced = [d for d in dict.fromkeys(descriptions) if d and d != current]
+
+    # Dedup fields: same key, value and raw_value → keep one, union sources
     deduped = _dedup_fields(all_fields)
     if supersede_by_recency:
         deduped = _supersede_fields(deduped)
@@ -127,17 +134,25 @@ def _merge_entities(
         annotations=all_annotations,
         sources=all_sources,
         salience=max_salience,
+        replaced_descriptions=replaced,
     )
 
 
 def _dedup_fields(fields: list[IRField]) -> list[IRField]:
-    """Deduplicate fields by key + raw_value."""
-    seen: dict[tuple[str, str], IRField] = {}
+    """Deduplicate fields by key, value and raw_value.
+
+    The value counts too: two JSON Schema properties of the same type share
+    a key and a raw_value, and only the value names the property.
+    """
+    seen: dict[tuple[str, str, str], IRField] = {}
     result: list[IRField] = []
 
     for field in fields:
+        if field.is_code:
+            result.append(field)
+            continue
         raw_key = str(field.raw_value) if field.raw_value is not None else ""
-        dedup_key = (field.key, raw_key)
+        dedup_key = (field.key, field.value, raw_key)
 
         if dedup_key in seen:
             # Merge source info (keep higher salience)
