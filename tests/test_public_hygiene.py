@@ -40,6 +40,7 @@ from check_public_hygiene import (  # noqa: E402
 from ctxpack.core.artifact_privacy import (  # noqa: E402
     FICTIONAL_HOME_USERS,
     NAME_HASH_PREFIX,
+    PUBLIC_ENCODED_HOME,
     PUBLIC_HOME_PATH,
     PUBLIC_PRIVATE_NAME,
     PUBLIC_ROOT_HOME,
@@ -58,6 +59,10 @@ MAC_HOME = S + "Users" + S + FAKE_USER + S + "code"
 WIN_HOME = "C:" + B + "Users" + B + FAKE_USER + B + "repo"
 ROOT_HOME = " " + S + "root" + S + ".claude" + S + "projects"
 SCRATCH = S + "tmp" + S + "claude-" + "0" + S + "s" + S + "x"
+ENCODED = "-home-" + FAKE_USER + "-proj"
+MAC_ENCODED = "-Users-" + FAKE_USER + "-proj"
+WIN_ENCODED = "C--Users-" + FAKE_USER + "-Documents-x"
+WSL_ENCODED = "-mnt-c-Users-" + FAKE_USER + "-proj"
 SESSION_ID = "session" + "_01" + "Kq7" * 8
 SESSION_URL = "https://claude.ai/code/" + SESSION_ID
 FAKE_NAME = "zebra" + "-quartz"
@@ -154,6 +159,123 @@ def test_each_category_is_caught(text, category):
 ])
 def test_ordinary_text_passes(text):
     assert scan_public_line(text) == []
+
+
+@pytest.mark.parametrize("text,column", [
+    (ENCODED, 1),
+    ("dir " + MAC_ENCODED, 5),
+    ("in " + WIN_ENCODED + B + "memory", 4),
+    ("in " + WIN_ENCODED.lower() + S + "memory", 4),
+    ("(" + WSL_ENCODED + ")", 2),
+    ("projects" + S + "-home-" + FAKE_USER + S + "x.jsonl", 10),
+    ("$HOME" + S + ".claude" + S + "projects" + S + WIN_ENCODED, 24),
+    (S + "tmp" + S + "claude-" + "1000" + S + ENCODED + S + "abc", 18),
+    ("-home-" + "-" + FAKE_USER + "-proj", 1),   # a name starting "_" or "."
+    ("-home-" + FAKE_USER + ".x-proj", 1),
+    # After a newline escape, as in a directory listing kept in JSON.
+    (B + "n" + ENCODED, 3), (B + "r" + B + "n" + WIN_ENCODED, 5),
+    (B + "t" + MAC_ENCODED, 3),
+    # Ordinary text of the same shape, a known cost (see AGENTS.md).
+    ("-home-" + "price-index", 1), ("-Users-" + "guide", 1),
+])
+def test_encoded_project_directory_is_caught(text, column):
+    """Red on f383f5b: the gate knew only paths with real separators."""
+    assert (PUBLIC_ENCODED_HOME, column) in scan_public_line(text)
+
+
+@pytest.mark.parametrize("text", [
+    "ls ~" + FAKE_USER + S + "x", "'~" + FAKE_USER + B + "x'",
+    "import the keys from '~" + FAKE_USER + S + "x'",
+    "done" + B + "n~" + FAKE_USER + S + "x",
+    "~n" + S + "keys.md", "~half" + S + "day" + S + "x",
+    "~half" + S + "day.txt", "~half" + S + "day-x",
+    "~half" + S + "day" + S, "~half" + S + "day" + S + ".x",
+    "~dozen" + S + "request",   # not a unit of time
+    "~max" + S + "min",   # ordinary text, a known cost (see AGENTS.md)
+])
+def test_another_users_home_in_tilde_form_is_caught(text):
+    """Red on f383f5b: only the expanded home directory was a finding."""
+    assert PUBLIC_HOME_PATH in {c for c, _ in scan_public_line(text)}
+
+
+@pytest.mark.parametrize("text", [
+    "working from-home-office today", "a work-from-home-office-day plan",
+    "run --home-dir x", "run --home-dir-path x", "run -home-dir x",
+    "-users-file-path x", "the end-users-guide-v2 page",
+    "vac--users-of-it",
+    "-home-dev-proj", "C--Users-dev-proj", S + "-home-runner" + S + "x",
+    "-home-<name>-proj", "-Users-$USER-proj", "C--Users-{user}-x",
+    "https://example.com/" + "-home-" + "page-one",
+    "see ~/notes and ~" + B + "notes", "~dev" + S + "x", "~<name>" + S + "x",
+    "HEAD~1/x", "~5/day", "~10k/month", "~~old/new~~", "PROGRA~A" + B + "x",
+    "~half/day", "at ~Twice/week.", "~n/2", "about ~n/k, or less",
+    "import '~bootstrap/scss/variables' first", '@import "~pkg/a.css";',
+    '{"t": "@import ' + B + '"~' + "pkg/a.css" + B + '""}',
+    "@use '~pkg/a'", "require('~pkg/a.css')", "src: url(~pkg/a.woff)",
+    # Read as a flag, so a bare home directory is missed here (known).
+    "`-home-dir`",
+    "npm ~1.2.3", "about ~max tokens", "example.com" + S + "~docs" + S,
+    # What the gate sees when it reads an image as text.
+    (b"\x89\xf1 ~Vc" + b"/\xff").decode("utf-8", "replace"),
+])
+def test_prose_flags_and_fictional_users_are_not_encoded_names(text):
+    """Forward guard: bounds what the encoded and tilde patterns may hit;
+    the parent commit had neither."""
+    assert scan_public_line(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "import Foo from '~pkg/Foo'", "import useFoo from '~pkg/x';",
+    "Decision: import Foo from '~pkg/Foo' in every page.",
+    "import type Foo from '~pkg/x'",
+    'import { a, b as c } from "~pkg/x"', "import {a} from'~pkg/x'",
+    "import type { A } from '~pkg/x'", "import foo, { a } from '~pkg/x'",
+    "import * as foo from '~pkg/x'", "import foo, * as bar from '~pkg/x'",
+    "export { a } from '~pkg/x'", "export * from '~pkg/x'",
+    "export * as foo from '~pkg/x'", "export type { A } from '~pkg/x'",
+    "} from '~" + "pkg/x';",   # the last line of a clause over several lines
+    '{"t": "import Foo from ' + B + '"~' + "pkg/x" + B + '""}',
+    "import { " + "aLongName, " * 15 + "b } from '~pkg/x'",
+    "import('~pkg/x')", "await import( '~pkg/x' )",
+    "~four/week", "~ten/day", "~few/week", "~several/hour", "~ten/second",
+    "~forty/minute", "~some/month", "~ninety/year",
+])
+def test_es_imports_and_spelled_out_rates_pass(text):
+    """Red on c344750, which knew no import with "from" or "import(" and
+    only a short list of number words."""
+    assert scan_public_line(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "@forward '~pkg/a'", "@forward" + " " * 12 + "'~" + "pkg/a'",
+])
+def test_forwarded_package_passes(text):
+    """Regression pin: c344750 allowed this without a test."""
+    assert scan_public_line(text) == []
+
+
+@pytest.mark.parametrize("before", [
+    "import the keys from '", "import keys from '", "import SSH from '",
+    "Import Keys from '", "import all Keys from '", "copy {keys} from '",
+    "import the {keys} from '", "import * from '", "export keys from '",
+    "import { a } and copy from '", "import Foo from ",
+    # Real imports, a known cost (see AGENTS.md).
+    "composes: a from '", "@import (reference) '", "@import '~dev/b', '",
+])
+def test_prose_near_an_import_does_not_hide_a_name(before):
+    """Forward guard: bounds the import exemption; c344750 caught these."""
+    text = before + "~" + FAKE_USER + S + "x'"
+    assert PUBLIC_HOME_PATH in {c for c, _ in scan_public_line(text)}
+
+
+def test_encoded_name_in_a_diff_fails_the_gate_without_echo(repo, capsys):
+    """Red on f383f5b, whose gate reported the diff clean."""
+    root, base, names = repo
+    head = _commit(root, {"notes.md": "in " + ENCODED + S + "abc\n"})
+    assert _gate(root, base, head, names) == 1
+    out = capsys.readouterr().out
+    assert "notes.md:1:4: " + PUBLIC_ENCODED_HOME in out
+    assert FAKE_USER not in out
 
 
 def test_private_names_match_by_keyed_hash_only():
