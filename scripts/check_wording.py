@@ -14,10 +14,14 @@ lines of every file in the three-dot diff ``base...head`` (taken with
 file), and the pull request title and description when given. Text
 already on ``main`` is not scanned.
 
-A line fails when it holds, as a whole lowercase word, the verb or noun
+A line fails when it holds, as a whole word in any case, the verb or noun
 that ``WORD`` below matches, unless the same line carries
-``wording-ok: <reason>``. The capitalised enum name ``Delivery`` is not
-matched.
+``wording-ok: <reason>``. Two kinds of name are not matched: a member of
+the enum (``Delivery.INJECTED``), and a backticked span that holds only an
+identifier, dotted (``states.Delivery``) or the enum's own name. A plain
+word in backticks, or the bare enum name in code, still needs the waiver. Markdown emphasis written
+with underscores does not hide a word when it opens and closes on the line
+and holds no other underscore.
 
 Exit codes: 0 clean, 1 findings, 2 the gate could not run (bad arguments
 or a git failure).
@@ -33,7 +37,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-WORD = re.compile(r"\bdeliver(?:y|ies|ed|s|ing)?\b")  # wording-ok: the pattern
+WORD = re.compile(r"\bdeliver(?:y|ies|ed|s|ing)?\b", re.IGNORECASE)  # wording-ok: the pattern
+# Names, not prose. CamelCase and snake_case names need no entry: WORD stops
+# at word boundaries, so it matches only a whole part of a dotted name.
+NAME = re.compile(
+    r"\bDelivery\.[A-Z][A-Z0-9_]*\b"
+    r"|(?<!`)(`{1,2})(?:Delivery|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\1(?!`)")  # wording-ok: the enum
+# "_like this_": the underscore is a word character, so \b sees no boundary
+# beside it. In backticks it is part of a name and is left alone.
+EMPHASIS = re.compile(r"(?<![\w`])(_+)(?=[^\s_])([^_]*[^\s_])\1(?![\w`])")
 WAIVER = re.compile(r"wording-ok:\s*\S")
 MESSAGE = (
     "'deliver*' claims the agent received the text. We only know the hook "  # wording-ok: the message
@@ -51,8 +63,12 @@ def scan_line(text: str, where: str, number: int) -> "list[str]":
     """``where:line:column: word`` for each match on a line not waived."""
     if WAIVER.search(text):
         return []
+    # Blanked to the same length, so the columns stay right.
+    text = EMPHASIS.sub(lambda m: m.group(0).replace("_", " "), text)
+    names = [match.span() for match in NAME.finditer(text)]
     return [f"{where}:{number}:{match.start() + 1}: {match.group(0)}"
-            for match in WORD.finditer(text)]
+            for match in WORD.finditer(text)
+            if not any(start <= match.start() < end for start, end in names)]
 
 
 def added_lines(repo: str, base: str, head: str):

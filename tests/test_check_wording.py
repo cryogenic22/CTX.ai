@@ -20,6 +20,7 @@ STEM = "deliv"
 WORDS = {form: STEM + tail for form, tail in (
     ("verb", "er"), ("noun", "ery"), ("plural", "eries"), ("past", "ered"),
     ("third", "ers"), ("ing", "ering"))}
+ENUM = WORDS["noun"].capitalize()
 
 
 def _git(root: Path, *args: str) -> str:
@@ -78,6 +79,91 @@ def test_every_form_is_flagged(tmp_path, form):
     code, out, _ = _run(root, base, head)
     assert code == 1, out
     assert f"a.md:1:3: {WORDS[form]}" in out
+
+
+@pytest.mark.parametrize("case", [str.capitalize, str.upper])
+@pytest.mark.parametrize("form", sorted(WORDS))
+def test_every_capitalised_form_is_flagged(tmp_path, form, case):
+    word = case(WORDS[form])
+    root, base, head = _repo(tmp_path, {}, {"a.md": f"# {word} check\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 1, out
+    assert f"a.md:1:3: {word}\n" in out
+
+
+@pytest.mark.parametrize("text", [
+    f"`{ENUM}.INJECTED` and ``{ENUM}.EMPTY``",
+    f"if outcome is {ENUM}.FAILED:",
+    f"`{ENUM}` and ``{ENUM}``",
+    f"`core.states.{ENUM}`",
+    f"`states.{WORDS['noun']}`",                      # dotted, lowercase
+    f"`{ENUM}Log` `{WORDS['past']}_at` `{WORDS['noun'].upper()}_KEY`",
+])
+def test_an_identifier_is_not_flagged(tmp_path, text):
+    """Forward guard: these pass before the match ignores case too, except
+    the dotted lowercase name, which was flagged."""
+    root, base, head = _repo(tmp_path, {}, {"a.md": text + "\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("text, word", [
+    (f"`{WORDS['past']}` is a claim", WORDS["past"]),  # regression pin
+    (f"`{WORDS['noun']}` is a claim", WORDS["noun"]),  # regression pin
+    (f"`{WORDS['past'].capitalize()}` is a claim", WORDS["past"].capitalize()),
+    (f"`{WORDS['past'].upper()}` is a claim", WORDS["past"].upper()),
+    (f"`{ENUM} check`", ENUM),                         # prose in backticks
+    (f"`a.b` {ENUM} `c.d`", ENUM),                     # between two spans
+    (f"see {ENUM}.", ENUM),                            # end of a sentence
+    (f"{ENUM}.Then it stops", ENUM),                   # no space after it
+    (f"`the {WORDS['noun']} in a.md`", WORDS["noun"]),  # regression pin
+    (f"{ENUM}.INJECTED is not {WORDS['noun']}", WORDS["noun"]),  # pin
+    (f"```{ENUM}```", ENUM),                           # a fence, not a span
+    (f"``{ENUM}```", ENUM),                            # unequal backticks
+    (f"```{ENUM}``", ENUM),
+    (f"{ENUM.upper()}.THEN it stops", ENUM.upper()),   # not the enum's name
+])
+def test_a_word_that_is_not_an_identifier_is_still_flagged(tmp_path, text, word):
+    """The rows marked "pin" are regression pins: a lowercase word stays
+    flagged in backticks and beside an exempt name. The rest are new."""
+    root, base, head = _repo(tmp_path, {}, {"a.md": text + "\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 1, out
+    assert f": {word}\n" in out
+    assert "1 finding(s)" in out
+
+
+@pytest.mark.parametrize("text, column, word", [
+    (f"_{WORDS['past']}_", 2, WORDS["past"]),
+    (f"_{WORDS['past'].capitalize()}_.", 2, WORDS["past"].capitalize()),
+    (f"__{WORDS['past'].upper()}__ to the agent", 3, WORDS["past"].upper()),
+    (f"_{WORDS['past']} to the agent_", 2, WORDS["past"]),
+    (f"so _the text was {WORDS['past']}_", 18, WORDS["past"]),
+    (f"__one _{WORDS['past']}_ two__", 8, WORDS["past"]),
+])
+def test_underscore_emphasis_does_not_hide_the_word(tmp_path, text, column, word):
+    root, base, head = _repo(tmp_path, {}, {"a.md": text + "\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 1, out
+    assert f"a.md:1:{column}: {word}\n" in out
+    assert "1 finding(s)" in out
+
+
+@pytest.mark.parametrize("text", [
+    f"def _{WORDS['verb']}(self, row_id):",
+    f"for _{WORDS['past']}, _ in rows:",
+    f"x_{WORDS['past']}_ = 1",
+    f"_{WORDS['past']}, row_id, id_ = row",
+    f"`_{WORDS['past']}_` and `__{WORDS['noun']}__`",
+    f"`_{WORDS['noun']} or a_ b` and `a _b or {WORDS['noun']}_`",
+    f"_ {WORDS['noun']}_ and _{WORDS['noun']} _",       # a space inside the mark
+    f"_{ENUM}.INJECTED_",
+])
+def test_an_underscore_in_a_name_is_not_emphasis(tmp_path, text):
+    """Forward guard: these pass before emphasis is read too."""
+    root, base, head = _repo(tmp_path, {}, {"a.md": text + "\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 0, out
 
 
 @pytest.mark.parametrize("text", [
