@@ -16,6 +16,7 @@ import pytest
 from ctxpack.agent.brief import brief, brief_result
 from ctxpack.agent.capture_config import CaptureConfig
 from ctxpack.agent.checkpoint import run_checkpoint
+from tests.test_seed_reproduction import _with_seed_receipt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "unmarked"
 NOTE = "Ops note 2: The lab printer queue is named west-3 and stays paused on weekends."
@@ -180,6 +181,10 @@ def _render_fixture(transcript, out, mode):
     for file in files:
         name = Path(file).name
         contents = Path(file).read_bytes()
+        if name == "checkpoints.jsonl":
+            # goldens.json, like the seed, was written under redact/v2: only
+            # the scanner version in the row may differ, and it must be current
+            contents = _with_seed_receipt(contents)
         print(name, hashlib.sha256(contents).hexdigest())
 
 
