@@ -145,7 +145,11 @@ def _ledger_from_argv(argv: list[str]) -> str:
         index = argv.index("--out")
         if index + 1 < len(argv):
             return argv[index + 1]
-    return ".claude/ctx"
+    if "cursor" in argv or "--harness=cursor" in argv:
+        return ".claude/ctx"
+    from .ledger_root import resolve_ledger_root
+
+    return os.path.join(resolve_ledger_root(), ".claude/ctx")
 
 
 def _event_from_argv(argv: list[str]) -> str:

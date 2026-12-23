@@ -164,6 +164,27 @@ or a withdrawal. It does not restate the old fact as the current decision.
   top-of-gist conflict warnings stay gated until real ledgers produce edges.
 - **Commit `.claude/ctx/`.** A committed ledger is what other clones of
   the branch can read.
+- **One ledger per project.** The Claude Code hooks write to the project's
+  ledger even after the agent has changed into a subdirectory. They use
+  `CLAUDE_PROJECT_DIR` when the current directory is inside it, else they
+  look upwards inside the git repository. A nested repository, submodule or
+  git worktree keeps its own ledger. So does a subfolder with its own
+  ctxpack hooks in `.claude/settings.json` or `.cursor/hooks.json`, for
+  sessions started in it. A Claude Code session started in the outer
+  project keeps the outer ledger there. If the agent changes to a
+  directory outside the project, the hooks still use a second ledger
+  there: in that directory, or in its own project if it is in a git
+  repository.
+  `ctxpack session`, `brief`, `step-brief`, `prompt-wrap` and `status`
+  read `.claude/ctx` in the current directory when `--ledger` is omitted.
+  If there is none, they find the project's ledger the same way the hooks
+  do. If both exist, a note on stderr names the one that was not
+  read. `ctxpack checkpoint` writes to the directory it is run in. To use
+  the project's ledger from a subdirectory, pass
+  `--out <project>/.claude/ctx`. Older versions could leave a second
+  `.claude/ctx` in a subdirectory. The hooks no longer use it, and it is
+  not merged or deleted. In that directory, read the project's ledger with
+  `ctxpack session resume --ledger <project>/.claude/ctx`.
 - **Checkpoint before you `/clear`.** The Stop hook packs again after the
   transcript grows by the debounce interval (default 10 turns,
   `STOP_DEBOUNCE_TURNS_DEFAULT` in `ctxpack/agent/checkpoint.py`). It does
