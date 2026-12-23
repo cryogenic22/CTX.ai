@@ -722,7 +722,9 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
         gist = compose_brief(ledger_dir)
     trio = session_decisions(doc, sid)
     lits = session_literals(doc, sid)
-    return {
+    # Rendered output: machine paths and session references from older
+    # ledger rows are dropped here; the rows themselves never change.
+    return _redact_rendered({
         "session": sid,
         "gist": gist.strip(),
         "decisions": trio["decisions"],
@@ -730,7 +732,20 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
         "failed_approaches": trio["failed_approaches"],
         "literals": lits["literals"],
         "counts": {**trio["counts"], "literals": lits["count"]},
-    }
+    })
+
+
+def _redact_rendered(value: Any) -> Any:
+    """Every string in ``value`` through ``redact_public_text``."""
+    from ..core.artifact_privacy import redact_public_text
+
+    if isinstance(value, str):
+        return redact_public_text(value)
+    if isinstance(value, list):
+        return [_redact_rendered(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_rendered(item) for key, item in value.items()}
+    return value
 
 
 def classify_read_path(rows, emission=None) -> dict[str, Any]:
