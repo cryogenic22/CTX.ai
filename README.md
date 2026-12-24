@@ -70,7 +70,7 @@ cd your-repo
 ctxpack onboard
 ```
 
-`onboard` writes Claude Code hooks, an MCP server entry in `.mcp.json`, a conventions block in `CLAUDE.md`, and the ledger directory. Restart Claude Code and approve the hooks and the server. The process reads that config at startup, so a restart is required before anything fires.
+`onboard` writes Claude Code hooks, an MCP server entry in `.mcp.json`, a conventions block in `CLAUDE.md`, and the ledger directory. Restart Claude Code and approve the hooks and the server. The process reads that config at startup, so a restart is required before anything fires. Add `--portable` to commit that config for teammates and cloud sessions ([details](docs/session-memory-onboarding.md#committed-config---portable)).
 
 ```bash
 ctxpack session resume

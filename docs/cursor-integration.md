@@ -304,8 +304,13 @@ cursor`) merges four command hooks into `.cursor/hooks.json`:
 | `preCompact` | `hook pre-compact --harness cursor` | Checkpoint, then refresh the rule. Compaction itself is unchanged. The hook cannot modify it. |
 | `stop` | `hook stop --harness cursor` | Debounced checkpoint (same stop debounce as Claude Code), then refresh the rule. The hook does not return `followup_message`. The debounce counts JSONL objects whose `type` is `user` or `assistant`, which covers Claude Code-compatible lines and SDK user and assistant events. |
 
-The merge removes earlier ctxpack commands (a command string containing
-`ctxpack hook` or `ctxpack.cli.main hook`) and leaves every other hook.
+The merge removes earlier ctxpack commands (a command that runs
+`ctxpack hook <event>` or `-m ctxpack.cli.main hook <event>`) and leaves
+every other hook, including one that only mentions those words. A kept hook
+with `ctxpack` directly followed by `hook` in its text is printed, in case it
+is a call the merge did not know. A removed command that may also do other
+work is printed too, with the limits given in
+[the onboarding guide](session-memory-onboarding.md#committed-config---portable).
 A second install rewrites the same bytes. A file that is not a JSON object,
 or an event value that is not a list, is left untouched and the command
 exits 1.

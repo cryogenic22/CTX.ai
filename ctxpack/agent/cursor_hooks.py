@@ -18,6 +18,8 @@ import json
 import os
 from typing import Optional
 
+from .hook_command import is_ctxpack_command
+
 CURSOR_HOOK_EVENTS = ("sessionStart", "sessionEnd", "preCompact", "stop")
 
 BRIEF_RULE_REL = os.path.join(".cursor", "rules", "ctxpack-brief.mdc")
@@ -30,12 +32,6 @@ GITIGNORE_NOTE = (
 _BRIEF_START = "<!-- ctxpack:cursor-brief:start -->"
 _BRIEF_END = "<!-- ctxpack:cursor-brief:end -->"
 _OWN_FRONTMATTER = "---\nalwaysApply: true\n---"
-
-_CTXPACK_HOOK_MARKERS = ("ctxpack hook", "ctxpack.cli.main hook")
-
-
-def is_ctxpack_command(command: str) -> bool:
-    return any(marker in command for marker in _CTXPACK_HOOK_MARKERS)
 
 
 def _hooks_path(project_dir: str) -> str:
