@@ -1,0 +1,4 @@
+{"type": "assistant", "sessionId": "second02", "timestamp": "2026-10-01T11:00:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Retracted: 395b31fb64fc4eec - the pool grew"}]}}
+{"type": "assistant", "sessionId": "second02", "timestamp": "2026-10-01T11:01:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: use memcached for the cache layer\nSupersedes: 6aef1c5d7dbab8d6 - it is cheaper"}]}}
+{"type": "assistant", "sessionId": "second02", "timestamp": "2026-10-01T11:02:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Retracted: a24830cb461b2f3a - the client does it"}]}}
+{"type": "assistant", "sessionId": "second02", "timestamp": "2026-10-01T11:03:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Retracted: 3e08c84433b67364 - plain text now"}]}}

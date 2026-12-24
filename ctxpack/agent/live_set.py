@@ -116,6 +116,7 @@ class Replacement:
 class AmbiguousRef:
     token: str
     matches: tuple[str, ...]
+    renamed: bool = False  # a statement with this id was read to another one
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class Retraction:
     reason: str = ""
     session: str = ""
     turn: int = 0
+    named: str = ""  # the older id of the fact that the line gives, if it does
 
 
 @dataclass(frozen=True)
@@ -341,35 +343,36 @@ def _cyclic(edges: Iterable[tuple[str, str]]) -> set[str]:
 
 
 _Row = tuple[str, str]  # fact id, and the id that superseded it or ""
+_Line = tuple[str, str]  # session, and the older id its line gives or ""
 
 
 def _settle(
-    retired: Mapping[_Row, Mapping[str, tuple[int, int]]],
+    retired: Mapping[_Row, Mapping[_Line, tuple[int, int]]],
     copies: Mapping[str, Sequence[Copy]],
     order: FactOrder,
-) -> tuple[set[_Row], set[_Row], set[tuple[_Row, str]]]:
+) -> tuple[set[_Row], set[_Row], set[tuple[_Row, _Line]]]:
     """``(outlived, unproven, overtaken)``.
 
     The first two are the withdrawals that do not apply. ``retired`` gives the
-    turn at which each session withdrew a fact, with the last turn it may have
-    been, and ``copies`` where it was stated. A copy stands unless some
-    withdrawal came after it. A session's withdrawal that some copy came after
-    is overtaken.
+    turn at which each session withdrew a fact, by its id or by an older one,
+    with the last turn it may have been, and ``copies`` where it was stated. A
+    copy stands unless some withdrawal came after it. A session's withdrawal
+    that some copy came after is overtaken.
     """
     followed: set[tuple[str, Copy]] = set()
-    overtaken: set[tuple[_Row, str]] = set()
+    overtaken: set[tuple[_Row, _Line]] = set()
     for row, turns in retired.items():
-        for session, at in turns.items():
+        for (session, named), at in turns.items():
             for copy in copies.get(row[0], ()):
-                last = order.last(*row, (session, *at), copy)
+                last = order.last(*row, (session, *at), copy, named)
                 if last:
                     followed.add((row[0], copy))
                 elif last is False:
-                    overtaken.add((row, session))
+                    overtaken.add((row, (session, named)))
     standing = {row[0] for row in retired if any(
         (row[0], copy) not in followed for copy in copies.get(row[0], ()))}
     outlived = {row for row, turns in retired.items()
-                if all((row, session) in overtaken for session in turns)}
+                if all((row, line) in overtaken for line in turns)}
     unproven = {row for row in retired if row[0] in standing} - outlived
     # Facts that replaced each other in a ring: without a proof of which came
     # last, all stay.
@@ -396,7 +399,7 @@ def select_live_set(
     ambiguous: Sequence[AmbiguousRef] = (),
     copies: Mapping[str, Sequence[Copy]] | None = None,
     order: Optional[FactOrder] = None,
-    until: Mapping[tuple[_Row, str], int] | None = None,
+    until: Mapping[tuple[_Row, _Line], int] | None = None,
 ) -> LiveSet:
     """Facts that are current: not superseded, not retracted, not stale.
 
@@ -412,20 +415,22 @@ def select_live_set(
     """
     order = order or FactOrder()
     # One session's rows for a withdrawal count as its last one.
-    retired: dict[_Row, dict[str, tuple[int, int]]] = {}
-    for row, session, turn in [
-            *(((edge.base, edge.head), edge.session, edge.turn) for edge in edges),
-            *(((item.fact_id, ""), item.session, item.turn) for item in retractions)]:
+    retired: dict[_Row, dict[_Line, tuple[int, int]]] = {}
+    for row, line, turn in [
+            *(((edge.base, edge.head), (edge.session, edge.named), edge.turn)
+              for edge in edges),
+            *(((item.fact_id, ""), (item.session, item.named), item.turn)
+              for item in retractions)]:
         turns = retired.setdefault(row, {})
-        turn = max(turn, turns.get(session, (turn,))[0])
-        turns[session] = turn, max(turn, (until or {}).get((row, session), turn))
+        turn = max(turn, turns.get(line, (turn,))[0])
+        turns[line] = turn, max(turn, (until or {}).get((row, line), turn))
     outlived, unproven, overtaken = _settle(retired, copies or {}, order)
 
-    def _applies(row: _Row, session: str) -> bool:
+    def _applies(row: _Row, line: _Line) -> bool:
         """Not dropped, and not a withdrawal that a later one repeats after
         the fact was stated again."""
         return row not in outlived and row not in unproven and (
-            (row, session) not in overtaken
+            (row, line) not in overtaken
             or all((row, other) in overtaken for other in retired[row]))
 
     by_id: dict[str, FactView] = {}
@@ -462,7 +467,8 @@ def select_live_set(
         base = _clean(edge.base).lower()
         head = _clean(edge.head).lower()
         if (not base or not head or base == head
-                or not _applies((base, head), edge.session)):
+                or not _applies(
+                    (base, head), (edge.session, edge.named))):
             continue
         key = (base, head, edge.reason or "")
         if key in seen_edges:
@@ -474,12 +480,13 @@ def select_live_set(
             turn=_as_int(edge.turn),
             reason=edge.reason or "",
             session=_clean(edge.session),
+            named=edge.named,
         ))
     norm_edges.sort(key=lambda e: (e.turn, e.base, e.head, e.session, e.reason))
 
     withdrawn: dict[str, Retraction] = {}
     for item in retractions:
-        if _applies((item.fact_id, ""), item.session):
+        if _applies((item.fact_id, ""), (item.session, item.named)):
             withdrawn.setdefault(item.fact_id, item)
 
     graph = build_graph(norm_edges)
@@ -530,7 +537,8 @@ def select_live_set(
         ))
 
     amb = tuple(sorted(
-        (AmbiguousRef(a.token.lower(), tuple(sorted(a.matches))) for a in ambiguous),
+        (replace(a, token=a.token.lower(), matches=tuple(sorted(a.matches)))
+         for a in ambiguous),
         key=lambda a: (a.token, a.matches),
     ))
     # Dedup identical ambiguous refs.
@@ -580,9 +588,19 @@ def live_set_from_records(
     # row without text says who superseded a fact, and states nothing.
     copies: dict[bool, dict[str, list[Copy]]] = {False: {}, True: {}}
     texts: dict[str, str] = {}
-    until: dict[tuple[_Row, str], int] = {}
+    until: dict[tuple[_Row, _Line], int] = {}
     order = order or FactOrder()
     first = _first_turns(records)
+
+    def _meant(target: str) -> list[tuple[str, str]]:
+        """The facts that a line which names ``target`` withdraws, each with
+        ``target`` where that is an older id of it. An id that some session
+        still states keeps meaning that statement too."""
+        now, unsure = order.renamed(target)
+        if unsure is not None:
+            ambiguous.append(AmbiguousRef(target, unsure, renamed=True))
+        found = [(fid, target) for fid in sorted(now) if fid in first]
+        return ([(target, "")] if target in first or not found else []) + found
     for row in records:
         kind = _clean(row.get("kind")).upper()
         fid = _clean(row.get("fact_id")).lower()
@@ -596,11 +614,14 @@ def live_set_from_records(
         mentions = row.get("mentions") or ()
         may_be = 0
         if base and row.get("undated"):
-            known = first.get(base, {})
+            meant = _meant(base)
+            holders = {stem: at for name, _ in meant
+                       for stem, at in first.get(name, {}).items()}
             retired_at, last = order.overrides(
                 session, base, fid, turn, mentions,
-                known[session] if [*known] == [session] else 0)
-            until[(base, fid), session] = last
+                holders[session] if [*holders] == [session] else 0)
+            until.update((((name, fid), (session, named)), last)
+                         for name, named in meant)
             # The line follows a statement of its own fact.
             said, may_be = max(said, retired_at), last
         copy = row.get("copy") or (
@@ -622,18 +643,22 @@ def live_set_from_records(
                 linked_fact_id=_clean(row.get("linked")).lower(),
                 unmarked=is_unmarked(kind, _clean(row.get("basis")), text),
             ))
-        if base and fid and base != fid:
+        for name, named in _meant(base) if base and fid else ():
+            if name == fid:
+                continue
             edges.append(SupersessionEdge(
-                base=base,
+                base=name,
                 head=fid,
                 turn=retired_at,
                 reason=_clean(row.get("supersedes_reason")),
                 session=session,
+                named=named,
             ))
         target = _clean(row.get("retracts")).lower()
-        if target:
+        for name, named in _meant(target) if target else ():
             retractions.append(Retraction(
-                target, _clean(row.get("retract_reason")), session, retired_at))
+                name, _clean(row.get("retract_reason")), session, retired_at,
+                named))
         amb = _clean(row.get("ambiguous"))
         if amb:
             token, _, rest = amb.partition("\t")
@@ -702,6 +727,7 @@ def ledger_live_set(
     session: str = "",
     said: Optional[Said] = None,
     withdrew: Optional[Said] = None,
+    renamed: Sequence[Mapping[str, Any]] = (),
 ) -> LiveSet:
     """:func:`live_set_from_records` with the order the ledger records, and
     with what events.jsonl adds to ``records``, those of the session files.
@@ -709,11 +735,12 @@ def ledger_live_set(
     Every reader of a whole ledger calls this, so they agree on what is
     current: a session whose file is gone or cannot be read counts with its
     statements and its withdrawals for all of them. ``session`` is a checkpoint
-    that is not in the journal yet, and ``said`` and ``withdrew`` are its times
-    from the parser.
+    that is not in the journal yet, ``said`` and ``withdrew`` are its times
+    from the parser, and ``renamed`` the ids that it changes.
     """
     order = FactOrder(
         ledger_dir, session=session, said=said, withdrew=withdrew,
+        renamed=renamed,
         read={_clean(row.get("session")) for row in records
               if row.get("text") or row.get("kind") == "RETRACT"})
     live = live_set_from_records(
@@ -723,6 +750,7 @@ def ledger_live_set(
     # nothing to say about them.
     named = {row.get(key) for row in records
              for key in ("fact_id", "supersedes", "retracts")}
+    named |= {fid for target in named if target for fid in order.renamed(target)[0]}
     return replace(
         live,
         replacements=tuple(row for row in live.replacements if row.old_id in named),
@@ -739,6 +767,16 @@ def unproven_line(target: str, by: str) -> str:
             f"does not prove that this came last.")
 
 
+def ambiguous_line(ref: AmbiguousRef) -> str:
+    """Says that a withdrawal was not applied to every fact it may mean."""
+    joined = ", ".join(f"`{match}`" for match in ref.matches) or "(none)"
+    if ref.renamed:
+        return (f"- `{ref.token}` is an old id. Its statement was read again "
+                f"and it is not certain which fact it is now: {joined}. A line "
+                f"that names the old id is not applied there.")
+    return f"- `{ref.token}` matches {joined}; not applied."
+
+
 def render_live_preamble(live: LiveSet) -> list[str]:
     """Markdown lines for conflicts, changed choices, and flags.
 
@@ -751,10 +789,7 @@ def render_live_preamble(live: LiveSet) -> list[str]:
     if live.ambiguous or live.unproven:
         lines.append("")
         lines.append("## Supersession unresolved")
-        for item in live.ambiguous:
-            joined = ", ".join(f"`{match}`" for match in item.matches) or "(none)"
-            lines.append(
-                f"- `{item.token}` matches {joined}; not applied.")
+        lines.extend(map(ambiguous_line, live.ambiguous))
         lines.extend(unproven_line(*row) for row in live.unproven)
     if live.conflicts:
         lines.append("")
@@ -853,6 +888,7 @@ __all__ = [
     "Replacement",
     "Retraction",
     "UNMARKED_TITLE",
+    "ambiguous_line",
     "choice_was",
     "event_records",
     "is_milestone_stale",

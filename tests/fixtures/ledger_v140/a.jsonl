@@ -1,0 +1,7 @@
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:00:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Constraint: never exceed max. 5 workers in the pool"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:01:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "### Decision: going with redis for the cache layer"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:02:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: cap retries at 3 because more didn't work"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:03:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: rate is approx. 40 requests, i.e. small"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:04:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: log in plain JSON lines"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:05:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: keep approx. 7 days of logs on disk"}]}}
+{"type": "assistant", "sessionId": "first001", "timestamp": "2026-10-01T10:06:00Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Decision: allow 80 requests a minute\nSupersedes: 3e0d734a8c54e44c - the limit was raised"}]}}

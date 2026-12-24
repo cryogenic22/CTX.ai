@@ -41,6 +41,7 @@ class SupersessionEdge:
     turn: int = -1
     reason: str = ""
     session: str = ""
+    named: str = ""  # the older id of base that the line gives, if it does
 
 
 @dataclass(frozen=True)

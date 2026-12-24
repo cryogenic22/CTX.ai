@@ -76,7 +76,7 @@ import os
 import re
 from datetime import datetime
 from functools import partial
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional, Sequence
 
 from .live_set import ROLE_TURN_RE, resolve_supersedes_target
 from .transcript_parser import decision_marker
@@ -186,7 +186,10 @@ class _Lifecycle:
     for "" stands for ledgers that cannot be read: they may hold any
     fact. A retirement's position is (session, turn, time)."""
 
-    def __init__(self) -> None:
+    def __init__(self, renamed: "Callable[[str], dict[str, set[int]]]" = (
+            lambda target: {})) -> None:
+        # The new ids of an old one, each with the sessions that changed it
+        self.renamed = renamed
         self.ends: "dict[int, Optional[datetime]]" = {}
         self.stated: "dict[str, dict[int, int]]" = {"": {}}
         self.undone: "dict[str, set[str]]" = {}
@@ -210,7 +213,14 @@ class _Lifecycle:
         targets = [get(id_key) for id_key, _, _ in _LIFECYCLE_KEYS]
         targets += get("ID-AMBIGUOUS").replace("\t", ",").split(",")
         for target in filter(None, targets):
-            self.undone.setdefault(target.lower()[:16], set()).add(fid)
+            for name in (target.lower(), *self.renamed(target.lower())):
+                self.undone.setdefault(name[:16], set()).add(fid)
+
+    def names(self, target: str, fact_id: str) -> bool:
+        """Does ``target`` name the fact: by its id, or by an older one that
+        every session which states the fact had for it?"""
+        return target == fact_id or bool(self.stated.get(fact_id)) and set(
+            self.stated[fact_id]) <= self.renamed(target).get(fact_id, set())
 
     def retire(self, get, at: tuple, target: str) -> None:
         """Record that the fact ``get`` reads retired ``target``."""
@@ -238,7 +248,7 @@ class _Lifecycle:
         fid = fact_id.lower()
         proven = [
             (at[:2], how) for at, target, by, how in self.retirements
-            if target == fid and self._before(fid, at) and self._before("", at)
+            if self.names(target, fid) and self._before(fid, at) and self._before("", at)
             and all(self._before(q, at) for q in self.undone.get(by[:16], ()))]
         if not proven or resolve_supersedes_target(
                 fid, self.stated)["status"] != "matched":
@@ -294,6 +304,7 @@ def _banked_constraints(
         current_session_id: str,
         life: _Lifecycle,
         meta: "Optional[dict]" = None,
+        places: "Optional[dict[str, int]]" = None,
 ) -> "tuple[list[tuple[str, str, str, None, bool]], int]":
     """(fact_id, src, text, turn=None, unmarked) for constraints of sessions
     that first-checkpointed earlier than the current one (journal order), and
@@ -303,7 +314,8 @@ def _banked_constraints(
     turn is None because cross-session constraints are durable memory —
     they apply to every turn of the current session. An unreadable
     ledger is skipped fail-open and counted in meta['ledgers_skipped']
-    so a silent coverage gap is visible in the journal."""
+    so a silent coverage gap is visible in the journal. ``places`` is filled
+    with the number of each session."""
     from .live_set import is_unmarked
     from .ledger import (
         _kind_of,
@@ -341,6 +353,9 @@ def _banked_constraints(
     own = stem_on_disk(out_dir, current_session_id)
     order += [stem for stem in list_session_stems(out_dir)
               if stem not in order]
+    if places is not None:
+        places.update({stem: index for index, stem in enumerate(order)})
+        places[own] = len(order)
     ends, journalled, digests = _journal_ends(out_dir)
     rows: "list[tuple[str, str, str, None, bool]]" = []
     paths = committed_paths(out_dir)
@@ -386,7 +401,8 @@ def lint_decisions(corpus_entities, out_dir: str,
                    protected: "Optional[list[dict]]" = None,
                    meta: "Optional[dict]" = None,
                    ignore: "Optional[Callable[[str, str], bool]]" = None, *,
-                   marked_only: bool = False) -> "list[dict]":
+                   marked_only: bool = False,
+                   renamed: "Sequence[Mapping]" = ()) -> "list[dict]":
     """Lint the current session's canonical decisions against durable
     memory. Returns conflict rows (resolved ones included, flagged) —
     deterministic for a given (corpus, other ledgers, protected.json).
@@ -411,8 +427,10 @@ def lint_decisions(corpus_entities, out_dir: str,
     when every copy the decision is compared with is, so the order of the
     copies cannot soften a marked rule. ``marked_only`` leaves those
     constraints out: ``ctxpack verify`` can block a merge, so it compares
-    against marker-stated constraints only."""
-    from .ledger import ledger_stem
+    against marker-stated constraints only. ``renamed`` is what the journal
+    row of this checkpoint will say under that name."""
+    from .fact_order import FactOrder
+    from .ledger import committed_paths, ledger_stem, stem_on_disk
     from .live_set import is_unmarked
     try:
         sid_label = ledger_stem(current_session_id or "")
@@ -431,9 +449,15 @@ def lint_decisions(corpus_entities, out_dir: str,
             continue
         decisions.append(e)
 
-    life = _Lifecycle()
+    order = FactOrder(
+        out_dir, read=committed_paths(out_dir), renamed=renamed,
+        session=stem_on_disk(out_dir, current_session_id or ""))
+    places: "dict[str, int]" = {}
+    life = _Lifecycle(lambda target: {
+        fid: {places[stem] for stem in stems if stem in places}
+        for fid, stems in order.renamed(target)[0].items()})
     constraints, current = _banked_constraints(
-        out_dir, current_session_id or "", life, meta)
+        out_dir, current_session_id or "", life, meta, places)
     retirements: "list[dict]" = []
     for e in corpus_entities:
         get = partial(_field, e)
@@ -509,7 +533,7 @@ def lint_decisions(corpus_entities, out_dir: str,
             if ignore is not None and ignore(value, c_text):
                 continue
             seen.add(key)
-            resolved = bool(sup_reason) and sup_target == c_fid
+            resolved = bool(sup_reason) and life.names(sup_target, c_fid)
             c_retired = life.retired(c_fid) if c_fid else ""
             lifecycle = "" if resolved else (
                 f"decision {d_retired}" if d_retired

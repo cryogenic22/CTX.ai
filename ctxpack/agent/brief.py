@@ -91,8 +91,8 @@ from .ledger import (
     recency_session_order,
 )
 from .live_set import (
-    UNMARKED_TITLE, choice_was, ledger_live_set, said_at, unmarked_note,
-    unmarked_note_short, unproven_line,
+    UNMARKED_TITLE, ambiguous_line, choice_was, ledger_live_set, said_at,
+    unmarked_note, unmarked_note_short, unproven_line,
 )
 from .unmarked import EVENT, merge_rows
 
@@ -671,14 +671,13 @@ def _collect_items(ledger_dir: str, *,
     live = ledger_live_set(ledger_dir, records, done_milestones=done_milestones)
     items: list[_Item] = []
     for amb in live.ambiguous:
-        joined = ", ".join(f"`{match}`" for match in amb.matches) or "(none)"
         items.append(_Item(
             kind="conflicts",
             record_id=f"amb:{amb.token}",
             session_ord=10 ** 6,
             turn=0,
             subtype="ambiguous",
-            text=f"- `{amb.token}` matches {joined}; not applied.",
+            text=ambiguous_line(amb),
         ))
     for target, by in live.unproven:
         items.append(_Item(

@@ -1,0 +1,44 @@
+§CTX v1.0 L2 DOMAIN:session-second02
+COMPRESSED:2026-10-01 SOURCE_TOKENS:~44 CTX_TOKENS:~93 RATIO:~0.8x
+
+±ENTITY-RETRACT-76A1BADE
+RETRACTS-FACT-ID:395b31fb64fc4eec
+REASON:the pool grew
+TURN:0
+FACT-ID:8203ea174b2292d1
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:second02#turn0
+±ENTITY-DECISION-39B10B3F
+DECISION:Decision: use memcached for the cache layer
+TURN:1
+FACT-ID:bc098f4e709e3e59
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SUPERSEDES-FACT-ID:6aef1c5d7dbab8d6
+SUPERSEDES-REASON:it is cheaper
+SRC:session:second02#turn1
+±ENTITY-RETRACT-D6D891B7
+RETRACTS-FACT-ID:a24830cb461b2f3a
+REASON:the client does it
+TURN:2
+FACT-ID:cd6456953c1d462b
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:second02#turn2
+±ENTITY-RETRACT-5582BFB9
+RETRACTS-FACT-ID:3e08c84433b67364
+REASON:plain text now
+TURN:3
+FACT-ID:5943a2fe52b3a337
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:second02#turn3
