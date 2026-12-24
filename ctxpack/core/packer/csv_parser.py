@@ -8,7 +8,9 @@ Supports two CSV layouts:
 2. **Entity-per-file**: no ``entity`` column; filename is the entity name;
    each row is a field. Columns: field_name, type, description, nullable, pii.
 
-Layout is auto-detected from column headers.
+Layout is auto-detected from column headers. Any other column is appended to
+the field value as ``column(value)``, and a row with no field name is kept
+whole as one ``ROW`` field, so no cell is dropped.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import csv
 import io
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from .ir import Certainty, IREntity, IRField, IRSource, IRWarning
 
@@ -42,8 +44,17 @@ def csv_parse(text: str, *, filename: str = "") -> CSVData:
     if not text.strip():
         return CSVData()
 
-    reader = csv.DictReader(io.StringIO(text))
-    headers = reader.fieldnames or []
+    # A spreadsheet export may start with a byte order mark.
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    # Rows are keyed by the stripped header. A blank or repeated header gets
+    # its own name, otherwise one column would overwrite the other.
+    headers: list[str] = []
+    for n, raw_header in enumerate(reader.fieldnames or [], 1):
+        header = raw_header.strip() or f"column-{n}"
+        while header in headers:
+            header += f"-{n}"
+        headers.append(header)
+    reader.fieldnames = headers
     rows = list(reader)
 
     # Normalize headers to lowercase for matching
@@ -55,7 +66,7 @@ def csv_parse(text: str, *, filename: str = "") -> CSVData:
         layout = "entity_per_row"
 
     return CSVData(
-        headers=[h.strip() for h in headers],
+        headers=headers,
         rows=rows,
         layout=layout,
     )
@@ -78,12 +89,19 @@ def extract_entities_from_csv(
     warnings: list[IRWarning] = []
 
     if not data.rows:
+        if data.headers:
+            warnings.append(IRWarning(
+                entity="",
+                message=(f"{filename}: only a header line, no rows: "
+                         f"{', '.join(data.headers)}"),
+                source=IRSource(file=filename),
+            ))
         return entities, standalone_rules, warnings
 
     source = IRSource(file=filename)
 
     if data.layout == "entity_per_row":
-        entities = _extract_entity_per_row(data, source)
+        entities = _extract_entity_per_row(data, source, filename, warnings)
     else:
         entities = _extract_entity_per_file(data, source, filename)
 
@@ -91,11 +109,13 @@ def extract_entities_from_csv(
 
 
 def _extract_entity_per_row(
-    data: CSVData, source: IRSource
+    data: CSVData, source: IRSource, filename: str, warnings: list[IRWarning]
 ) -> list[IREntity]:
     """Extract entities from entity-per-row layout.
 
     Groups rows by the ``entity`` column, creating one IREntity per group.
+    Rows with a blank ``entity`` cell are kept under the filename's entity,
+    with a warning.
     """
     # Find the entity column (case-insensitive)
     norm_headers = {h.strip().lower(): h.strip() for h in data.headers}
@@ -106,13 +126,24 @@ def _extract_entity_per_row(
 
     # Group rows by entity name
     groups: dict[str, list[dict[str, str]]] = {}
+    unnamed = 0
     for row in data.rows:
-        entity_name = row.get(entity_col, "").strip()
+        entity_name = _cell(row, entity_col)
         if not entity_name:
-            continue
+            if not _row_text(row):
+                continue
+            unnamed += 1
+            entity_name = _entity_name_from_filename(filename)
         if entity_name not in groups:
             groups[entity_name] = []
         groups[entity_name].append(row)
+    if unnamed:
+        warnings.append(IRWarning(
+            entity=_entity_name_from_filename(filename),
+            message=(f"{filename}: {unnamed} row(s) have no entity name, "
+                     f"kept under the file name"),
+            source=source,
+        ))
 
     # Convert each group to an IREntity
     entities: list[IREntity] = []
@@ -147,6 +178,22 @@ def _extract_entity_per_file(
     ]
 
 
+def _cell(row: dict[str, str], col: str) -> str:
+    """The stripped cell, or "" for no such column or a short row."""
+    return (row.get(col) or "").strip() if col else ""
+
+
+def _row_text(row: dict[str, str], skip: Iterable[str] = ()) -> str:
+    """Every non-empty cell outside ``skip`` as ``column(value)`` pairs."""
+    parts = [f"{_hyphenate(col)}({_cell(row, col)})"
+             for col in row if col is not None and col not in skip
+             and _cell(row, col)]
+    # DictReader files cells beyond the last header under None.
+    parts.extend(f"extra({cell.strip()})"
+                 for cell in row.get(None) or [] if cell.strip())  # type: ignore[call-overload]
+    return "+".join(parts)
+
+
 def _rows_to_fields(
     rows: list[dict[str, str]],
     entity_col: str,
@@ -157,7 +204,7 @@ def _rows_to_fields(
 
     Each row becomes one field. The field name comes from the ``field_name``
     or ``name`` column. Type, description, nullable, pii columns are compressed
-    into the value.
+    into the value; every other column follows as ``column(value)``.
     """
     norm_headers = {h.strip().lower(): h.strip() for h in headers}
     field_col = norm_headers.get(
@@ -172,27 +219,38 @@ def _rows_to_fields(
     fields: list[IRField] = []
 
     for row in rows:
-        field_name = row.get(field_col, "").strip() if field_col else ""
+        field_name = _cell(row, field_col)
         if not field_name:
-            # If no field_name column, skip
+            # No field name: keep the whole row
+            row_text = _row_text(row, (entity_col,))
+            if row_text:
+                fields.append(IRField(
+                    key="ROW",
+                    value=row_text,
+                    raw_value=row,
+                    source=source,
+                    certainty=Certainty.EXPLICIT,
+                ))
             continue
+        used = {entity_col, field_col, type_col, desc_col}
 
         # Build compressed value
         parts: list[str] = []
 
-        field_type = row.get(type_col, "").strip() if type_col else ""
+        field_type = _cell(row, type_col)
         if field_type:
             parts.append(field_type)
 
-        nullable_val = row.get(nullable_col, "").strip().lower() if nullable_col else ""
-        if nullable_val in ("true", "yes", "1"):
-            parts.append("nullable")
+        # A flag cell that is neither true nor false (a PII level, say) is
+        # content, so it stays in the row text.
+        for flag, col in (("nullable", nullable_col), ("pii", pii_col)):
+            flag_val = _cell(row, col).lower()
+            if flag_val in ("true", "yes", "1"):
+                parts.append(flag)
+            if flag_val in ("true", "yes", "1", "false", "no", "0"):
+                used.add(col)
 
-        pii_val = row.get(pii_col, "").strip().lower() if pii_col else ""
-        if pii_val in ("true", "yes", "1"):
-            parts.append("pii")
-
-        desc_val = row.get(desc_col, "").strip() if desc_col else ""
+        desc_val = _cell(row, desc_col)
 
         # Compose the compressed field value
         if parts:
@@ -200,6 +258,9 @@ def _rows_to_fields(
         else:
             value = field_name
 
+        other = _row_text(row, used)
+        if other:
+            value += f"+{other}"
         if desc_val:
             value += f"  # {desc_val}"
 

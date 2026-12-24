@@ -2,13 +2,14 @@
 
 Zero external dependencies — covers the YAML subset needed for entity-definition
 files: key-value maps, block/flow sequences, nested structures, scalars, comments.
-Unsupported features (anchors, tags, multi-line scalars) produce clear errors.
+Unsupported features (anchors, tags, multi-line scalars, several documents in
+one file) produce clear errors, and so does any line the parser cannot place.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from .ir import Certainty, IREntity, IRField, IRRelationship, IRSource, IRWarning
 
@@ -31,6 +32,111 @@ _UNSUPPORTED_RE = re.compile(r"^[^#]*[&*!](?=[A-Za-z])")
 _ANCHOR_RE = re.compile(r"[&*]\w+")
 _TAG_RE = re.compile(r"!!\w+|![^\s]+")
 _MAPPING_RE = re.compile(r"^(\s*)([^#:]+?)\s*:\s*(.*?)\s*$")
+_KEY_COLON_RE = re.compile(r":(?=\s|$)")
+
+
+def _quote_end(text: str, start: int) -> int:
+    """Index just past the quoted string opening at ``start``, or -1."""
+    quote = text[start]
+    i = start + 1
+    while i < len(text):
+        if text[i] == "\\" and quote == '"':
+            i += 2
+        elif text[i] != quote:
+            i += 1
+        elif quote == "'" and text[i + 1 : i + 2] == "'":
+            i += 2
+        else:
+            return i + 1
+    return -1
+
+
+def _split_key(text: str, *, loose: bool = False) -> Optional[tuple[str, str]]:
+    """Split ``key: value``, or None when ``text`` is not a mapping entry.
+
+    A colon inside a quoted key does not count. ``loose`` also accepts a
+    colon with no space after it (``key:value``).
+    """
+    start = 0
+    if text[:1] in ('"', "'"):
+        start = _quote_end(text, 0)
+        if start < 0 or not text[start:].lstrip().startswith(":"):
+            return None
+        pos = text.index(":", start)
+    else:
+        m = _KEY_COLON_RE.search(text)
+        if m is None:
+            m = _MAPPING_RE.match(text) if loose else None
+            return (m.group(2), m.group(3)) if m else None
+        pos = m.start()
+    if pos <= 0 or text.startswith("#") or " #" in text[start:pos]:
+        return None
+    return text[:pos].strip(), text[pos + 1:].strip()
+
+
+def _unquoted(text: str) -> Iterator[tuple[int, str]]:
+    """Yield ``(index, char)`` for the text outside quoted strings.
+
+    A quote only opens a string at the start of a token, so the apostrophe
+    in ``[don't, never]`` is plain text. Stops at an unterminated string.
+    """
+    i = 0
+    prev = ""
+    while i < len(text):
+        ch = text[i]
+        if ch in "\"'" and (not prev or prev in "[{,:"):
+            i = _quote_end(text, i)
+            if i < 0:
+                return
+            prev = ch
+            continue
+        yield i, ch
+        if not ch.isspace():
+            prev = ch
+        i += 1
+
+
+class _FlowScan:
+    """Finds the end of a flow collection that is read line by line.
+
+    The state carries over, so each line is scanned once however long the
+    collection is. Quotes open as in ``_unquoted``.
+    """
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.prev = ""  # last character that is not a space
+        self.quote = ""  # the open quote, inside a quoted string
+
+    def feed(self, line: str) -> tuple[str, int]:
+        """``line`` without its comment, and the index just past the bracket
+        that closes the collection, or -1. Text after it is left as it is."""
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if self.quote:
+                if ch == "\\" and self.quote == '"':
+                    i += 1
+                elif ch == self.quote:
+                    if ch == "'" and line[i + 1 : i + 2] == "'":
+                        i += 1
+                    else:
+                        self.quote = ""
+            elif ch in "\"'" and (not self.prev or self.prev in "[{,:"):
+                self.quote = self.prev = ch
+            elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                return line[:i].rstrip(), -1
+            else:
+                if ch in "[{":
+                    self.depth += 1
+                elif ch in "]}":
+                    self.depth -= 1
+                    if self.depth == 0:
+                        return line, i + 1
+                if not ch.isspace():
+                    self.prev = ch
+            i += 1
+        return line, -1
 
 
 def yaml_parse(text: str, *, filename: str = "") -> Any:
@@ -57,9 +163,46 @@ class _YAMLParser:
 
     def parse(self) -> Any:
         self._skip_blanks_and_comments()
+        if self._is_marker("---"):  # start of the first document
+            self._pos += 1
+            self._skip_blanks_and_comments()
+        if self._pos >= len(self._lines) or self._is_marker("---", "..."):
+            data: Any = {}
+        else:
+            data = self._parse_value(indent=-1)
+
+        # Whatever is left was not read. Say so instead of losing it.
+        self._skip_blanks_and_comments()
+        ended = False
+        while self._is_marker("---", "..."):
+            ended = True
+            self._pos += 1
+            self._skip_blanks_and_comments()
+        if self._pos < len(self._lines):
+            if ended:
+                raise self._error(
+                    "Several YAML documents in one file are not supported"
+                )
+            raise self._error(
+                f"Cannot parse this line as part of the YAML above it: "
+                f"{self._peek_stripped()!r}"
+            )
+        return data
+
+    def _is_marker(self, *markers: str) -> bool:
+        """Is the current line a document marker in column 0?"""
         if self._pos >= len(self._lines):
-            return {}
-        return self._parse_value(indent=-1)
+            return False
+        line = self._strip_inline_comment(self._lines[self._pos]).rstrip()
+        return line in markers
+
+    def _reject_continuation(self, indent: int) -> None:
+        """Raise when a plain value goes on, indented, on the next line."""
+        self._skip_blanks_and_comments()
+        if self._pos < len(self._lines) and self._current_indent() > indent:
+            raise self._error(
+                "A value continued on an indented line is not supported"
+            )
 
     def _skip_blanks_and_comments(self) -> None:
         while self._pos < len(self._lines):
@@ -83,8 +226,9 @@ class _YAMLParser:
     def _check_unsupported(self, line: str) -> None:
         stripped = line.strip()
         # Check for multi-line scalar indicators at end of key: value
-        # Only reject if | or > appears as the sole value after a colon
-        if re.match(r"^[^#:]+:\s*[|>]\s*$", stripped):
+        # Only reject if | or > (with any indicator, e.g. |-) appears as the
+        # sole value after a colon or a dash
+        if re.match(r"^(?:[^#:]+:|-)\s*[|>][-+0-9]*\s*(?:#.*)?$", stripped):
             raise self._error(
                 "Multi-line scalar indicators (| and >) are not supported"
             )
@@ -104,17 +248,16 @@ class _YAMLParser:
         stripped = self._peek_stripped()
 
         # Flow sequence or mapping on current line
-        if stripped.startswith("["):
-            return self._parse_flow_sequence(stripped)
-        if stripped.startswith("{"):
-            return self._parse_flow_mapping(stripped)
+        if stripped.startswith(("[", "{")):
+            self._pos += 1
+            return self._parse_flow(stripped)
 
         # Block sequence
         if stripped.startswith("- ") or stripped == "-":
             return self._parse_block_sequence(indent)
 
         # Mapping
-        if ":" in stripped and not stripped.startswith("#"):
+        if _split_key(stripped, loose=True):
             return self._parse_mapping(indent)
 
         # Bare scalar
@@ -142,18 +285,16 @@ class _YAMLParser:
 
             self._check_unsupported(line)
 
-            m = _MAPPING_RE.match(line)
-            if not m:
+            entry = _split_key(stripped, loose=True)
+            if entry is None or self._is_marker("---", "..."):
                 break
-            key_indent = len(m.group(1))
-            if key_indent <= parent_indent and parent_indent >= 0:
-                break
-
-            key = m.group(2).strip()
-            value_str = m.group(3)
+            key_indent = ci
+            key, value_str = entry
 
             # Remove inline comment
             value_str = self._strip_inline_comment(value_str)
+            if value_str == "#" or value_str.startswith("# "):
+                value_str = ""
 
             self._pos += 1
 
@@ -164,16 +305,19 @@ class _YAMLParser:
                     next_indent = self._current_indent()
                     if next_indent > key_indent:
                         result[key] = self._parse_value(key_indent)
+                    elif (next_indent == key_indent
+                          and (self._peek_stripped() + " ").startswith("- ")):
+                        # A list may sit at the same indent as its key
+                        result[key] = self._parse_block_sequence(key_indent)
                     else:
                         result[key] = None
                 else:
                     result[key] = None
-            elif value_str.startswith("["):
-                result[key] = self._parse_flow_sequence(value_str)
-            elif value_str.startswith("{"):
-                result[key] = self._parse_flow_mapping(value_str)
+            elif value_str.startswith(("[", "{")):
+                result[key] = self._parse_flow(value_str)
             else:
                 result[key] = self._parse_scalar(value_str)
+                self._reject_continuation(key_indent)
 
         return result
 
@@ -195,7 +339,7 @@ class _YAMLParser:
             elif ci > seq_indent:
                 break
 
-            if not stripped.startswith("-"):
+            if not (stripped.startswith("- ") or stripped == "-"):
                 break
 
             self._check_unsupported(line)
@@ -205,6 +349,8 @@ class _YAMLParser:
                 item_str = ""
             else:
                 item_str = stripped[2:].strip()
+                if item_str == "#" or item_str.startswith("# "):
+                    item_str = ""
 
             self._pos += 1
 
@@ -219,52 +365,48 @@ class _YAMLParser:
                         result.append(None)
                 else:
                     result.append(None)
-            elif item_str.startswith("{"):
-                result.append(self._parse_flow_mapping(item_str))
-            elif item_str.startswith("["):
-                result.append(self._parse_flow_sequence(item_str))
-            elif ":" in item_str and not item_str.startswith("#"):
-                # Inline mapping within sequence item: "- key: value"
-                # Check if there are more keys indented under this item
-                k, v = item_str.split(":", 1)
-                k = k.strip()
-                v = self._strip_inline_comment(v.strip())
-                inline_map: dict[str, Any] = {}
-                if v.startswith("{"):
-                    inline_map[k] = self._parse_flow_mapping(v)
-                elif v.startswith("["):
-                    inline_map[k] = self._parse_flow_sequence(v)
-                elif v:
-                    inline_map[k] = self._parse_scalar(v)
-                else:
-                    inline_map[k] = None
-                # Check for continuation keys at deeper indent
-                self._skip_blanks_and_comments()
-                if self._pos < len(self._lines):
-                    next_indent = self._current_indent()
-                    if next_indent > ci:
-                        more = self._parse_mapping(ci)
-                        inline_map.update(more)
-                result.append(inline_map)
+            elif item_str.startswith(("[", "{")):
+                result.append(self._parse_flow(item_str))
+            elif _split_key(item_str):
+                # "- key: value" opens a mapping whose first key sits after
+                # the dash. Blank the dash and read it as an ordinary mapping.
+                self._pos -= 1
+                self._lines[self._pos] = line[:ci] + " " + line[ci + 1:]
+                result.append(self._parse_mapping(ci))
             else:
                 result.append(self._parse_scalar(item_str))
+                self._reject_continuation(ci)
 
         return result
 
-    def _parse_flow_sequence(self, text: str) -> list[Any]:
-        text = text.strip()
-        if not text.startswith("["):
-            return []
-        # Handle multi-line flow sequences
-        content = text[1:]
-        while "]" not in content:
-            self._pos += 1 if self._pos < len(self._lines) else 0
-            if self._pos >= len(self._lines):
-                break
-            content += " " + self._lines[self._pos].strip()
+    def _parse_flow(self, text: str) -> Any:
+        """Parse a flow collection whose first line is ``text``.
 
-        if "]" in content:
-            content = content[: content.rindex("]")]
+        The caller has moved past that line; further lines are read until
+        the closing bracket.
+        """
+        start = self._pos - 1
+        scan = _FlowScan()
+        line, end = scan.feed(text)
+        parts = []
+        while end < 0:
+            parts.append(line)
+            if self._pos >= len(self._lines):
+                self._pos = start
+                raise self._error("Flow collection is never closed")
+            line, end = scan.feed(self._lines[self._pos].strip())
+            self._pos += 1
+        rest = self._strip_inline_comment(line[end:]).strip()
+        if rest:
+            self._pos -= 1
+            raise self._error(f"Unexpected text after {line[end - 1]!r}: {rest!r}")
+        text = " ".join(p for p in [*parts, line[:end]] if p)
+        if text.startswith("["):
+            return self._parse_flow_sequence(text)
+        return self._parse_flow_mapping(text)
+
+    def _parse_flow_sequence(self, text: str) -> list[Any]:
+        content = text[1:-1]
 
         items: list[Any] = []
         for item in self._split_flow(content):
@@ -277,33 +419,24 @@ class _YAMLParser:
         return items
 
     def _parse_flow_mapping(self, text: str) -> dict[str, Any]:
-        text = text.strip()
-        if not text.startswith("{"):
-            return {}
-        content = text[1:]
-        while "}" not in content:
-            self._pos += 1 if self._pos < len(self._lines) else 0
-            if self._pos >= len(self._lines):
-                break
-            content += " " + self._lines[self._pos].strip()
-
-        if "}" in content:
-            content = content[: content.rindex("}")]
+        content = text[1:-1]
 
         result: dict[str, Any] = {}
         for item in self._split_flow(content):
             item = item.strip()
-            if ":" in item:
-                k, v = item.split(":", 1)
-                result[k.strip()] = self._parse_scalar(v.strip())
+            entry = _split_key(item, loose=True)
+            if entry:
+                result[entry[0]] = self._parse_scalar(entry[1])
+            elif item:
+                result[item] = None  # a key with no value
         return result
 
     def _split_flow(self, text: str) -> list[str]:
-        """Split flow collection by commas, respecting nesting."""
+        """Split flow collection by commas, respecting nesting and quotes."""
         items: list[str] = []
         depth = 0
         start = 0
-        for i, ch in enumerate(text):
+        for i, ch in _unquoted(text):
             if ch in ("[", "{"):
                 depth += 1
             elif ch in ("]", "}"):
@@ -353,14 +486,9 @@ class _YAMLParser:
 
     def _strip_inline_comment(self, text: str) -> str:
         """Strip inline comments (`` # ...``) while respecting quotes."""
-        in_quote = None
-        for i, ch in enumerate(text):
-            if ch in ('"', "'") and in_quote is None:
-                in_quote = ch
-            elif ch == in_quote:
-                in_quote = None
-            elif ch == "#" and in_quote is None and i > 0 and text[i - 1] == " ":
-                return text[: i - 1].rstrip()
+        for i, ch in _unquoted(text):
+            if ch == "#" and i > 0 and text[i - 1].isspace():
+                return text[:i].rstrip()
         return text
 
 
@@ -368,11 +496,15 @@ class _YAMLParser:
 
 
 def extract_entities_from_yaml(
-    data: dict[str, Any],
+    data: Any,
     *,
     filename: str = "",
 ) -> tuple[list[IREntity], list[IRField], list[IRWarning]]:
     """Extract IREntities and standalone rules from parsed YAML data.
+
+    A top-level list is read item by item: a mapping with an ``entity`` or
+    ``name`` key is an entity, a mapping with one key is read like a file of
+    its own, and anything else is one rule, so its keys stay together.
 
     Returns (entities, standalone_rules, warnings).
     """
@@ -381,6 +513,25 @@ def extract_entities_from_yaml(
     warnings: list[IRWarning] = []
 
     source = IRSource(file=filename)
+
+    if not isinstance(data, dict):
+        for item in data if isinstance(data, list) else [data]:
+            if isinstance(item, dict) and (
+                "entity" in item or "name" in item or len(item) == 1
+            ):
+                if "entity" not in item and "name" in item:
+                    item = {"entity": item["name"],
+                            **{k: v for k, v in item.items() if k != "name"}}
+                ents, rules, warns = extract_entities_from_yaml(
+                    item, filename=filename)
+                for ent in ents:
+                    _labels_to_fields(ent, source)
+                entities.extend(ents)
+                standalone_rules.extend(rules)
+                warnings.extend(warns)
+            elif item is not None:
+                standalone_rules.append(_plain_rule(item, source))
+        return entities, standalone_rules, warnings
 
     # Check if this is a single-entity file (has 'entity' key at top level)
     if "entity" in data:
@@ -403,6 +554,8 @@ def extract_entities_from_yaml(
                                 source=source,
                             )
                         )
+                elif item is not None:
+                    standalone_rules.append(_plain_rule(item, source))
         elif isinstance(rules_data, dict):
             for k, v in rules_data.items():
                 standalone_rules.append(
@@ -413,7 +566,10 @@ def extract_entities_from_yaml(
                         source=source,
                     )
                 )
-        return entities, standalone_rules, warnings
+        elif rules_data is not None:
+            standalone_rules.append(_plain_rule(rules_data, source))
+        # The rest of the file is read as if it had no rules key
+        data = {k: v for k, v in data.items() if k != "rules"}
 
     # Check for multiple entities (each top-level key is an entity)
     # Heuristic: if top-level values are dicts with entity-like fields
@@ -435,6 +591,22 @@ def extract_entities_from_yaml(
             )
 
     return entities, standalone_rules, warnings
+
+
+def _labels_to_fields(entity: IREntity, source: IRSource) -> None:
+    """Pack the description and aliases of an entity as ordinary fields."""
+    description = entity.annotations.pop("description", "")
+    for key, val in (("DESCRIPTION", description), ("ALIASES", entity.aliases)):
+        if val:
+            entity.fields.append(IRField(
+                key=key, value=_compress_value(val), raw_value=val,
+                source=source))
+
+
+def _plain_rule(val: Any, source: IRSource) -> IRField:
+    """A rule that has no key of its own."""
+    return IRField(key="RULES", value=_compress_value(val), raw_value=val,
+                   source=source)
 
 
 def _looks_like_entity(data: dict) -> bool:
@@ -469,9 +641,12 @@ def _extract_single_entity(data: dict[str, Any], source: IRSource) -> IREntity:
         if key == "aliases":
             if isinstance(val, list):
                 aliases = [str(a) for a in val]
+            elif val is not None:
+                aliases = [str(val)]
             continue
         if key == "description":
-            annotations["description"] = description
+            if val is not None:
+                annotations["description"] = description
             continue
 
         comp_key, comp_val, certainty = _compress_entity_field(key, val, description=description)

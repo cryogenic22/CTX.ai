@@ -8,15 +8,16 @@ Usage:
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
-from typing import Optional
+import re
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
-from ..model import CTXDocument
+from ..model import CTXDocument, KeyValue, PlainLine, Section
 from .compressor import compress
 from .conflict import detect_conflicts
 from .discovery import PackConfig, discover
 from .entity_resolver import resolve_entities
-from .ir import IRCorpus
+from .ir import IRCorpus, IRWarning
 from .csv_parser import csv_parse, extract_entities_from_csv
 from .json_parser import extract_entities_from_json, json_parse
 from .l3_generator import generate_l3
@@ -38,6 +39,7 @@ class PackResult:
     source_file_count: int = 0
     entity_count: int = 0
     warning_count: int = 0
+    warnings: list[IRWarning] = field(default_factory=list)
     provenance_text: str = ""
     l3_document: Optional[CTXDocument] = None
     manifest_document: Optional[CTXDocument] = None
@@ -112,6 +114,11 @@ def pack(
         for f in all_files
     ]
 
+    # Text the pack has no place for is reported to the caller only: in
+    # corpus.warnings it would change the bytes of every such pack.
+    not_packed = [w for w in corpus.warnings if not w.in_pack]
+    corpus.warnings = [w for w in corpus.warnings if w.in_pack]
+
     # 3. Entity resolution
     resolve_entities(corpus, alias_map=config.entity_aliases)
 
@@ -141,6 +148,8 @@ def pack(
                    preset=preset,
                    as_of=as_of)
 
+    warnings = corpus.warnings + not_packed + _left_out(corpus, doc)
+
     # 7. L3 generation (if requested)
     if layers is None:
         layers = ["L2"]
@@ -160,11 +169,79 @@ def pack(
         source_token_count=total_tokens,
         source_file_count=len(all_files),
         entity_count=len(corpus.entities),
-        warning_count=len(corpus.warnings),
+        warning_count=len(warnings),
+        warnings=warnings,
         provenance_text=prov_text,
         l3_document=l3_doc,
         manifest_document=manifest_doc,
     )
+
+
+def _left_out(corpus: IRCorpus, doc: CTXDocument) -> list[IRWarning]:
+    """One warning per entity whose descriptions or aliases are not in ``doc``."""
+    shown = {
+        s.name: [("", c.text) if isinstance(c, PlainLine)
+                 # inline provenance follows the value
+                 else (c.key, c.value.partition("  SRC:")[0])
+                 for c in s.children if isinstance(c, (PlainLine, KeyValue))]
+        for s in doc.body if isinstance(s, Section)
+    }
+    out: list[IRWarning] = []
+    for entity in sorted(corpus.entities, key=lambda e: e.name):
+        lines = shown.get(f"ENTITY-{entity.name}", [])
+        texts = {_plain(v) for k, v in lines if k in ("", "DESCRIPTION")}
+        aliases = [_plain(v) for k, v in lines if k == "ALIASES"]
+        missing = [
+            f'description "{d}"' for d in
+            [*entity.replaced_descriptions, entity.annotations.get("description")]
+            if d and _plain(d) not in texts
+        ] + [
+            f'alias "{a}"' for a in dict.fromkeys(entity.aliases)
+            if a and not any(_has_item(v, _plain(a)) for v in aliases)
+        ]
+        if missing:
+            out.append(IRWarning(
+                entity=entity.name,
+                message=f"not in the pack: {', '.join(missing)}",
+                source=entity.sources[0] if entity.sources else None,
+                in_pack=False))
+    return out
+
+
+def _plain(text: str) -> str:
+    """``text`` without the "_", "-" and spacing changes of L2 notation."""
+    return " ".join(re.sub(r"[-_]", " ", text).split())
+
+
+def _has_item(value: str, item: str) -> bool:
+    """Is ``item`` all of ``value``, or one entry of a list written in it?"""
+    return re.search(rf"(?:^|[+,])\s*{re.escape(item)}\s*(?:$|[+,])",
+                     value) is not None
+
+
+_NEWLINES_RE = re.compile(r"\s*[\r\n]\s*")
+
+
+def _one_line(data: Any) -> Any:
+    """Replace each run of newlines inside parsed strings with one space.
+
+    A ``.ctx`` value ends at the end of its line, so a raw newline would let
+    the rest of the value be read back as keys or sections of its own.
+    """
+    if isinstance(data, str):
+        return _NEWLINES_RE.sub(" ", data).strip() if (
+            "\n" in data or "\r" in data) else data
+    if isinstance(data, list):
+        return [_one_line(v) for v in data]
+    if isinstance(data, dict):
+        out: dict[Any, Any] = {}
+        for k, v in data.items():
+            key = _one_line(k)
+            while key in out:  # "a\nb" next to "a b": keep both
+                key += "-2"
+            out[key] = _one_line(v)
+        return out
+    return data
 
 
 def _parse_yaml_file(path: str, corpus: IRCorpus, root: str) -> None:
@@ -174,9 +251,6 @@ def _parse_yaml_file(path: str, corpus: IRCorpus, root: str) -> None:
         text = f.read()
 
     data = yaml_parse(text, filename=rel_path)
-    if not isinstance(data, dict):
-        return
-
     entities, rules, warnings = extract_entities_from_yaml(
         data, filename=rel_path
     )
@@ -210,7 +284,7 @@ def _parse_json_file(path: str, corpus: IRCorpus, root: str) -> None:
     with open(path, encoding="utf-8") as f:
         text = f.read()
 
-    data = json_parse(text, filename=rel_path)
+    data = _one_line(json_parse(text, filename=rel_path))
 
     entities, rules, warnings = extract_entities_from_json(
         data, filename=rel_path
@@ -226,7 +300,7 @@ def _parse_toml_file(path: str, corpus: IRCorpus, root: str) -> None:
     with open(path, encoding="utf-8") as f:
         text = f.read()
 
-    data = toml_parse(text, filename=rel_path)
+    data = _one_line(toml_parse(text, filename=rel_path))
     if not isinstance(data, dict):
         return
 
@@ -245,6 +319,8 @@ def _parse_csv_file(path: str, corpus: IRCorpus, root: str) -> None:
         text = f.read()
 
     data = csv_parse(text, filename=rel_path)
+    data.headers = _one_line(data.headers)
+    data.rows = _one_line(data.rows)
 
     entities, rules, warnings = extract_entities_from_csv(
         data, filename=rel_path

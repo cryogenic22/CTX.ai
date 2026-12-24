@@ -193,6 +193,8 @@ def _score_entities(corpus: IRCorpus) -> None:
 
 def _score_field(field: IRField) -> None:
     """Score a field using heuristic salience."""
+    if field.is_code:
+        return  # sections sort by score, and code lines must keep their order
     score = field.salience
 
     if field.key.startswith("★"):

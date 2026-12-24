@@ -842,6 +842,13 @@ def _cmd_pack(args: argparse.Namespace) -> int:
         print(f"  Warnings: {result.warning_count}")
     else:
         print(output_text, end="")
+        if result.l3_document:
+            print("ctxpack pack: L3 and MANIFEST were built but not written; "
+                  "add -o FILE to write them next to FILE", file=sys.stderr)
+
+    for w in result.warnings:
+        print(f"warning: {w.entity + ': ' if w.entity else ''}{w.message}",
+              file=sys.stderr)
 
     return 0
 
@@ -2254,7 +2261,11 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
     # Prose payloads print as prose; structured payloads as JSON.
     text = result.pop("text", None)
     if text is not None:
-        meta = ", ".join(f"{k}={v}" for k, v in result.items())
+        # Printed as `estimator=`: `token_estimator=<label>` has the shape of
+        # a secret assignment, so the egress scan would redact our own label.
+        meta = ", ".join(
+            f"{'estimator' if k == 'token_estimator' else k}={v}"
+            for k, v in result.items())
         return _emit(f"[{meta}]\n\n{text}")
     return _emit(json.dumps(result, indent=2))
 
@@ -2834,6 +2845,15 @@ def _runtime_identity() -> "tuple[str, str]":
             os.path.dirname(os.path.abspath(_c.__file__)))
 
 
+_MCP_INSTALL_HINT = 'pip install "mcp>=1.0,<2"'
+
+
+def _mcp_available() -> bool:
+    """Can this interpreter import the `mcp` package the server needs?"""
+    from importlib.util import find_spec
+    return find_spec("mcp") is not None
+
+
 def _cmd_identity(args: argparse.Namespace) -> int:
     """Print the running ctxpack's identity — the probe target
     `onboard --check` launches through each stored hook/MCP command. Read-only:
@@ -2843,7 +2863,8 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps({"version": ver, "root": root,
                           "executable": sys.executable,
-                          "safe_path": safe_path}))
+                          "safe_path": safe_path,
+                          "mcp_available": _mcp_available()}))
     else:
         print(f"ctxpack {ver}")
         print(f"  root       : {root}")
@@ -2920,13 +2941,14 @@ def _onboard_check(project: str, *, probe=None) -> int:
     if probe is None:
         probe = _probe_runtime_identity
     problems: list[str] = []
+    mcp_missing = False
 
     approved = _runtime_identity()  # (version, root) of THIS ctxpack
     print(f"  ctxpack runtime : version {approved[0]}, root {approved[1]}")
 
     canonical_hook = _shell_join(_py_module_argv("ctxpack.cli.main"))
 
-    def _verify_path(label: str, prefix: "list[str]") -> None:
+    def _verify_path(label: str, prefix: "list[str]") -> "dict | None":
         # (1) shadow-hardening is absolute, independent of the interpreter
         #     running this check: `-P` (PYTHONSAFEPATH, Python >= 3.11) must be
         #     in the STORED command. Without it `python -m` prepends cwd, so a
@@ -2943,7 +2965,7 @@ def _onboard_check(project: str, *, probe=None) -> int:
         identity, err = probe(prefix, project)
         if err is not None:
             problems.append(f"{label}: runtime probe failed — {err}")
-            return
+            return None
         pv, pr = identity.get("version"), identity.get("root")
         if (pv != approved[0]
                 or _norm_root(pr or "") != _norm_root(approved[1])):
@@ -2951,6 +2973,7 @@ def _onboard_check(project: str, *, probe=None) -> int:
                 f"{label}: launch resolves to a DIFFERENT ctxpack than this "
                 f"check (shadow / version split) — probe {pv} @ {pr}, "
                 f"approved {approved[0]} @ {approved[1]}")
+        return identity
 
     # ── hooks (write path) ──
     settings_path = os.path.join(project, ".claude", "settings.json")
@@ -3018,7 +3041,10 @@ def _onboard_check(project: str, *, probe=None) -> int:
                 if prefix is None:
                     problems.append(f"MCP entry has no `-m` launch: {entry}")
                 else:
-                    _verify_path("MCP", prefix)
+                    # Only an explicit False counts: an older ctxpack does
+                    # not report the key, and unknown is not missing.
+                    identity = _verify_path("MCP", prefix) or {}
+                    mcp_missing = identity.get("mcp_available") is False
 
     # ── CLAUDE.md conventions block ──
     claude_md = os.path.join(project, "CLAUDE.md")
@@ -3060,6 +3086,15 @@ def _onboard_check(project: str, *, probe=None) -> int:
               f"conventions are not one consistent, current, shadow-proof "
               f"ctxpack", file=sys.stderr)
         return 1
+    if mcp_missing:
+        # Not a failure: hooks and the CLI work without the [mcp] extra.
+        print(f"onboard --check WARNING: the MCP server cannot start, because "
+              f"its interpreter has no `mcp` package. Install it with: "
+              f"{_MCP_INSTALL_HINT}", file=sys.stderr)
+        print(f"onboard --check: OK for hooks only — hooks launch and resolve "
+              f"to this shadow-proof ctxpack ({approved[0]} @ {approved[1]}); "
+              f"the MCP server cannot start; CLAUDE.md conventions current.")
+        return 0
     print(f"onboard --check: OK — hooks + MCP both launch and resolve to the "
           f"same shadow-proof ctxpack ({approved[0]} @ {approved[1]}); "
           f"CLAUDE.md conventions current.")
@@ -3152,6 +3187,9 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
         done.append(f"mcp server  -> {mcp_path} ({was}: {note})")
     else:
         done.append(f"mcp server  -> {mcp_path} (already current)")
+    if not _mcp_available():
+        done.append("mcp server  -> WARNING: cannot start until the `mcp` "
+                    f"package is installed: {_MCP_INSTALL_HINT}")
 
     # 3. CLAUDE.md conventions — marker-guarded, append-only
     claude_md = os.path.join(project, "CLAUDE.md")

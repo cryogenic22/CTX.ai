@@ -65,7 +65,7 @@ Files under `paper/` and result files under `ctxpack/benchmarks/**/results/` are
 ## Quick start
 
 ```bash
-pip install "git+https://github.com/cryogenic22/CTX.ai"
+pip install "ctxpack[mcp] @ git+https://github.com/cryogenic22/CTX.ai"
 cd your-repo
 ctxpack onboard
 ```
@@ -102,7 +102,7 @@ Constraint: eval results are immutable. Write new versioned files.
 The packer turns YAML, Markdown, JSON, TOML, and CSV into a `.ctx` file:
 
 ```bash
-ctxpack pack path/to/corpus/ --layers L2,L3
+ctxpack pack path/to/corpus/ --layers L2,L3 -o output.ctx
 ctxpack hydrate output.ctx --section ENTITY-CUSTOMER
 ctxpack hydrate output.ctx --query "retention policy PII"
 ```

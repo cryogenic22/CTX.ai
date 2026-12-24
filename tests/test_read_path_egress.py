@@ -246,3 +246,27 @@ def test_rf2_benign_success_and_exit_codes_unchanged(tmp_path, capsys):
     # usage error (missing key) stays a controlled nonzero, no traceback
     assert main(["session", "why", "--ledger", str(out)]) == 1
     assert "needs a key" in capsys.readouterr().err
+
+
+def test_recall_does_not_redact_its_own_estimator_label(tmp_path, capsys):
+    """A redaction marker says the ledger held a secret, so a clean ledger's
+    recall must not print one. RED on 08c84fd: the header key
+    `token_estimator=` matched the secret-assignment pattern."""
+    from ctxpack.core.tokens import estimator_label
+
+    sid = "clean-0000"
+    rows = [{"type": "assistant", "sessionId": sid, "uuid": "u1",
+             "message": {"content": [{"type": "text",
+                                      "text": f"Decision: {BENIGN}."}]}}]
+    path = tmp_path / "t.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n",
+                    encoding="utf-8")
+    out = tmp_path / "ctx"
+    run_checkpoint(str(path), str(out), as_of="2026-08-23")
+    assert main(["session", "recall", "backoff", "--ledger", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "[REDACTED:" not in printed
+    header = printed.splitlines()[0]
+    assert header.startswith("[session=") and header.endswith("]")
+    assert any(f"estimator={estimator_label(kind)}" in header
+               for kind in ("ctx", "prose"))
