@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -63,6 +65,43 @@ class ParseError(Exception):
             loc_parts.append(f"line {span.line}")
         loc = ":".join(loc_parts)
         super().__init__(f"{loc}: {message}" if loc else message)
+
+
+def warn(text: str) -> None:
+    """Print one diagnostic on stderr. Never raises.
+
+    When nobody reads the pipe any more, the message is lost and the work it
+    describes goes on: a report must not undo or hide a finished checkpoint.
+    """
+    if sys.stderr is None:  # print() would write to stdout instead.
+        return
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):  # ValueError: stderr was closed.
+        _drop_unwritten()
+
+
+def _drop_unwritten() -> None:
+    """Empty stderr's buffer, or Python exits 120 when it flushes it again.
+
+    The descriptor points at the null device for one flush and then goes back,
+    so a stderr that recovers can be used again.
+    """
+    held: list[int] = []
+    try:
+        fd = sys.stderr.fileno()
+        held += [os.dup(fd)]
+        held += [os.open(os.devnull, os.O_WRONLY)]
+        os.dup2(held[1], fd)
+        try:
+            sys.stderr.flush()
+        finally:
+            os.dup2(held[0], fd)
+    except (OSError, ValueError):  # Not a file, or closed: nothing is held back.
+        pass
+    finally:
+        for copy in held:
+            os.close(copy)
 
 
 # ── Bounded exception categories (TM-7/TM-14) ──

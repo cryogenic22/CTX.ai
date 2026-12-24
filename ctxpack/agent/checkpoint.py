@@ -76,6 +76,7 @@ from .ledger import (
     _sections,
     _turn_of,
 )
+from .ledger_damage import report_damage, report_replaced
 from .live_set import (
     UNMARKED_TITLE,
     LiveSet,
@@ -177,6 +178,9 @@ class CheckpointResult:
     lint_comparisons: int = 0
     lint_conflicts: int = 0
     archive: bool = False
+    # Ledger lines this checkpoint could not read, with what to do about them.
+    # First its own session file, if it was damaged and has been replaced.
+    damage: tuple[str, ...] = ()
 
 
 def _count_bpe(text: str) -> int:
@@ -951,6 +955,8 @@ def _write_checkpoint(
     # aside the pending file. The event rows and the gist wait the same way
     # and settle_views finishes or drops them.
     pending_path = ctx_path + PENDING_SUFFIX
+    # Damage in this .ctx goes with the text it is in, so name it first.
+    replaced = report_replaced(out_dir, ctx_path, parsed.session_id or "")
     # Only committed text beside an edited .ctx can still be here. Keep it.
     set_aside(pending_path)
     atomic_write_text(pending_path, ledger_text)
@@ -1122,6 +1128,8 @@ def _write_checkpoint(
         lint_comparisons=int(lint_meta.get("comparisons") or 0),
         lint_conflicts=sum(1 for r in lint_rows if not r["resolved"]),
         archive=archive,
+        # Last, so that the line numbers are those of the finished files
+        damage=(*replaced, *report_damage(out_dir, parsed.session_id or "")),
     )
 
 
