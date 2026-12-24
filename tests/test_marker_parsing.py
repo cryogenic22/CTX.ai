@@ -139,7 +139,6 @@ def test_new_rule_after_an_abbreviation_is_its_own_user_rule(tmp_path, second):
 @pytest.mark.parametrize("line", [
     "Decision: keep the logs, dumps, etc.|never on a laptop",
     "Decision: support png, jpg, etc.|in the viewer",
-    "Constraint: allow max.|5 requests in flight",
     "Constraint: never reopen ticket no.|7 must stay closed",
 ])
 def test_ambiguous_abbreviation_is_cut(tmp_path, line):
@@ -175,6 +174,497 @@ def test_statement_is_not_joined_to_a_wrapped_remark(tmp_path, line, after):
 def test_number_at_the_end_of_a_block_is_kept(tmp_path, after):
     rule = "Constraint: cap retries at max. 5"
     assert _markers(tmp_path, f"- {rule}{after}") == [rule]
+
+
+# ── the number of a limit ──
+
+
+@pytest.mark.parametrize("line", [
+    "Constraint: never exceed max. 5 workers in the pool.",
+    "Constraint: allow max. 5 requests in flight",
+    "Constraint: keep min. 2 replicas running and max. 9 GB each, never more.",
+    "Constraint: wait at least 5 min. 30 seconds between deploys",
+    "**Decision:** cap it at MAX. 5 GB per host.",
+    "Verdict: run max. **5** workers per host.",
+    "Invariant: spend max. $5 per run.",
+    "Constraint: use max. \u2264 5 cores per job.",
+    "Constraint: use max. `5` cores per job.",
+    "Constraint: use max. 1.5 big cores per job.",
+    "Constraint: with 200 users max. 7 workers may run.",
+])
+def test_limit_keeps_its_number(tmp_path, line):
+    assert _markers(tmp_path, line) == [line]
+    parsed = _parse(tmp_path, _user("go now"), _said(line))
+    assert "number_cut" not in parsed.stats.to_dict()
+
+
+@pytest.mark.parametrize("after", ["\n\nTests ran.", "\nTests ran.",
+                                   "\n- Tests ran."])
+@pytest.mark.parametrize("limit", ["5.", "5 GB.", "5 GB",
+                                   "9 big workers"])
+def test_number_that_ends_its_line_is_kept(tmp_path, limit, after):
+    """"5." before a line end is no list number."""
+    rule = f"Constraint: cap the pool at max. {limit}"
+    assert _markers(tmp_path, f"- {rule}{after}") == [rule]
+
+
+def test_limit_in_a_user_marker_keeps_its_number(tmp_path):
+    rule = "Constraint: never exceed max. 5 workers in the pool."
+    parsed = _parse(tmp_path, _user(f"- {rule} Tests ran."))
+    assert list(_facts(parsed, "CONSTRAINT")) == [rule]
+
+
+def test_limit_in_a_subagent_marker_keeps_its_number(tmp_path):
+    line = "Verdict: allow max. 5 workers in the pool."
+    parsed = _parse(tmp_path, _user("go now"),
+                    {**_said(line), "isSidechain": True})
+    assert [f.value for e in parsed.corpus.entities for f in e.fields
+            if f.key == "FINDING"] == [line]
+
+
+def test_next_sentence_may_be_taken_in(tmp_path):
+    """A known limit, and the price of the rule above: nothing here looks at
+    the words around the number."""
+    line = "Decision: set the effort to max. 3 files changed today."
+    assert _markers(tmp_path, line) == [line]
+
+
+@pytest.mark.parametrize("line", [
+    "Decision: cap retries at max. 3 because more didn't work on staging.",
+    "Decision: set the retry effort to max. 3 changes were reverted yesterday.",
+    "Decision: set the effort to max. 2 earlier runs failed because of it.",
+    "**Decision:** set the effort to max. 1 retry didn't work.",
+    "Decision: keep min. 2 old branches were abandoned.",
+    "Decision: cap it at max. 3 big jobs, e.g. builds, as more didn't work.",
+    "Decision: keep min. 2 big jobs, as one didn't work, and max. 3 in all.",
+])
+def test_words_after_the_limit_do_not_make_a_dead_end(tmp_path, line):
+    """The decision keeps its kind, its number and its Supersedes: line."""
+    old = "Decision: cap retries at 9 on staging."
+    old_id = fact_id("DECISION", old)
+    parsed = _parse(tmp_path, _user("go now"), _said(old),
+                    _said(f"{line}\nSupersedes: {old_id} - lower"))
+    assert _facts(parsed, "FAILED-APPROACH") == {}
+    assert list(_facts(parsed, "DECISION")) == [old, line]
+    assert _facts(parsed, "DECISION")[line]["SUPERSEDES-FACT-ID"] == old_id
+    assert parsed.stats.supersedes_dropped == []
+
+
+@pytest.mark.parametrize("line", [
+    "Decision: we reverted the pool to max. 3 big workers per host.",
+    "Decision: cap retries at max. 3, because more didn't work.",
+    "Decision: cap retries (at max. 3 because more didn't work) today.",
+    "Decision: cap the retries at three because more didn't work.",
+    "Decision: drop polling, it was abandoned by the vendor.",
+    "**Decision:** drop `polling`, it was abandoned by the vendor.",
+    "### Decision (M3 only): keep the lock, going without it won't work "
+    "because two workers race.",
+    "1) Verdict: keep the old parser, the new one failed because of CRLF.",
+    "Conclusion: raise the timeout, the alert was a false positive.",
+    "Confirmed: the release was reverted on both hosts.",
+    # A dead end by content. The author marked it as a decision, so it is
+    # one, and its text still says that the approach did not work.
+    "Decision: the polling approach didn't work because it deadlocked.",
+])
+def test_marked_decision_is_no_dead_end(tmp_path, line):
+    """The marker is the author's statement, so it wins over words about a
+    failure. The lines that follow it bind to it. Listed under "Failed
+    approaches (do not retry)", a decision told the next session not to do
+    what was decided, and its Supersedes: line was lost or went to the
+    decision before it."""
+    old = "Decision: use nine workers for the pool."
+    old_id = fact_id("DECISION", old)
+    text = re.sub(r"\A(?:### |1\) )", "", line)
+    path = _write(tmp_path, [_user("go now"), _said(old), _said(
+        f"{REDIS}\n{line}\nSupersedes: {old_id} - replaced\n"
+        "Paths: src/pool.py\nRationale: the vendor said so today.")])
+    parsed = parse_transcript(path)
+    assert _facts(parsed, "FAILED-APPROACH") == {}
+    decisions = _facts(parsed, "DECISION")
+    assert list(decisions) == [old, REDIS, text]
+    assert decisions[text]["BASIS"] == "marker_stated"
+    assert decisions[text]["SUPERSEDES-FACT-ID"] == old_id
+    assert decisions[text]["PATHS"] == "src/pool.py"
+    assert "SUPERSEDES-FACT-ID" not in decisions[REDIS]
+    assert parsed.stats.supersedes_dropped == []
+    assert parsed.stats.failed_approaches == 0
+    note, = [e for e in parsed.corpus.entities
+             if e.name.startswith("RATIONALE-")]
+    assert [f.value for f in note.fields if f.key == "LINKED-FACT-ID"] == [
+        fact_id("DECISION", text)]
+    with open(run_checkpoint(path, str(tmp_path / "led")).gist_path,
+              encoding="utf-8") as f:
+        gist = f.read()
+    assert "Failed approaches" not in gist
+    assert text in gist.split("## Decisions")[1].split("\n## ")[0]
+
+
+@pytest.mark.parametrize("line,basis", [
+    ("Rejected: polling, so we decided to use push.", "marker_stated"),
+    ("**Dead end:** the root cause is a lock in polling.", "marker_stated"),
+    ("The polling approach didn't work because it deadlocked.", "inferred"),
+    ("We decided to use push because polling didn't work.", "inferred"),
+    ("`Decision:` lines about polling were reverted today.", "inferred"),
+    ("Our decision: polling was abandoned by the vendor.", "inferred"),
+])
+def test_dead_end_without_a_decision_marker_stays_one(tmp_path, line, basis):
+    """Regression pin."""
+    parsed = _parse(tmp_path, _user("go now"), _said(line))
+    assert _facts(parsed, "DECISION") == {}
+    facts = _facts(parsed, "FAILED-APPROACH")
+    assert {text: row["BASIS"] for text, row in facts.items()} == {line: basis}
+
+
+def test_marked_decision_about_a_failure_is_compared_with_the_rules(tmp_path):
+    """A result of being a decision: the conflict lint reads it. The lint
+    compares words, so it can also name two lines that agree."""
+    rule = "Constraint: do not mock the payment gateway in integration tests."
+    line = ("Decision: mocking the payment gateway in integration tests "
+            "failed because of drift.")
+    path = _write(tmp_path, [_user("go now"), _said(rule), _said(line)])
+    with open(run_checkpoint(path, str(tmp_path / "led")).gist_path,
+              encoding="utf-8") as f:
+        gist = f.read()
+    assert "UNRESOLVED" in gist
+    assert fact_id("DECISION", line)[:16] in gist.split("## Decisions")[0]
+
+
+_STOPPED = "Decision: drop polling, it was abandoned by the vendor."
+
+
+@pytest.mark.parametrize("line", [
+    f"> {_STOPPED}", f">{_STOPPED}", f"> > {_STOPPED}", f"- > {_STOPPED}",
+    f"> - {_STOPPED}", f"1) > ### {_STOPPED}",
+    "> **Decision:** drop polling, it was abandoned by the vendor.",
+    "> Verdict: keep the old parser, the new one failed because of CRLF.",
+    # Split like the decision itself, or the rest is filed as a dead end.
+    "> Decision: cap retries at max. 3 because more didn't work on staging.",
+    "> Decision `M3`: cap retries at max. 3 because more didn't work.",
+    "> Decision: cap retries (see the run. More didn't work) at three.",
+    "> Decision: cap retries at three" + ", as the runs show" * 16
+    + ", e.g. because more didn't work.",
+])
+def test_quoted_decision_is_no_dead_end(tmp_path, line):
+    """A quote of a decision told the next session not to do what was
+    decided, beside the marked row that says to do it."""
+    path = _write(tmp_path, [_user("go now"), _said(_STOPPED),
+                             _said(f"As recorded:\n\n{line}")])
+    parsed = parse_transcript(path)
+    assert _facts(parsed, "FAILED-APPROACH") == {}
+    assert list(_facts(parsed, "DECISION")) == [_STOPPED]
+    assert parsed.stats.failed_approaches == 0
+    with open(run_checkpoint(path, str(tmp_path / "led")).gist_path,
+              encoding="utf-8") as f:
+        assert "Failed approaches" not in f.read()
+
+
+@pytest.mark.parametrize("line", [
+    "Decision: we chose push, polling didn't work on staging.",
+    "Decision: we chose max. 3 retries because more didn't work.",
+])
+def test_quoted_decision_with_a_verb_is_the_unmarked_decision(tmp_path, line):
+    """As for a quote without words about a failure: unmarked, with the
+    marked decision's id. It takes no Supersedes: line from a marked one."""
+    quoted = _facts(_parse(tmp_path, _user("go now"), _said(f"> {line}")),
+                    "DECISION")
+    assert [(text, row["BASIS"], row["FACT-ID"])
+            for text, row in quoted.items()] == [
+        (line, "inferred", fact_id("DECISION", line))]
+    old = "Decision: use nine workers for the pool."
+    facts = _facts(_parse(tmp_path, _user("go now"), _said(old), _said(
+        f"{REDIS}\n> {line}\nSupersedes: {fact_id('DECISION', old)} - new")),
+        "DECISION")
+    assert "SUPERSEDES-FACT-ID" in facts[REDIS]
+    assert "SUPERSEDES-FACT-ID" not in facts[line]
+
+
+_FOLLOW_UPS = ("Paths: src/queue.py\nScope: queue\n"
+               "Rationale: the queue must survive a restart.\n"
+               "Dead end: consumer groups on Redis, they lagged.\n"
+               f"Supersedes: {'a' * 16} - new broker")
+
+
+@pytest.mark.parametrize("lead", [
+    "Decision: use Kafka for the queue in every region.",
+    "Constraint: never run the queue in one region only.",
+    "We chose Kafka for the queue in every region.",
+])
+@pytest.mark.parametrize("quote", [
+    "> Decision: we chose Redis for the queue because polling didn't work.",
+    "> Verdict: we chose max. 3 Redis nodes because more didn't work.",
+    "- > **Decision:** we chose Redis, the poller was abandoned.",
+])
+def test_quote_of_a_replaced_decision_takes_no_line_from_the_one_above(
+        tmp_path, lead, quote):
+    """The lines after the quote are about the statement above it, so every
+    row but the quoted one is what it is without the quote. Regression pin
+    but for the "max. 3" quote, which was cut at "max." and took them."""
+    def rows(*texts):
+        parsed = _parse(tmp_path, _user("go now"), _said(*texts))
+        return {e.name: {f.key: f.value for f in e.fields}
+                for e in parsed.corpus.entities
+                if e.name.startswith(("DECISION-", "CONSTRAINT-", "RATIONALE-",
+                                      "FAILED-APPROACH-"))}
+
+    plain = rows(f"{lead}\n\n{_FOLLOW_UPS}")
+    fact, reason, dead = plain.values()
+    assert (fact["PATHS"], fact["SCOPE"], fact["SUPERSEDES-FACT-ID"]) == (
+        "src/queue.py", "queue", "a" * 16)
+    assert reason["LINKED-FACT-ID"] == dead["LINKED-FACT-ID"] == fact["FACT-ID"]
+
+    quoted = rows(f"{lead}\n\nThis replaces:\n\n{quote}\n\n{_FOLLOW_UPS}")
+    extra, = set(quoted) - set(plain)
+    assert quoted.pop(extra)["BASIS"] == "inferred"
+    assert quoted == plain
+
+    # the statement may stand in an earlier text block of the same turn
+    split = rows(lead, f"{quote}\n\n{_FOLLOW_UPS}")
+    assert split[next(iter(plain))]["PATHS"] == "src/queue.py"
+    assert "PATHS" not in split[extra]
+
+
+def test_quote_without_words_about_a_failure_takes_the_lines_as_before(
+        tmp_path):
+    """Regression pin: such a quote took the Paths: line before."""
+    quote = "Decision: we chose Redis for the queue because it was cheap."
+    facts = _facts(_parse(tmp_path, _user("go now"), _said(
+        f"{REDIS}\n\n> {quote}\n\nPaths: src/queue.py")), "DECISION")
+    assert "PATHS" not in facts[REDIS]
+    assert facts[quote]["PATHS"] == "src/queue.py"
+
+
+@pytest.mark.parametrize("line,banked", [
+    ("> Rejected: polling, it was abandoned.", "Rejected: polling, it was abandoned."),
+    ("> Dead end: polling deadlocked today.", "Dead end: polling deadlocked today."),
+    ("> `Decision:` lines about polling were reverted.",
+     "`Decision:` lines about polling were reverted."),
+    # Split as before too, unlike the marked line.
+    ("> Rejected: polling (see the run. It was abandoned) for good.",
+     "It was abandoned) for good."),
+    ("> Our decision: polling was abandoned.", "Our decision: polling was abandoned."),
+])
+def test_other_quoted_lines_are_sorted_as_before(tmp_path, line, banked):
+    """Regression pin. Quoted, a Dead end: line is one by its words only."""
+    parsed = _parse(tmp_path, _user("go now"), _said(line))
+    facts = _facts(parsed, "FAILED-APPROACH")
+    assert {text: row["BASIS"] for text, row in facts.items()} == {
+        banked: "inferred"}
+
+
+def test_quoted_decision_of_a_user_is_split_as_before(tmp_path):
+    """Regression pin: only an assistant's quote is read as one statement."""
+    parsed = _parse(tmp_path, _user(
+        "> Decision: never run more than max. 3 workers in the pool."))
+    assert list(_facts(parsed, "CONSTRAINT")) == [
+        "Decision: never run more than max."]
+
+
+def test_user_and_subagent_lines_have_no_dead_end_kind(tmp_path):
+    """Regression pin: a user turn yields rules and a subagent findings, so
+    words about a failure sort nothing there."""
+    rule = "Decision: never poll again, it didn't work on staging."
+    finding = "Verdict: polling didn't work because it deadlocked."
+    parsed = _parse(tmp_path, _user(rule),
+                    {**_said(finding), "isSidechain": True})
+    assert list(_facts(parsed, "CONSTRAINT")) == [rule]
+    assert _facts(parsed, "DECISION") == _facts(parsed, "FAILED-APPROACH") == {}
+    assert [f.value for e in parsed.corpus.entities for f in e.fields
+            if f.key == "FINDING"] == [finding]
+
+
+def test_dead_end_after_a_marked_decision_is_its_own_row(tmp_path):
+    """Regression pin: the marker covers its own statement, not the prose
+    after it."""
+    second = "The other pool didn't work because of a lock."
+    parsed = _parse(tmp_path, _user("go now"), _said(f"{REDIS} {second}"))
+    assert list(_facts(parsed, "DECISION")) == [REDIS]
+    assert list(_facts(parsed, "FAILED-APPROACH")) == [second]
+
+
+def test_limit_does_not_hide_the_next_dead_end(tmp_path):
+    first = "Decision: cap the pool at max. 3 big workers."
+    second = "Dead end: we reverted the other pool."
+    parsed = _parse(tmp_path, _user("go now"), _said(f"{first} {second}"))
+    assert list(_facts(parsed, "DECISION")) == [first]
+    assert list(_facts(parsed, "FAILED-APPROACH")) == [second]
+
+
+def _cut_ids(parsed):
+    return parsed.stats.to_dict().get("number_cut", [])
+
+
+@pytest.mark.parametrize("rest", [
+    "2. We like it", "2) We like it", "2.We like it", "2)We like it",
+    "2b. We like it", "1.2. We like it", "1.b) We like it",
+    "2.) We like it", "**2.** We like it", "(2) We like it",
+    "2. we like it", "5) and so on", "2)", "5 Constraint: never push to main",
+    "**2** **Decision:** use Redis", "3 of us chose Redis",
+    "3\nfiles changed", "3 files\nchanged",
+])
+def test_cut_before_a_list_number_or_marker_stays(tmp_path, rest):
+    """The text is a regression pin. The notice is new."""
+    first = "Decision: set the effort to max."
+    parsed = _parse(tmp_path, _user("go now"), _said(f"- {first} {rest}"))
+    assert first in _facts(parsed, "DECISION")
+    assert _cut_ids(parsed) == [fact_id("DECISION", first)]
+
+
+@pytest.mark.parametrize("line", [
+    "Constraint: never reopen ticket no.| 7 must stay closed",
+    "Decision: the answer to it is no.| 7 people agreed.",
+    "Decision: the answer to it is no.| 2. We like it.",
+    "Constraint: for 3 regions follow rule no.| #7. Never change it.",
+    "Constraint: for 3 regions allow max.| 5. Never raise it.",
+    "Constraint: allow 5 workers max.| 2) Never raise it.",
+    "Constraint: never exceed min.|\n5 workers in the pool.",
+    "Constraint: never exceed approx.|\n5 workers in the pool.",
+])
+def test_cut_before_a_number_is_noticed(tmp_path, line):
+    """No exception: a false notice is better than a silent loss."""
+    first = line.split("|")[0]
+    parsed = _parse(tmp_path, _user("go now"), _said(line.replace("|", "")))
+    kind = "DECISION" if line.startswith("D") else "CONSTRAINT"
+    assert first in _facts(parsed, kind)
+    assert _cut_ids(parsed) == [fact_id(kind, first)]
+
+
+def test_cut_is_noticed_in_every_form_a_statement_is_banked_in(tmp_path):
+    """A user's heading keeps its hashes, an assistant's does not, a
+    subagent's line keeps its bullet, and a decision about a failure is
+    still a decision."""
+    user, said = "### Constraint: never reopen ticket no.", "Verdict: keep no."
+    failed = "Decision: we reverted change no."
+    finding = "- Verdict: the change breaks rule no."
+    parsed = _parse(
+        tmp_path, _user(f"- {user} 7 must stay closed"),
+        _said(f"- ### {said} 7 as it is\n\n{failed} 7 is fine"),
+        {**_said(f"{finding} 7 must hold"), "isSidechain": True})
+    assert _cut_ids(parsed) == [
+        fact_id("CONSTRAINT", user), fact_id("DECISION", said),
+        fact_id("DECISION", failed), fact_id("FINDING", finding)]
+
+
+@pytest.mark.parametrize("text", [
+    "Decision: cache pages, images, etc. 5 workers do it.",
+    "Decision: set the effort to max. We chose Redis.",
+    "Decision: the answer is no.\n\nTests ran.",
+    "We settled on ticket no. 7 must stay closed.",
+    "The dead end was ticket no. 7 must stay closed.",
+])
+def test_no_notice_without_a_number_or_a_marker(tmp_path, text):
+    """Forward guard."""
+    assert _cut_ids(_parse(tmp_path, _user("go now"), _said(text))) == []
+
+
+@pytest.mark.parametrize("repeat", [6, 11])
+def test_statement_past_the_cap_is_cut_as_before(tmp_path, repeat):
+    """The text is a regression pin: kept whole and then cut at every full
+    stop, it would end at "e.g."."""
+    lead = "Constraint: never call the APIs (e.g. billing) above max."
+    text = f"{lead} 5 workers, " + "whatever the caller of it says, " * 27
+    assert len(text) > 900
+    long_lead = f"{lead[:-5]}" + "or any other of the set limits " * repeat
+    for first in (lead, long_lead + "max."):
+        parsed = _parse(tmp_path, _user("go now"),
+                        _said(first + text[len(lead):]))
+        assert list(_facts(parsed, "CONSTRAINT")) == [first]
+        assert _cut_ids(parsed) == [fact_id("CONSTRAINT", first)]
+
+
+@pytest.mark.parametrize("said_by", [_said, _user])
+@pytest.mark.parametrize("limits", ["5 workers", "5 workers, min. 2 hosts"])
+def test_limit_that_leads_past_the_cap_is_cut_at_the_limit(
+        tmp_path, limits, said_by):
+    """An abbreviation after the limit carries the statement past the cap.
+    Cut at every full stop, it would end at the first "e.g." and no notice
+    would name it."""
+    first = "Constraint: never call the APIs (e.g. billing) above max."
+    rest = f"{limits}, e.g. " + "whatever the caller of it says, " * 27
+    parsed = _parse(tmp_path, _user("go now"), said_by(f"{first} {rest}"))
+    assert list(_facts(parsed, "CONSTRAINT")) == [first]
+    assert _cut_ids(parsed) == [fact_id("CONSTRAINT", first)]
+
+
+@pytest.mark.parametrize("size", [900, 901])
+def test_limit_is_kept_up_to_the_cap(tmp_path, size):
+    """At the cap the statement is whole, a regression pin. One character
+    more cuts it."""
+    first = "Constraint: never call the APIs (e.g. billing) above max."
+    line = f"{first} 5 workers, e.g. "
+    line += "x" * (size - len(line))
+    parsed = _parse(tmp_path, _user("go now"), _said(line))
+    assert list(_facts(parsed, "CONSTRAINT")) == [
+        line if size == 900 else first]
+
+
+def test_limit_of_one_statement_does_not_cut_the_next():
+    """Forward guard."""
+    first = "Constraint: allow max. 5 big workers in the pool."
+    text = f"{first} " + "whatever the caller of it says, " * 40
+    assert transcript_parser._sentences(text) == [first]
+
+
+def test_cut_inside_a_statement_past_the_cap_is_noticed(tmp_path):
+    """The bracket is no longer protected there, so "no." ends the text."""
+    first = "Constraint: never call the APIs (see ticket no."
+    text = f"{first} 7) " + "whatever the caller of it says, " * 40
+    parsed = _parse(tmp_path, _user("go now"), _said(text))
+    assert list(_facts(parsed, "CONSTRAINT")) == [first]
+    assert _cut_ids(parsed) == [fact_id("CONSTRAINT", first)]
+
+
+def test_only_marker_statements_change(monkeypatch):
+    """Forward guard: any other sentence splits as it does without the rule,
+    inline lists and plain user rules included."""
+    heads = ["Always run with effort", "Never exceed", "1. Always use",
+             "**1.** Always use", "1- Always use", "1.1 Always use",
+             "Rules: 1) Always run with", "`Constraint:` never exceed",
+             "> Constraint: never exceed", "Rationale: never exceed",
+             "Rejected: a pool of", "We keep (see below) 5"]
+    marked = ["Constraint: use Redis. Never exceed",
+              "Decision: use Redis.\nNever exceed"]
+    tails = ["5 workers in the pool.", "2. Never push to main.",
+             "**2.** Never push.", "2- Never push.", "1.2 Never push.",
+             "2)Never push.", "$5 per run", "5\nworkers", "5. Never raise it."]
+    texts = [f"{head} {abbrev} {tail}" for head in heads + marked
+             for abbrev in ("max.", "min.", "approx.", "no.", "etc.")
+             for tail in tails]
+    now = [transcript_parser._sentences(text) for text in texts]
+    monkeypatch.setattr(transcript_parser, "_takes_limit", lambda *a: False,
+                        raising=False)
+    assert now == [transcript_parser._sentences(text) for text in texts]
+
+
+CUT = "Constraint: never reopen ticket no."
+CUT_ID = fact_id("CONSTRAINT", CUT)
+
+
+def test_cut_number_reaches_the_journal_and_the_gist(tmp_path):
+    path = _write(tmp_path, [_user("go now"), _said(
+        f"{CUT} 7 must stay closed\nDecision: set the effort to max. 2. Yes")])
+    result = run_checkpoint(path, str(tmp_path / "led"))
+    ids = [CUT_ID, fact_id("DECISION", "Decision: set the effort to max.")]
+    journal = (tmp_path / "led" / "checkpoints.jsonl").read_text(encoding="utf-8")
+    assert json.loads(journal.splitlines()[-1])["stats"]["number_cut"] == ids
+    with open(result.gist_path, encoding="utf-8") as f:
+        notice, = [n for n in f if "may have lost a number" in n]
+    assert f"2 statement(s) may have lost a number ({', '.join(ids)})" in notice
+    assert "again on one line" in notice
+
+
+@pytest.mark.parametrize("tail", ["", "0" * 48])
+@pytest.mark.parametrize("line", [
+    "Constraint: never reopen ticket 7.\nSupersedes: {id} - whole",
+    "Supersedes: {id} - nothing to bind to",
+    "Retracted: {id} - no longer true",
+])
+def test_line_that_names_the_cut_fact_clears_the_notice(tmp_path, line, tail):
+    """In either id width."""
+    rows = [_user("go now"), _said(f"{CUT} 7 must stay closed")]
+    other = _said(line.format(id=TTL_ID))
+    assert _cut_ids(_parse(tmp_path, *rows, other)) == [CUT_ID]
+    named = _said(line.format(id=CUT_ID + tail))
+    assert _cut_ids(_parse(tmp_path, *rows, named)) == []
 
 
 def test_statement_inside_a_bracket_is_still_banked(tmp_path):

@@ -28,8 +28,9 @@ from ctxpack.core import factid
 
 # One sentence each, no internal ". " (which would split it). The DECISION
 # and FINDING are marker-led (admitted up to 900 chars); the FAILED-APPROACH
-# is marker-led too ("Conclusion:") so it can exceed the 300-char non-marker
-# admission cap and still be classified a failed approach by its verb. Each
+# is marker-led too ("Dead end:") so it can exceed the 300-char non-marker
+# admission cap. It was led by "Conclusion:" and classified by its verb until
+# a decision marker came to win over the verb. Each
 # places its SENTINEL token so the old `[:280]` truncation drops it.
 _DECISION = (
     "Decision: use exponential backoff with base 750ms on the retry path, "
@@ -38,7 +39,7 @@ _DECISION = (
     "sustained parallel load, a regression we reproduced end to end by "
     "replaying the captured SENTINEL_TAIL_TOKEN production trace.")
 _FAILED = (
-    "Conclusion: the in-memory mock-server approach didn't work because the "
+    "Dead end: the in-memory mock-server approach didn't work because the "
     "OS assigned overlapping ephemeral ports across parallel workers and the "
     "teardown routine never released them in time, leaving dozens of sockets "
     "stuck in TIME_WAIT for the whole run, so we dropped it for the "
@@ -62,9 +63,10 @@ _CONSTRAINT = (
 # does not touch. These are frozen so any future change to identity (C4's
 # display strip included) that silently broke a supersession chain fails
 # here. Regenerate ONLY with an intended identity change + EXTRACTOR bump.
+# The FAILED-APPROACH id moved because its sentence now leads with "Dead end:".
 _GOLD = {
     "DECISION": "d04a4343f844b003",
-    "FAILED-APPROACH": "f841fecfb7f2014d",
+    "FAILED-APPROACH": "5432a9ab345b3f78",
     "FINDING": "e5f1789b4ac9d345",
 }
 
@@ -246,7 +248,7 @@ def test_r3_conflict_header_no_sliced_operand_and_carries_both_fact_ids(
 
 
 _FAIL_NEG = (
-    "Conclusion: the shared-cache prototype HEADFAIL didn't work because two "
+    "Dead end: the shared-cache prototype HEADFAIL didn't work because two "
     "workers raced on the same key and corrupted the counter under sustained "
     "load, a data race we reproduced a dozen times over an afternoon, so on "
     "the evidence we must not reuse that design.")
