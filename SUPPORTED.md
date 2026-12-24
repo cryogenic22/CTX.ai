@@ -24,7 +24,7 @@ version:
 | Ledger event schema `EVENTS_SCHEMA` | `ctx-events/v1` | The on-disk event row (`events.jsonl` and the checkpoint journal). Readers of `ctx-events/v1` keep working across package releases that still declare that schema. A move to `ctx-events/v2` is a ledger break: it ships as a package major, with an explicit migration, and this file changes in the same release. |
 | Extractor `EXTRACTOR_VERSION` | `tp/1.7` | Provenance stamped on each fact. A bump means newly stored fact text may differ. Fact ids stay content-addressed. Unbulleted sentences keep their ids across a tp bump; bulleted sentences hash the stripped sentence, and a sentence that an earlier version cut short gets a new id when it is stored whole (see `ctxpack/core/factid.py`). A tp bump is named in `CHANGELOG.md`. It is not, by itself, a package major. |
 | `.ctx` header | `§CTX v1.0` | The packer grammar (`spec/CTXPACK-SPEC.md`). A breaking grammar change bumps this header version. |
-| Rank policy | `rank/v0-static-priors` | Recorded on checkpoint journal rows so later folds can be compared. A new policy is additive; old rows stay readable. |
+| Rank policy | `rank/v1-event-fold` | Recorded on checkpoint journal rows so later folds can be compared. A new policy is additive; old rows stay readable. |
 
 `ctxpack.benchmarks` is research and eval infrastructure. It is not part
 of the stable library API, not covered by this semver promise, and not

@@ -37,8 +37,8 @@ that duplicates the ledger becomes a second, sloppy memory; keep it thin.
 
 ## Current Repo State
 
-- **Branch:** `main` at `c32717a` (2026-12-24). Work is on short branches off `main`, one pull request each. Open: #95.
-- **Latest green tests (2026-12-24, `c32717a` plus this documentation):** full non-slow suite 4268 passed, 35 skipped, 57 deselected, 1 xfailed. The rows below dated 2026-11-28 or earlier are history, whatever they call "current" or "latest".
+- **Branch:** `main` at `66dddda` (2026-12-24). Work is on short branches off `main`, one pull request each.
+- **Latest green tests (2026-12-24, `66dddda` plus this documentation):** full non-slow suite 6203 passed, 35 skipped, 57 deselected, 1 xfailed. The rows below dated 2026-11-28 or earlier are history, whatever they call "current" or "latest".
 - **Pin branch (2026-11-28):** `cursor/pin-ctx-verify-1-2-0-2d6c` off `origin/main` `684f3ed`. Pins CTX Verify to the published 1.2.0 wheel. Merged as PR #51 (`be1c49f`); the pin has been the 1.4.0 wheel since PR #67 (`3188d0a`). Does not take the capture-fidelity owner role. Tag `v1.2.0` points at `684f3ed`.
 - **2026-11-28 cloud agent:** `cursor/orchestrator-ledger-lock-09a8` off `1d3406e7` (orchestrator prompt block, ledger lock, hook-failure file). Merged as PR #47. Does not take the capture-fidelity owner role.
 - **Programme branch (2026-09-06, history):** `capture-fidelity` (contains the complete `feat/literals-ledger` lineage; do NOT merge the two independently — the eventual release is ONE audited PR from the corrected descendant into remote `main`)
@@ -2449,3 +2449,19 @@ or untracked document state belongs in the release manifest by implication.
   - A journal row cut in half is still `LEDGER_TAMPERED` and needs the manual step in `docs/verify-ci.md`.
   - The new hooks were not tried on Windows or in a live Claude Code or Cursor session.
 - **Open reviewer questions:** From #86, still open: is "partly" right for the eval-immutability row in `AGENTS.md`? New: should 1.5.0 name the stricter `verify` results as a breaking change, or is the "Before you upgrade" section enough?
+
+### 2026-12-24 — Claude Code — release 1.5.0 prepared
+
+- **Branch:** `claude/release-1-5-0` off `main` `66dddda`. Version, `CHANGELOG.md` and this board. The owner approved publishing 1.5.0 as a GitHub release once a final check of the release finds no blocking fault. No PyPI upload.
+- **Merged since `c32717a`:** #106 (the changelog and board entry above), #95 `f020ce1` (only marked facts are shown as binding), #107 `19585cb` (marker lines stored as written), #108 `06a2597` (the brief is never empty), #109 `07f622d` (a checkpoint saves past a damaged ledger line), #110 `065f1c4` (recall searches every session), #111 `23a96d6` (the last word decides which facts are current), #112 `226a260` (withdrawals survive an upgrade that changes ids), #113 `fcfcad4` (every `Supersedes:` target is kept).
+- **Pre-release trial:** the code of #113 was installed in fresh repositories and used as a user would. It found one release-blocking fault, a `**Supersedes:**` line ignored without a word (#119), and smaller ones: #114 `0a407a0` (steps for parallel pull requests), #115 `f1d5b23` (first-use messages), #116 `e6897e7` (session readers name withdrawals), #117 `74b3621` (conventions block v7, with the owner's approval for `CLAUDE.md`), #118 `2cbdf68` (no rows about ctxpack's own gists), #119 `66dddda`.
+- **Second trial:** the code of #119 with this release commit, in the same four ways: fresh install, upgrade from 1.4.0, daily pull requests, and the changelog against the code. No release-blocking fault. Its missing or wrong notes are corrected in this commit. The faults left are minor or also in 1.4.0, with two exceptions. A hand-added row in `events.jsonl` can now retire a rule in the brief without a finding from verify. And while 1.4.0 and 1.5.0 share one ledger, either version's brief can list a withdrawn fact as current, and a CI job on 1.4.0 can report a false `SUPERSEDED_STILL_IN_CODE`. `docs/verify-ci.md` says both.
+- **Two risks of the entry above are closed:** old ids after an upgrade (#112), and "never exceed max. 5 workers", which is now stored whole (#107).
+- **Upgrade tried on a real private ledger:** a 9,000-turn session's ledger, written by `main` as of `22cbd99`, was saved again by the code of #113. All 457 current facts stayed current, and the only new one came from the new turns. No id changed in it, so this did not exercise #112.
+- **Tests:** full non-slow suite 6203 passed, 35 skipped, 57 deselected, 1 xfailed on `66dddda` plus this branch.
+- **Red on parent:** none, this changes no behaviour. The figures for each fix are in its pull request.
+- **Risks:**
+  - After `ctxpack retention` deleted an old session file, a withdrawn decision whose id changes on upgrade is current again until it is withdrawn by its new id. The brief names it.
+  - Two pull requests that both commit the ledger still conflict. The steps are documented, not automated.
+  - This repository's CTX Verify job runs the published 1.4.0 wheel until it is pinned to 1.5.0, in a separate pull request after publishing.
+- **Open reviewer questions:** the two at the end of the entry above.

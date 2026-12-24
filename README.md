@@ -1,6 +1,6 @@
 # CtxPack
 
-CtxPack packs a coding-agent transcript into a ledger you can commit, and packs domain corpora into a `.ctx` file. Package version 1.4.0 (`ctxpack/__init__.py` and `pyproject.toml`). This page states what the code does.
+CtxPack packs a coding-agent transcript into a ledger you can commit, and packs domain corpora into a `.ctx` file. Package version 1.5.0 (`ctxpack/__init__.py` and `pyproject.toml`). This page states what the code does.
 
 ## What CTX claims
 
@@ -12,7 +12,7 @@ No model call sits on the write path.
 
 `ctxpack/agent/transcript_parser.py` reads the transcript into facts. `ctxpack/agent/checkpoint.py` packs those facts and calls `serialize` in `ctxpack/core/serializer.py` for the ledger text. `ctxpack/agent/ledger.py` chooses the filenames and writes the bytes. `ledger.py` also calls `serialize_section` when it reads a section back. The compressor and the serializer use the standard library only.
 
-The same transcript produces the same ledger bytes when the header date is pinned. Pass `as_of`, or set `CTXPACK_AS_OF`. Without that pin, `ctxpack/core/packer/clock.py` uses today's date, so two packs on different days are not the same bytes. A checkpoint journal row includes a wall-clock timestamp, so that row is not part of the ledger byte identity.
+The same transcript produces the same ledger bytes when the header date is pinned. Pass `as_of`, or set `CTXPACK_AS_OF`. Without that pin, `ctxpack/core/packer/clock.py` uses today's date, so two packs on different days are not the same bytes. Without it, a checkpoint journal row also holds a wall-clock timestamp and a latency. With it, that row is the same each time too.
 
 CI job `replay-byte-pin` in `.github/workflows/ci.yml` runs `python -m ctxpack.benchmarks.replay` on `tests/fixtures/replay/synthetic-l1` and requires `out.json` to equal the committed `expected.json` byte for byte. The job runs on Ubuntu, macOS, and Windows.
 
@@ -70,7 +70,7 @@ cd your-repo
 ctxpack onboard
 ```
 
-`onboard` writes Claude Code hooks, an MCP server entry in `.mcp.json`, a conventions block in `CLAUDE.md`, and the ledger directory. Restart Claude Code and approve the hooks and the server. The process reads that config at startup, so a restart is required before anything fires. Add `--portable` to commit that config for teammates and cloud sessions ([details](docs/session-memory-onboarding.md#committed-config---portable)).
+`onboard` writes Claude Code hooks, an MCP server entry in `.mcp.json`, a conventions block in `CLAUDE.md`, an attestation block in `.github/pull_request_template.md` (`--no-pr-template` leaves it out), and the ledger directory. Restart Claude Code and approve the hooks and the server. The process reads that config at startup, so a restart is required before anything fires. Add `--portable` to commit that config for teammates and cloud sessions ([details](docs/session-memory-onboarding.md#committed-config---portable)).
 
 ```bash
 ctxpack session resume

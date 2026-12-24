@@ -43,7 +43,7 @@ cd your-repo
 python -m ctxpack.cli.main onboard
 ```
 
-This idempotently wires four things:
+This idempotently wires five things:
 
 1. **Hooks** into `.claude/settings.json` — PreCompact / SessionStart /
    SessionEnd / Stop run the checkpoint engine (fail-open: a broken
@@ -67,6 +67,8 @@ This idempotently wires four things:
    before grepping the transcript.
 4. **`.claude/ctx/` ledger dir** — commit it to git if you want the
    memory shared across machines and reviewable in PRs (recommended).
+5. **Attestation block** in `.github/pull_request_template.md`, which
+   `ctxpack verify` reads in a PR body. `--no-pr-template` leaves it out.
 
 Then **restart Claude Code in that repo** and approve the hooks + MCP
 server when prompted. This step is not optional: Claude Code snapshots
@@ -410,8 +412,8 @@ runs the instruments centrally.
   the repo resolved a stale/vendored ctxpack copy (a `ctxpack/` dir in
   the repo root shadows the installed package under `python -m`).
   Fix: re-run `ctxpack onboard` — hook commands now use `python -P`
-  (safe path), and hook invocations are fail-open (they can no longer
-  exit non-zero, so nothing can block compaction again).
+  (safe path), and a hook whose checkpoint fails still exits 0, so it
+  does not block compaction.
 - **Gist never appears at session start** → you didn't restart Claude
   Code after onboarding, or didn't approve the hooks (`/hooks` menu).
 - **`ctxpack session ...` says `no session ledger yet`** → no checkpoint
@@ -421,11 +423,11 @@ runs the instruments centrally.
 - **MCP tools missing** → check `.mcp.json` exists and the server was
   approved; the CLI twins work regardless.
 - **Something broke mid-session?** The hooks are fail-open by design —
-  they can never block or break your session. Worst case you lose a
+  a failed checkpoint does not block your session. Worst case you lose a
   checkpoint, never work.
 - **Uninstall** — run `ctxpack install-hooks --uninstall` to remove the
   ctxpack hooks from `.claude/settings.json`, then delete the `ctxpack` entry from `.mcp.json`, and the
-  marked block from `CLAUDE.md`. The ledger dir is yours to keep.
+  marked blocks from `CLAUDE.md` and `.github/pull_request_template.md`. The ledger dir is yours to keep.
   `.claude/ctx.ctxpack.lock` beside it is a one-byte lock file that checkpoints
   use. ctxpack 1.4.0 also left `.github.ctxpack.lock` in the
   repository root. Delete either only when no ctxpack command is running.
