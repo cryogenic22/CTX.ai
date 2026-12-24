@@ -1,0 +1,68 @@
+§CTX v1.0 L2 DOMAIN:session-first001
+COMPRESSED:2026-10-01 SOURCE_TOKENS:~83 CTX_TOKENS:~160 RATIO:~0.8x
+
+±ENTITY-CONSTRAINT-B2046B2E
+RULE:Constraint: never exceed max.
+STATED-TURN:0
+FACT-ID:395b31fb64fc4eec
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn0
+±ENTITY-DECISION-7F499778
+DECISION:### Decision: going with redis for the cache layer
+TURN:1
+FACT-ID:6aef1c5d7dbab8d6
+BASIS:inferred
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn1
+±ENTITY-FAILED-APPROACH-63AB8EF8
+NOTE:Decision: cap retries at 3 because more didn't work
+TURN:2
+FACT-ID:a24830cb461b2f3a
+BASIS:inferred
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn2
+±ENTITY-DECISION-473584EB
+DECISION:Decision: rate is approx.
+TURN:3
+FACT-ID:3e0d734a8c54e44c
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn3
+±ENTITY-DECISION-ECC3E083
+DECISION:Decision: log in plain JSON lines
+TURN:4
+FACT-ID:3e08c84433b67364
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn4
+±ENTITY-DECISION-E2AEC05F
+DECISION:Decision: keep approx.
+TURN:5
+FACT-ID:a146631c6319137e
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SRC:session:first001#turn5
+±ENTITY-DECISION-2644CFD3
+DECISION:Decision: allow 80 requests a minute
+TURN:6
+FACT-ID:005e25e5e3908e67
+BASIS:marker_stated
+STATUS:current
+EXTRACTOR:tp/1.6
+SOURCE-ROLE:assistant
+SUPERSEDES-FACT-ID:3e0d734a8c54e44c
+SUPERSEDES-REASON:the limit was raised
+SRC:session:first001#turn6

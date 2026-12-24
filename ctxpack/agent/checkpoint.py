@@ -42,7 +42,8 @@ from ..core.serializer import serialize
 from ..core.supersession_dag import edges_from_events
 from ..core.tokens import chars_to_budget_tokens, count_budget
 from .capture_config import CaptureConfig, load_capture_config
-from .fact_order import said_times
+from .fact_order import FactOrder, said_times
+from .fact_rename import renamed_facts
 from .filelock import ledger_lock
 from .journal_integrity import (
     JOURNAL, next_journal_link, recover_pending, set_aside, settle_views,
@@ -810,29 +811,82 @@ def _ledger_records(out_dir: str, skip_sid: str = "") -> list:
             ordered.append(sid)
     records: list[dict] = []
     for sid in ordered:
-        doc, diag = read_session_document(
-            paths.get(sid) or ledger_ctx_path(out_dir, sid))
-        if diag is not None or doc is None:
-            continue
-        for section in _sections(doc):
-            kind = _kind_of(section)
-            records.append({
-                "fact_id": (_kv(section, "FACT-ID") or "").lower(),
-                "kind": kind,
-                "text": _primary_value(section),
-                "turn": _turn_of(section),
-                "session": sid,
-                "basis": _kv(section, "BASIS"),
-                "supersedes": (_kv(section, "SUPERSEDES-FACT-ID") or "").lower(),
-                "supersedes_reason": _kv(section, "SUPERSEDES-REASON"),
-                "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
-                "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
-                "ambiguous": _kv(section, "ID-AMBIGUOUS"),
-                "scope": _kv(section, "SCOPE"),
-                "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
-                **said_at(partial(_kv, section)),
-            })
+        records.extend(_file_records(
+            paths.get(sid) or ledger_ctx_path(out_dir, sid), sid))
     return records
+
+
+def _file_records(path: str, sid: str) -> list:
+    """Section records of one session file. One that does not parse has none."""
+    doc, diag = read_session_document(path)
+    if diag is not None or doc is None:
+        return []
+    records: list[dict] = []
+    for section in _sections(doc):
+        kind = _kind_of(section)
+        records.append({
+            "fact_id": (_kv(section, "FACT-ID") or "").lower(),
+            "kind": kind,
+            "text": _primary_value(section),
+            "turn": _turn_of(section),
+            "session": sid,
+            "basis": _kv(section, "BASIS"),
+            "supersedes": (_kv(section, "SUPERSEDES-FACT-ID") or "").lower(),
+            "supersedes_reason": _kv(section, "SUPERSEDES-REASON"),
+            "retracts": (_kv(section, "RETRACTS-FACT-ID") or "").lower(),
+            "retract_reason": _kv(section, "REASON") if kind == "RETRACT" else "",
+            "ambiguous": _kv(section, "ID-AMBIGUOUS"),
+            "scope": _kv(section, "SCOPE"),
+            "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
+            **said_at(partial(_kv, section)),
+        })
+    return records
+
+
+def _renamed(out_dir: str, sid: str, parsed: ParsedTranscript) -> list:
+    """What this checkpoint calls by another id than the text it replaces (see
+    ``fact_rename``). Empty when every old id is still there."""
+    from .conflict_lint import _as_recorded
+
+    path = committed_paths(out_dir).get(sid, "")
+    own = records_from_entities(parsed.corpus.entities, session=sid)
+    kept = {"", *(row["fact_id"] for row in own)}
+    row = next((row for row in reversed(list(iter_checkpoint_rows(out_dir)))
+                if row.get("session") == parsed.session_id), None)
+    held = _file_records(path, sid) if path else []
+    sure = bool(held) and row is not None and _as_recorded(path, row.get("sha256"))
+    stated = {old["fact_id"] for old in held}
+    if sure and stated <= kept:
+        return []
+    order = FactOrder(out_dir)
+    # Without the text that the last checkpoint wrote, what outlasts it names
+    # the old ids. This checkpoint is about to replace those event rows.
+    lost = {} if sure else order.outlasting(sid, STAKES)
+    if stated.union(lost) <= kept:
+        return []
+    # A statement after the last turn is not read differently. It is gone.
+    before = [old for old in held if old["turn"] < parsed.last_turn]
+    lost = {fid: turn for fid, turn in lost.items() if turn < parsed.last_turn}
+    named = {old[key] for old in [*_ledger_records(out_dir, skip_sid=sid), *held, *own]
+             for key in ("supersedes", "retracts")}
+    named |= {row.get("fact_id") for row in order.events()
+              if row.get("event") in ("fact_superseded", "fact_retracted")}
+    # A line that names an older id names what that is now, too.
+    named |= {fid for old, (_sure, ids) in order.names(sid).items()
+              if old in named for fid in ids}
+    return renamed_facts(before, own, STAKES, named, sure=sure, lost=lost)
+
+
+def _date_restated(parsed: ParsedTranscript, order: FactOrder, sid: str) -> None:
+    """RESTATED-TURN for a fact that this session withdrew by an older id and
+    then stated again. The parser knows only the ids of its own version."""
+    by_id = {_field_value(entity, "FACT-ID"): entity
+             for entity in parsed.corpus.entities}
+    for (target, _by), (withdrawn, _ts) in sorted(parsed.withdrew.items()):
+        for fid, sessions in order.renamed(target)[0].items():
+            turn = parsed.said.get(fid, (0, ""))[0]
+            if sid in sessions and fid in by_id and turn > withdrawn:
+                _set_field(by_id[fid], "RESTATED-TURN", str(turn))
 
 
 def _entities_for_gist(entities, live_ids: frozenset) -> list:
@@ -943,6 +997,11 @@ def _write_checkpoint(
     pinned = pin is not None
     resolve_entities(corpus, supersede_by_recency=True)
     _apply_id_resolution(corpus.entities, _prior_fact_ids(out_dir))
+    sid = write_stem(out_dir, parsed.session_id or "")
+    renamed = _renamed(out_dir, sid, parsed)
+    order = FactOrder(out_dir, read=committed_paths(out_dir), session=sid,
+                      renamed=renamed)
+    _date_restated(parsed, order, sid)
     conflicts = detect_conflicts(corpus)
     corpus.warnings.extend(conflicts)
     if capture.unmarked and as_of is None:
@@ -954,7 +1013,6 @@ def _write_checkpoint(
     doc = compress(corpus, as_of=as_of)
     ledger_text = serialize(doc)
 
-    sid = write_stem(out_dir, parsed.session_id or "")
     # Read BEFORE this run's journal row is appended: turns already
     # covered by an earlier checkpoint of this same session.
     prev_turns = _last_checkpoint_turns(out_dir, parsed.session_id)
@@ -984,7 +1042,8 @@ def _write_checkpoint(
     try:
         from .conflict_lint import lint_decisions
         lint_rows = lint_decisions(corpus.entities, out_dir,
-                                   parsed.session_id, meta=lint_meta)
+                                   parsed.session_id, meta=lint_meta,
+                                   renamed=renamed)
     except Exception as exc:  # noqa: BLE001
         lint_rows = []
         lint_status = "error"
@@ -1006,14 +1065,19 @@ def _write_checkpoint(
     own = records_from_entities(corpus.entities, session=sid)
     live = ledger_live_set(
         out_dir, [*_ledger_records(out_dir, skip_sid=sid), *own],
-        session=sid, said=parsed.said, withdrew=parsed.withdrew)
+        session=sid, said=parsed.said, withdrew=parsed.withdrew,
+        renamed=renamed)
     applied = {(edge.base, edge.head) for edge in live.edges}
     ranks = rank.fold_events(
-        # A replacement that does not apply must not demote the fact.
-        [row for row in committed_events(out_dir, own={
-            "session": parsed.session_id, "sha256": sha, "prev": previous})
-         if applied.issuperset((edge.base, edge.head)
-                               for edge in edges_from_events([row]))],
+        # A replacement that does not apply must not demote the fact, and one
+        # that names an older id demotes what has the new one.
+        [{**row, "fact_id": name} if name else row
+         for row in committed_events(out_dir, own={
+             "session": parsed.session_id, "sha256": sha, "prev": previous})
+         for name in next((
+             [base for base in (edge.base, *sorted(order.renamed(edge.base)[0]))
+              if (base, edge.head) in applied]
+             for edge in edges_from_events([row])), [""])],
         policy=policy,
         project_root=parsed.stats.cwd or "")
 
@@ -1100,6 +1164,8 @@ def _write_checkpoint(
         # that are current (see fact_order). Only what is new since the
         # session's earlier rows.
         **({"said_times": times} if times else {}),
+        # Facts whose id is not the one of the last checkpoint (fact_rename).
+        **({"renamed": renamed} if renamed else {}),
         **({"lint_truncated": True} if lint_meta.get("truncated") else {}),
         **({"lint_error": lint_error} if lint_error else {}),
         **({"lint_ledgers_skipped": lint_meta["ledgers_skipped"]}

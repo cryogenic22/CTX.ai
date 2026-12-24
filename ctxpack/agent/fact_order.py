@@ -28,6 +28,7 @@ from typing import (
     Any, Container, Iterable, Mapping, NamedTuple, Optional, Sequence)
 
 from ..core.factid import fact_id
+from .fact_rename import Now, fold_renames
 
 Said = Mapping[Any, "tuple[int, str]"]  # turn and timestamp
 
@@ -105,10 +106,12 @@ class FactOrder:
 
     def __init__(self, ledger_dir: str = "", *, read: Container[str] = (),
                  session: str = "", said: Optional[Said] = None,
-                 withdrew: Optional[Said] = None) -> None:
+                 withdrew: Optional[Said] = None,
+                 renamed: Sequence[Mapping[str, Any]] = ()) -> None:
         """``read`` are the sessions whose text is in use. ``session`` is
         being checkpointed and is not in the journal yet: a first checkpoint
-        comes after every session there."""
+        comes after every session there. ``renamed`` is what its journal row
+        will say under that name."""
         from .conflict_lint import _when
         from .ledger import (
             committed_paths, iter_checkpoint_rows, journal_session_order)
@@ -121,6 +124,8 @@ class FactOrder:
         self._dir = ledger_dir
         self._damaged: list[int] = []
         self._session = session
+        self._new_names = renamed
+        self._now: Optional[dict[str, dict[str, Now]]] = None
         order = journal_session_order(ledger_dir) if ledger_dir else []
         if session and session not in order:
             order.append(session)
@@ -178,6 +183,57 @@ class FactOrder:
                 if isinstance(turn, int) and turn >= times.said.get(key, (0,))[0]:
                     times.said[key] = (turn, _when(item.get("ts")))
         return self._times[session]
+
+    def names(self, session: str) -> dict[str, Now]:
+        """What the journal says that the old ids of one session are now."""
+        return fold_renames(item for _index, row in self._rows.get(session, ())
+                            for item in _items(row, "renamed"))
+
+    def outlasting(self, session: str, kinds: Container[str]) -> dict[str, int]:
+        """The facts that ``session`` stated, each with a turn, by what
+        outlasts its file: its event rows, and the times in the journal where
+        an event row is lost. Not the old ids that the journal explains."""
+        names = self.names(session)
+        rows = [
+            *(item for _index, row in self._rows.get(session, ())
+              for item in _items(row, "said_times")
+              if "by" not in item and item.get("fact_id") not in names),
+            *(row for row in self.events()
+              if row["session"] == session and row.get("event") == "fact_asserted"
+              and isinstance(row.get("detail"), dict)
+              and str(row["detail"].get("kind")) in kinds)]
+        return {str(row.get("fact_id")): row["turn"] for row in rows
+                if isinstance(row.get("turn"), int)}
+
+    def renamed(self, target: str) -> tuple[
+            dict[str, set[str]], Optional[tuple[str, ...]]]:
+        """What the statements that had the id ``target`` are called now: each
+        new id with the sessions where it took the place of ``target``. Every
+        reader that looks up an id which a line names goes through here.
+
+        The second value is None, unless some session could not tell: then it
+        is the ids that may be meant there. A session whose text is not the one
+        its last row names, or whose last row may be lost, cannot tell either:
+        its journal rows prove nothing about a text."""
+        if self._now is None:
+            self._now = {stem: names for stem in self._rows
+                         if (names := self.names(stem))}
+            if self._new_names:
+                self._now[self._session] = fold_renames([
+                    *(item for _index, row in self._rows.get(self._session, ())
+                      for item in _items(row, "renamed")), *self._new_names])
+        found: dict[str, set[str]] = {}
+        unsure: Optional[set[str]] = None
+        for stem, names in self._now.items():
+            if target not in names:
+                continue
+            sure, ids = names[target]
+            times = self._of(stem)
+            if sure and not times.edited and not times.lost:
+                found.setdefault(ids[0], set()).add(stem)
+            else:
+                unsure = {*(unsure or ()), *ids}
+        return found, None if unsure is None else tuple(sorted(unsure))
 
     def events(self) -> list[dict]:
         """The rows of events.jsonl that count, each with the file name part of
@@ -256,18 +312,22 @@ class FactOrder:
                    ) and not any(index <= first for index in self._damaged)
 
     def last(self, target: str, by: str, at: tuple[str, int, int],
-             copy: Copy) -> Optional[bool]:
+             copy: Copy, named: str = "") -> Optional[bool]:
         """Was ``target`` withdrawn at ``at`` after ``copy`` was stated?
 
         ``at`` is the session, the turn, and the last turn it may have been.
-        ``by`` superseded it, or is "" for a retraction. None where the
-        ledger does not prove an order. In one message the withdrawal counts
-        as later."""
+        ``by`` superseded it, or is "" for a retraction. ``named`` is the older
+        id of ``target`` that the line gives, if it does: it speaks only of the
+        copies that had this id. None where the ledger does not prove an order.
+        In one message the withdrawal counts as later."""
         ours, theirs = self._of(at[0]), self._of(copy.session)
         if ours.lost or theirs.lost:
             return None
+        if named and copy.session not in self.renamed(named)[0].get(target, ()):
+            return None
         # An event row, all that is left of a deleted file, has the first turn.
-        turn, gone = ours.said.get((target, by or retraction_id(target)), (-1, None))
+        turn, gone = ours.said.get(
+            (named or target, by or retraction_id(named or target)), (-1, None))
         if at[0] == copy.session:
             if max(at[1], turn) >= max(copy.turn, copy.until):
                 return True

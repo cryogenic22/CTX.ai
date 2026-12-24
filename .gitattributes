@@ -28,3 +28,6 @@ tests/fixtures/unmarked/** text eol=lf
 
 # Step briefing fixture is byte-pinned.
 tests/fixtures/step_brief/** text eol=lf
+
+# A ledger that ctxpack 1.4.0 wrote. Its journal names the sha256 of each file.
+tests/fixtures/ledger_v140/** text eol=lf

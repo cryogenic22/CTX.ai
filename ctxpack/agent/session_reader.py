@@ -60,6 +60,7 @@ from .ledger import (
 )
 
 if TYPE_CHECKING:
+    from .fact_order import FactOrder
     from .live_set import LiveSet
 
 DEFAULT_LEDGER_DIR = ".claude/ctx"
@@ -215,7 +216,9 @@ def session_recall(
     With ``ledger_dir``, a section whose fact is no longer current ends with
     a line that says so, and ``note`` names what could not be read.
     """
-    id_names = fact_id_names(doc, section, query)
+    order = _names_of(ledger_dir)
+    id_names = fact_id_names(
+        doc, section, query, lambda fid: sorted(order.renamed(fid)[0]))
     if id_names is not None:
         if not id_names:
             return {
@@ -565,6 +568,27 @@ def _ledger_live(ledger_dir: str) -> "tuple[LiveSet, set[str]]":
             {row["path"] for row in diagnostics})
 
 
+def _names_of(ledger_dir: Optional[str]) -> "FactOrder":
+    """What an old fact id is called now, by the journal."""
+    from .fact_order import FactOrder
+
+    return FactOrder(ledger_dir or "", read=committed_paths(ledger_dir or ""))
+
+
+def _now_ids(order: "FactOrder", key: str) -> tuple[list[str], str]:
+    """The ids that took the place of the id ``key``, and a note on them."""
+    from .live_set import AmbiguousRef, ambiguous_line
+
+    old = key.strip().lower()
+    now, unsure = order.renamed(old)
+    note = (f"`{old}` is an old id. Read again, its statement is "
+            f"{', '.join(f'`{fid}`' for fid in sorted(now))}." if now else "")
+    if unsure is not None:
+        note = " ".join(filter(None, [
+            note, ambiguous_line(AmbiguousRef(old, unsure, renamed=True))[2:]]))
+    return sorted(now), note
+
+
 def _retired_lines(live: "LiveSet", fact_id: str) -> list[str]:
     """What withdrew a fact, or may have, for a reader of its section."""
     lines = [f"- **Superseded by**: {edge.head}"
@@ -659,13 +683,14 @@ _FORK_NOTE = ("An unresolved supersession fork touches this key — two or "
               "pick one.")
 
 
-def _why_matches(doc: CTXDocument,
-                 key: str) -> "tuple[list[dict[str, Any]], int, int]":
+def _why_matches(doc: CTXDocument, key: str, now: Iterable[str] = (),
+                 ) -> "tuple[list[dict[str, Any]], int, int]":
     """The single-doc match cascade behind ``why``: exact section name →
     field key (incl. SUPERSEDED-<KEY>) → exact field value → substring.
     Returns (matches, entities_searched, max_turn). No DAG annotation and
     no absence shaping — the callers add those, so single- and
-    cross-session ``why`` share one match semantics."""
+    cross-session ``why`` share one match semantics. ``now`` are the ids that
+    took the place of ``key``: the rows that hold them match too."""
     needle = key.strip().upper()
     needle_bare = needle[len("ENTITY-"):] if needle.startswith("ENTITY-") else needle
     needle_lower = key.strip().lower()
@@ -716,6 +741,11 @@ def _why_matches(doc: CTXDocument,
                     _hit(s, "value_exact",
                          {"key": c.key, "value": _scoped(c.value)})
                     break
+
+    for s in _sections(doc):
+        fid = _kv(s, "FACT-ID")
+        if fid and fid.lower() in now:
+            _hit(s, "value_exact", {"key": "FACT-ID", "value": fid})
 
     if not matches:
         for s in _sections(doc):
@@ -795,18 +825,20 @@ def session_why(doc: CTXDocument, sid: str, key: str,
     if not key or not key.strip():
         return {"session": sid, "key": key, "matches": [],
                 "error": "key is required"}
-    matches, searched, max_turn = _why_matches(doc, key)
+    now, renamed = _now_ids(_names_of(ledger_dir), key)
+    matches, searched, max_turn = _why_matches(doc, key, now)
     if not matches:
         # Spec v1.1 §7: asserted, auditable absence
         return {"session": sid, "key": key, "matches": [], "count": 0,
                 "found": False, "searched_entities": searched,
                 "as_of_turn": max_turn,
-                "note": _absent_in_session(sid, key)}
+                "note": " ".join(filter(None, (
+                    renamed, _absent_in_session(sid, key))))}
     note = _CHAIN_NOTE if any(m["superseded_chains"] for m in matches) else ""
     forked, caveat = _annotate_lifecycle(matches, ledger_dir)
     if forked and not note:
         note = _FORK_NOTE
-    note = " ".join(filter(None, (note, caveat)))
+    note = " ".join(filter(None, (renamed, note, caveat)))
     # TM-6: ONE annotation path for every `why` variant — single-session
     # scope must report the same trust surface as the cross-session
     # default (authority axes, ratification, journal degradation).
@@ -846,6 +878,7 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
             f"no checkpointed sessions in {ledger_dir}"
             + (f" matching session {session!r}" if session else ""))
 
+    now, renamed = _now_ids(_names_of(ledger_dir), key)
     collected: list[dict[str, Any]] = []
     searched = 0
     max_turn = 0
@@ -859,7 +892,7 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
             # missing (OSError), bad bytes (UnicodeDecodeError),
             # or structurally invalid (ParseError)
             continue
-        found, n, mt = _why_matches(doc, key)
+        found, n, mt = _why_matches(doc, key, now)
         for m in found:
             m["session"] = sid
             m["_recency"] = idx
@@ -871,9 +904,10 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
         return {"key": key, "matches": [], "count": 0, "found": False,
                 "sessions_searched": len(order),
                 "searched_entities": searched, "as_of_turn": max_turn,
-                "note": ("No banked fact matches this key in ANY session — "
-                         "asserted absence after searching the whole "
-                         "ledger, not an error. Answer 'not in memory'.")}
+                "note": renamed or (
+                    "No banked fact matches this key in ANY session — "
+                    "asserted absence after searching the whole "
+                    "ledger, not an error. Answer 'not in memory'.")}
 
     collected.sort(key=lambda m: (_MATCH_TIER.get(m["matched_on"], 9),
                                   -m["_recency"], m.get("turn", 0)))
@@ -886,7 +920,7 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
     forked, caveat = _annotate_lifecycle(matches, ledger_dir)
     if forked and not note:
         note = _FORK_NOTE
-    note = " ".join(filter(None, (note, caveat)))
+    note = " ".join(filter(None, (renamed, note, caveat)))
     journal = _annotate_authority(matches, ledger_dir)
     return {"key": key, "matches": matches, "found": True,
             **_ratification_journal_block(journal),
@@ -942,6 +976,10 @@ def _annotate_authority(matches: "list[dict[str, Any]]",
                    "quarantined": 0}
         raw_state = {}
     state: dict[str, str] = raw_state if isinstance(raw_state, dict) else {}
+    if state:  # an event may name the fact by an older id
+        order = _names_of(ledger_dir)
+        state = {**{fid: action for old, action in state.items()
+                    for fid in order.renamed(old)[0]}, **state}
     for m in matches:
         fields = {str(f.get("key", "")).upper(): str(f.get("value", ""))
                   for f in m.get("fields") or []}

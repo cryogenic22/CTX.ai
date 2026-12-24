@@ -483,17 +483,38 @@ retraction.
 - In every other case the order is not proven and the decision stays open. A
   resumed session that retracts a decision from a newer session is such a case
   when the transcript or an older ledger has no message times.
+- A decision has another id when a newer version reads its transcript to another
+  text or kind, for example with a secret masked. A line that names the old id
+  still applies: the checkpoint that changes the text records old id and new id
+  in its row of `checkpoints.jsonl` (`renamed`, ids only). Then the rules above
+  decide, for the copies in the sessions that made this change. A copy that was
+  never stored under the old id is not withdrawn.
+- That needs the previous session file, a statement at the same turn, and the
+  same text but for Markdown, a sentence that was cut off, or a masked secret.
+  Where more than one decision may be meant, or none, or where the session file
+  is not the one its last row names, nothing is guessed: the line does not apply
+  and the brief says so.
+- When that file is missing, for example after `ctxpack retention`, or cannot be
+  read, no text proves the match. The old ids then come from the session's rows
+  in `events.jsonl` and `checkpoints.jsonl`, and the brief names each one that a
+  line withdraws, with the new facts of the same turn. The decision stays open
+  until you withdraw it by its new id.
+- The id of a text that showed a secret, or of a text that is lost, is recorded
+  only when some line names it already. A line that names it later is not
+  followed, and nothing says so.
+- Until a newer version has checkpointed every session that states a decision, a
+  line with the new id does not reach a copy still stored under the old one.
 
-The same rule decides whether a `Supersedes:` line applies, and every reader
-of the ledger uses it: the brief, both gists, `session resume`, `session why`,
+The same rule decides whether a `Supersedes:` line applies, and every reader of
+the ledger uses it: the brief, both gists, `session resume`, `session why`,
 `session recall` and `ctxpack verify`. The conflict lint is stricter: it needs
 every session that holds the fact to end before the withdrawal, so a row can
 stay open against a constraint that the brief no longer lists. Where no order
 is proven, the fact stays current. The brief says so under "Supersession
-unresolved", and `session why` and `session recall` beside the fact. When two
-facts replaced each other and no order is proven, both stay current. The brief
-lists recent sessions first by their last checkpoint; that order plays no part
-here.
+unresolved", with the old ids that could not be followed, and `session why` and
+`session recall` beside the fact. When two facts replaced each other and no
+order is proven, both stay current. The brief lists recent sessions first by
+their last checkpoint; that order plays no part here.
 
 `session why` and `session recall` name the session files and rows that they
 could not read. `ctxpack verify` refuses a session file it cannot parse, and an

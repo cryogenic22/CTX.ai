@@ -8,7 +8,7 @@ comma-separated list of ids, without a new tool.
 from __future__ import annotations
 
 import re
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from ..core.model import CTXDocument, KeyValue, Section
 
@@ -52,15 +52,20 @@ def sections_for_fact_ids(doc: CTXDocument, ids: Sequence[str]) -> list[str]:
     return [name for _, name in found]
 
 
-def fact_id_names(doc: CTXDocument, section: str, query: str) -> Optional[list[str]]:
+def fact_id_names(
+    doc: CTXDocument, section: str, query: str,
+    renamed: Callable[[str], Sequence[str]] = lambda fid: (),
+) -> Optional[list[str]]:
     """Section names when the active recall key is a fact-id list.
 
     ``None`` means the key is an ordinary section name or query, and
     the caller keeps its previous path. An empty list means the key
-    was ids and none are in this document.
+    was ids and none are in this document. ``renamed`` gives the ids that took
+    the place of an older one.
     """
     active = section.strip() if section and section.strip() else (query or "")
     ids = split_fact_ids(active)
     if ids is None:
         return None
-    return sections_for_fact_ids(doc, ids)
+    return sections_for_fact_ids(doc, list(dict.fromkeys(
+        fid for old in ids for fid in (old, *renamed(old)))))
