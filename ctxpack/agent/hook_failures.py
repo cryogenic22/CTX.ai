@@ -5,7 +5,10 @@ Hooks stay fail-open. A failure also appends one JSON object to
 stable code and a bounded category. It does not carry exception text,
 a class name, or a filesystem path.
 
-``ctxpack status`` prints the recent rows.
+``ctxpack status`` prints the recent rows, then each ledger line that is
+damaged now, with its file and line number. ``ledger_damaged`` rows, one or
+more for each checkpoint until the damage is gone, are only counted there: in
+the list they would push the other failures out.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ HOOK_FAILURES = "hook-failures.jsonl"
 SCHEMA = "ctx-hook-failures/v1"
 STATUS_SCHEMA = "ctx-status/v1"
 DEFAULT_LIMIT = 20
+DAMAGED = "ledger_damaged"
 CODES = frozenset({
     "checkpoint_failed",
     "startup_read_failed",
@@ -30,6 +34,7 @@ CODES = frozenset({
     "hook_error",
     "ledger_lock_timeout",
     "ledger_tampered",
+    DAMAGED,
 })
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -86,7 +91,8 @@ def read_hook_failures(ledger_dir: str) -> list[dict[str, str]]:
     path = os.path.join(ledger_dir, HOOK_FAILURES)
     rows: list[dict[str, str]] = []
     try:
-        handle = open(path, encoding="utf-8", newline="\n")
+        # One bad byte must not blind the report that names bad bytes.
+        handle = open(path, encoding="utf-8", errors="replace", newline="\n")
     except OSError:
         return rows
     with handle:
@@ -100,24 +106,39 @@ def read_hook_failures(ledger_dir: str) -> list[dict[str, str]]:
 def status_payload(
     ledger_dir: str, *, limit: int = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    """Recent failures. ``limit`` is the tail of the file."""
+    """Recent failures, and present damage.
+
+    ``limit`` is the tail of the file without its ``ledger_damaged`` rows.
+    """
+    from .ledger_damage import ledger_damage
+
     rows = read_hook_failures(ledger_dir)
-    shown = rows[-limit:] if limit > 0 else []
+    failures = [row for row in rows if row["code"] != DAMAGED]
+    shown = failures[-limit:] if limit > 0 else []
     return {
         "hook_failures_shown": shown,
         "hook_failures_total": len(rows),
+        "ledger_damage": ledger_damage(ledger_dir),
+        "ledger_damaged_total": len(rows) - len(failures),
         "schema": STATUS_SCHEMA,
     }
 
 
 def format_status(payload: dict[str, Any]) -> str:
-    """Text report. One failure per line, file order."""
+    """Text report. One failure per line, file order, then the damage."""
+    from .ledger_damage import describe_damage
+
     lines = [f"hook-failures-total: {payload['hook_failures_total']}"]
     for row in payload["hook_failures_shown"]:
         lines.append(
             f"{row['event']} {row['code']} {row['category']} "
             f"session={row['session']}"
         )
+    if payload["ledger_damaged_total"]:
+        lines.append(
+            f"ledger-damaged-rows: {payload['ledger_damaged_total']} "
+            "(counted above, not listed; damage still in the ledger is named below)")
+    lines += map(describe_damage, payload["ledger_damage"])
     return "\n".join(lines) + "\n"
 
 

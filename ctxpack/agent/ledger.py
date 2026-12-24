@@ -23,7 +23,7 @@ import tempfile
 import time
 from typing import Callable, Collection, Iterable, Iterator, Optional
 
-from ..core.errors import IO_ERROR, ParseError, classify_exception
+from ..core.errors import IO_ERROR, ParseError, classify_exception, warn
 from ..core.model import CTXDocument, KeyValue, Section
 from ..core.rank import INVALID_ROWS, load_events
 from ..core.serializer import serialize_section
@@ -299,8 +299,13 @@ def uncommitted_rows(ledger_dir: str, lines: Iterable[str]) -> set[str]:
 
 
 def event_row(raw: str) -> dict:
-    """One line of events.jsonl, or ``{}`` when it is not a JSON object."""
+    """One line of events.jsonl, or ``{}`` when it is not a JSON object.
+
+    A line with bytes that are not UTF-8 is not one, even where the JSON around
+    them is whole: which fact it names, or why, would be a guess.
+    """
     try:
+        raw.encode("utf-8")  # Refuses what _read_text could not decode.
         row = json.loads(raw)
     except (ValueError, RecursionError):
         return {}
@@ -598,12 +603,13 @@ def rewrite_text(path: str, transform: Callable[[str], str]) -> None:
 
     ``current`` is the file text, or ``""`` when the file is missing.
     The read and the replace are one critical section. ``events.jsonl``
-    uses this so two checkpoints cannot drop each other's rows.
+    uses this so two checkpoints cannot drop each other's rows. Bytes that
+    are not UTF-8 come back as they were (see :func:`_read_text`).
     """
     directory = os.path.dirname(os.path.abspath(path)) or "."
     from .filelock import ledger_lock
     with ledger_lock(directory):
-        _replace_text(path, transform(_read_text(path)))
+        _replace_text(path, transform(_read_text(path)), errors="surrogateescape")
 
 
 def append_text(path: str, text: str, *, preserve_lf: bool = False) -> None:
@@ -635,9 +641,11 @@ def append_unlocked(path: str, text: str, *, preserve_lf: bool = False) -> None:
 
 
 def _read_text(path: str) -> str:
+    """Text for a rewrite. Bytes that are not UTF-8 survive the round trip."""
     if not os.path.isfile(path):
         return ""
-    with open(path, encoding="utf-8", newline="\n") as handle:
+    with open(path, encoding="utf-8", errors="surrogateescape",
+              newline="\n") as handle:
         return handle.read()
 
 
@@ -650,13 +658,14 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
-def _replace_text(path: str, text: str) -> None:
+def _replace_text(path: str, text: str, errors: str = "strict") -> None:
     """Replace ``path`` without taking the lock. Callers hold it."""
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".ctxpack-", suffix=".tmp", dir=directory)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", errors=errors,
+                       newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -718,11 +727,8 @@ def note_corrupt_ledger(path: str, exc: BaseException) -> dict[str, str]:
     else:
         reason = classify_exception(exc)
     name = os.path.basename(path) or path
-    print(
-        f"ctxpack: corrupt ledger {name} ({reason}) — skipped; "
-        f"other sessions remain readable",
-        file=sys.stderr,
-    )
+    warn(f"ctxpack: corrupt ledger {name} ({reason}) — skipped; "
+         f"other sessions remain readable")
     return {"kind": "corrupt_ledger", "path": name, "reason": reason}
 
 
@@ -733,8 +739,8 @@ def note_skipped(path: str, reason: str, rows: int = 0) -> dict[str, object]:
     """
     name = os.path.basename(path) or path
     what = f"{rows} row{'s' if rows != 1 else ''} of {name}" if rows else name
-    print(f"ctxpack: skipped {what} ({reason}); the rest of the ledger "
-          f"remains readable", file=sys.stderr)
+    warn(f"ctxpack: skipped {what} ({reason}); the rest of the ledger "
+         f"remains readable")
     return {"kind": "skipped", "path": name, "reason": reason, "rows": rows}
 
 

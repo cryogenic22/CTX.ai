@@ -53,7 +53,12 @@ commit. The sidecar lock file lives beside the directory
 Prints recent rows from `<ledger>/hook-failures.jsonl`. Exit 0.
 `--limit` is the tail of the file (default 20). `--format json` prints
 sorted keys. A missing ledger prints a total of 0 and a warning on
-stderr.
+stderr. After the rows it names each ledger line that is damaged now, with
+the file, the line number and what to do (`ledger_damage` in JSON).
+`ledger_damaged` rows are in the total and get a count of their own
+(`ledger_damaged_total` in JSON). They are not listed and do not use up
+`--limit`, because each checkpoint adds one for each file and reason until
+the damage is gone.
 
 ## Protocol
 
@@ -88,3 +93,32 @@ the session. The same failure appends one JSON object to
 `hook-failures.jsonl`. The row has `schema`, `event`, `code`,
 `category`, and `session`. It does not store exception text or a class
 name. `ctxpack status` prints those rows.
+
+A hook or checkpoint whose stderr pipe is closed loses its messages, not
+its work: the session is saved and the failure row is written.
+
+## A damaged ledger line
+
+A checkpoint reads past a line it cannot use and still saves the session.
+The line keeps its bytes. Each checkpoint names the file and the line on
+stderr and adds a `ledger_damaged` row to `hook-failures.jsonl`.
+
+- `events.jsonl`: a line that is not UTF-8 or not a JSON object is not used.
+  A retraction or supersession in it is not applied, and the message says so.
+  SessionStart and `ctxpack brief` still give the brief, without that line.
+  `ctxpack brief --strict` refuses, and so does `ctxpack verify` for a range
+  whose base commit has bytes that are not UTF-8 in this file
+  (`LEDGER_UNAVAILABLE` with `--ci`, exit 2 without). Both also refuse a
+  value too large for the JSON reader, and both read past a torn row.
+  `verify` takes its facts from the base, so it does not report such a line
+  in the change that adds it.
+- `checkpoints.jsonl`: the row still counts as damage. The next row's `prev`
+  covers the damaged bytes, so `verify` reports `LEDGER_TAMPERED` before and
+  after the checkpoint. Stopping instead would lose every later session.
+- A session file or `protected.json` that is not UTF-8 is not used. When the
+  damaged session file belongs to the session being saved, the checkpoint
+  names it and then replaces it with one packed from the transcript. Gists
+  are always written again, and damage in them is not reported.
+- `ctxpack.toml`: the checkpoint stops and names the line. Its `[capture]`
+  rules decide what must stay out of the ledger. A hook records
+  `checkpoint_failed`.

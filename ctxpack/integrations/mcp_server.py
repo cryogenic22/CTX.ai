@@ -1218,6 +1218,8 @@ def handle_checkpoint(arguments: dict[str, Any]) -> str:
         "lint_status": result.lint_status,
         "lint_comparisons": result.lint_comparisons,
         "lint_conflicts": result.lint_conflicts,
+        # stderr does not reach an MCP client
+        **({"ledger_damage": result.damage} if result.damage else {}),
     }, indent=2)
 
 

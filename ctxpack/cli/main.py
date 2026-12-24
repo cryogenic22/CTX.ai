@@ -22,7 +22,7 @@ import os
 import sys
 from typing import Any
 
-from ..core.errors import DiagnosticLevel, ParseError
+from ..core.errors import DiagnosticLevel, ParseError, warn
 from ..core.json_export import to_json
 from ..core.parser import parse
 from ..core.serializer import serialize
@@ -39,8 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return _run(args_list) or 0
         except BaseException as e:  # noqa: BLE001 — hooks must never fail the session
-            print(f"ctxpack hook error (fail-open, session unaffected): {e}",
-                  file=sys.stderr)
+            warn(f"ctxpack hook error (fail-open, session unaffected): {e}")
             try:
                 from ..agent.hook_failures import record_argv_failure
                 record_argv_failure(args_list, e)
@@ -1827,19 +1826,19 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                     transcript, out_dir,
                     capture=load_capture_config(ledger_root))
                 packed = True
-                print(f"ctxpack checkpoint: {result.entities} entities, "
-                      f"{result.turns} turns (+{result.turns_new} new), "
-                      f"lint {result.lint_status} "
-                      f"({result.lint_comparisons} comparisons) -> "
-                      f"{result.ctx_path}", file=sys.stderr)
+                warn(f"ctxpack checkpoint: {result.entities} entities, "
+                     f"{result.turns} turns (+{result.turns_new} new), "
+                     f"lint {result.lint_status} "
+                     f"({result.lint_comparisons} comparisons) -> "
+                     f"{result.ctx_path}")
             except Exception as e:  # noqa: BLE001 — hooks must not fail the session
                 # TM-14: hook stderr is a diagnostic channel the
                 # scanners never see — stable code + bounded category
                 # only, never the message payload or a class name a
                 # caller can mint (TC-17). The same bounded row is
                 # appended to hook-failures.jsonl.
-                print("ctxpack checkpoint failed: checkpoint_failed "
-                      f"({classify_exception(e)})", file=sys.stderr)
+                warn("ctxpack checkpoint failed: checkpoint_failed "
+                     f"({classify_exception(e)})")
                 from ..agent.hook_failures import record_hook_failure
                 record_hook_failure(
                     out_dir, event=str(args.event), code="checkpoint_failed",

@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Iterable, Optional, Sequence
 
+from ..core.errors import warn
 from ..core.packer.toml_parser import toml_parse
 
 # First-line prefixes whose whole turn is never mined.
@@ -163,8 +164,16 @@ def load_capture_config(directory: str = ".") -> CaptureConfig:
             break
     if not path:
         return default_capture_config()
-    with open(path, encoding="utf-8") as f:
-        data = toml_parse(f.read(), filename=path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = toml_parse(f.read(), filename=path)
+    except UnicodeDecodeError as exc:
+        line = exc.object.count(b"\n", 0, exc.start) + 1
+        warn(f"ctxpack: {name} line {line} is not valid UTF-8. Its [capture] rules "
+             "decide what stays out of the ledger, so no session is saved until "
+             "it can be read. Correct that line, then run `ctxpack checkpoint` "
+             "again.")
+        raise
     table = data.get("capture") if isinstance(data, dict) else None
     if not isinstance(table, dict):
         return default_capture_config()
