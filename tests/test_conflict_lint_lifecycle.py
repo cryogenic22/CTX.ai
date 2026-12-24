@@ -207,11 +207,21 @@ def test_supersedes_added_when_a_decision_is_stated_again(tmp_path):
 
 
 def test_reason_from_another_supersedes_line_clears_nothing(tmp_path):
-    """Forward guard: the parser keeps the first id and the first reason
-    it sees, so here the reason was given for a different fact."""
+    """Forward guard: each target keeps its own reason, so here the reason was
+    given for a different fact."""
+    rows, _ = _lint(tmp_path, RULE, (RUN,), (f"{WAIT}\nSupersedes: {D}",), (
+        f"{WAIT}\nSupersedes: {'ab' * 8} - cost reporting shipped",))
+    assert _state(rows) == {D: False}
+
+
+def test_second_supersedes_line_clears_the_constraint_it_names(tmp_path):
+    """Red on parent, which dropped the second line. The reason counts for the
+    constraint, and the row does not say that the decision left."""
     rows, _ = _lint(tmp_path, RULE, (RUN,), (f"{WAIT}\nSupersedes: {D}",), (
         f"{WAIT}\nSupersedes: {C} - cost reporting shipped",))
-    assert _state(rows) == {D: False}
+    assert _state(rows) == {D: True}
+    assert rows[0]["reason"] == (
+        f"constraint superseded by {D2}: cost reporting shipped")
 
 
 def test_first_of_two_later_facts_is_named(tmp_path):
@@ -554,12 +564,15 @@ UNPAIRED = [
 @pytest.mark.parametrize("turns", UNPAIRED)
 def test_reason_given_for_another_id_clears_nothing_later(tmp_path, turns):
     """Red on the first version of this rule: the next session read the
-    stored pair and took the reason as given for the rule."""
+    stored pair and took the reason as given for the rule. Each target now has
+    its own reason, so the pairs are right and the rule has none."""
     _bank(tmp_path, A, RULE)
     _, journal = _bank(tmp_path, B, *turns)
-    assert "retirements" not in journal
+    assert [item["target"] for item in journal["retirements"]] == [OTHER]
     ledger = next((tmp_path / "ctx").glob("session-bbbb2222*.ctx"))
-    assert "dublin" not in ledger.read_text(encoding="utf-8")
+    text = ledger.read_text(encoding="utf-8")
+    assert "SUPERSEDES-REASON:" not in text
+    assert "SUPERSEDES-REASON-2:dublin closing" in text
     rows, _ = _bank(tmp_path, X, (RUN,))
     assert [r["detail"]["resolved"] for r in rows] == [False]
 

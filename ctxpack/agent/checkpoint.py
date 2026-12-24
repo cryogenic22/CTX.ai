@@ -87,6 +87,8 @@ from .live_set import (
     iter_fact_ids,
     ledger_live_set,
     live_set_from_records,
+    named_targets,
+    numbered,
     records_from_entities,
     render_live_preamble,
     resolve_supersedes_target,
@@ -438,8 +440,8 @@ def build_gist(parsed: ParsedTranscript,
         more = ", ..." if len(dropped) > _GIST_CONFLICT_CAP else ""
         header += ["", f"_{len(dropped)} `Supersedes:` target(s) NOT recorded "
                        f"({ids}{more}): each "
-                       "Decision or Constraint takes one target, stated after "
-                       "it in the same message. Restate each one._"]
+                       "line must come after its Decision or Constraint in "
+                       "the same message. Restate each one._"]
 
     cut = parsed.stats.number_cut
     if cut:
@@ -637,13 +639,15 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
                    key=f.key[len("SUPERSEDED-"):], chain=str(f.value)[:300])
         # Declared decision override (Supersedes: <fact_id> — reason):
         # a fact-level supersession event — rank folds demote the target
-        sup_target = _field(entity, "SUPERSEDES-FACT-ID")
-        if sup_target:
-            ev("fact_superseded", fact_id=sup_target, turn=turn,
-               by=fid, reason=_field(entity, "SUPERSEDES-REASON")[:200])
-        amb = _field(entity, "ID-AMBIGUOUS")
-        if amb:
-            token, _, rest = amb.partition("\t")
+        get = partial(_field, entity)
+        suffixes = numbered(get, "SUPERSEDES-FACT-ID")
+        for suffix in suffixes:
+            ev("fact_superseded", fact_id=get(f"SUPERSEDES-FACT-ID{suffix}"),
+               turn=(int(get(f"SUPERSEDES-TURN{suffix}"))
+                     if len(suffixes) > 1 else turn),
+               by=fid, reason=get(f"SUPERSEDES-REASON{suffix}")[:200])
+        for suffix in numbered(get, "ID-AMBIGUOUS"):
+            token, _, rest = get(f"ID-AMBIGUOUS{suffix}").partition("\t")
             ev("fact_supersede_ambiguous", fact_id=token or None,
                turn=turn, matches=rest)
 
@@ -740,12 +744,21 @@ def _drop_field(entity, key: str) -> None:
     entity.fields = [f for f in entity.fields if str(f.key).upper() != want]
 
 
+def _renumber(entity, keys, number: int) -> None:
+    """Give the fields of one Supersedes target its number."""
+    for field in entity.fields:
+        if field.key in keys:
+            stem = re.sub(r"-\d+$", "", field.key)
+            field.key = stem if number == 1 else f"{stem}-{number}"
+
+
 def _apply_id_resolution(entities, extra_ids) -> None:
     """Exact-literal Supersedes/Retracted resolution against known ids.
 
     An ambiguous mixed-ledger match clears the edge and stamps
     ``ID-AMBIGUOUS`` so the gist can flag it. A well-formed unmatched
-    id is kept: the target may live in a ledger this pass did not see.
+    id is kept: the target may live in a ledger this pass did not see. The
+    targets that stay are numbered without a gap.
     """
     known: set[str] = set()
     for item in extra_ids:
@@ -757,30 +770,36 @@ def _apply_id_resolution(entities, extra_ids) -> None:
         if fid:
             known.add(fid)
     for entity in entities:
-        for src_key, reason_key in (
-            ("SUPERSEDES-FACT-ID", "SUPERSEDES-REASON"),
-            ("RETRACTS-FACT-ID", "REASON"),
+        get = partial(_field_value, entity)
+        suffixes = numbered(get, "SUPERSEDES-FACT-ID")
+        kept = 0
+        for src_key, companions in (
+            *((f"SUPERSEDES-FACT-ID{suffix}",
+               [f"SUPERSEDES-REASON{suffix}",
+                *([f"SUPERSEDES-TURN{suffix}"] if len(suffixes) > 1 else [])])
+              for suffix in suffixes),
+            ("RETRACTS-FACT-ID", []),
         ):
-            raw = _field_value(entity, src_key)
+            raw = get(src_key)
             if not raw:
                 continue
             result = resolve_supersedes_target(raw, known)
             status = result["status"]
-            if status == "ambiguous":
-                _drop_field(entity, src_key)
-                if reason_key == "SUPERSEDES-REASON":
-                    _drop_field(entity, reason_key)
-                matches = ",".join(result["matches"])
-                _set_field(entity, "ID-AMBIGUOUS",
-                           f"{result['token']}\t{matches}")
-            elif status == "invalid":
-                _drop_field(entity, src_key)
-                if reason_key == "SUPERSEDES-REASON":
-                    _drop_field(entity, reason_key)
-            else:
-                token = result["token"]
-                if _field_value(entity, src_key) != token:
-                    _set_field(entity, src_key, token)
+            if status in ("ambiguous", "invalid"):
+                for key in (src_key, *companions):
+                    _drop_field(entity, key)
+                if status == "ambiguous":
+                    matches = ",".join(result["matches"])
+                    held = len(numbered(get, "ID-AMBIGUOUS"))
+                    _set_field(entity, "ID-AMBIGUOUS" + (
+                        f"-{held + 1}" if held else ""),
+                        f"{result['token']}\t{matches}")
+                continue
+            if raw != result["token"]:
+                _set_field(entity, src_key, result["token"])
+            if companions:
+                kept += 1
+                _renumber(entity, (src_key, *companions), kept)
 
 
 _LIVE_KINDS = frozenset({"DECISION", "CONSTRAINT", "FAILED-APPROACH"})
@@ -867,9 +886,9 @@ def _renamed(out_dir: str, sid: str, parsed: ParsedTranscript) -> list:
     # A statement after the last turn is not read differently. It is gone.
     before = [old for old in held if old["turn"] < parsed.last_turn]
     lost = {fid: turn for fid, turn in lost.items() if turn < parsed.last_turn}
-    named = {old[key] for old in [*_ledger_records(out_dir, skip_sid=sid), *held, *own]
-             for key in ("supersedes", "retracts")}
-    named |= {row.get("fact_id") for row in order.events()
+    named = {target for old in [*_ledger_records(out_dir, skip_sid=sid), *held, *own]
+             for target in named_targets(old)}
+    named |= {str(row.get("fact_id")) for row in order.events()
               if row.get("event") in ("fact_superseded", "fact_retracted")}
     # A line that names an older id names what that is now, too.
     named |= {fid for old, (_sure, ids) in order.names(sid).items()

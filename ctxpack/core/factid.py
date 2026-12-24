@@ -53,7 +53,9 @@ _EDGE_PUNCT = " \t\r\n.,:;!?\"'`*_-—"
 # for sentences that were cut and for heading markers, which lose their
 # hashes. Whole sentences extracted before keep their ids. RESTATED-TURN and
 # SUPERSEDES-TURN are stored only when a session states a fact again after it
-# withdrew it, or declares an override on a turn other than the row's own.
+# withdrew it, or declares an override on a turn other than the row's own. A
+# row with several Supersedes targets stores each after the first under
+# numbered keys (SUPERSEDES-FACT-ID-2, -REASON-2) and the turn of all of them.
 EXTRACTOR_VERSION = "tp/1.7"
 
 # rank = fold(events, policy); v0 is today's behavior — static

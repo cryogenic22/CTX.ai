@@ -78,16 +78,21 @@ from datetime import datetime
 from functools import partial
 from typing import Callable, Mapping, Optional, Sequence
 
-from .live_set import ROLE_TURN_RE, resolve_supersedes_target
+from .live_set import ROLE_TURN_RE, numbered, resolve_supersedes_target
 from .transcript_parser import decision_marker
 
 NGRAM_WORDS = 5
 MIN_PHRASE_CHARS = 18
 MAX_ROWS = 24  # sanity bound; the gist renders fewer
 
-# (id, reason) field pairs that retire an earlier fact, and the verb
-_LIFECYCLE_KEYS = (("SUPERSEDES-FACT-ID", "SUPERSEDES-REASON", "superseded"),
-                   ("RETRACTS-FACT-ID", "REASON", "retracted"))
+
+def _lifecycle_keys(get) -> "list[tuple[str, str, str]]":
+    """The (id, reason) field pairs of a row that retire an earlier fact, and
+    the verb."""
+    return [*((f"SUPERSEDES-FACT-ID{suffix}", f"SUPERSEDES-REASON{suffix}",
+               "superseded") for suffix in numbered(get, "SUPERSEDES-FACT-ID")),
+            ("RETRACTS-FACT-ID", "REASON", "retracted")]
+
 
 _TOKEN_RE = re.compile(r"[a-z0-9$%.]+")
 
@@ -210,8 +215,9 @@ class _Lifecycle:
         # Whatever this fact may retire, reason or not: enough to doubt a
         # retirement, never enough to make one. Widths are compared on 16
         # hex because a doubt needs no exact match.
-        targets = [get(id_key) for id_key, _, _ in _LIFECYCLE_KEYS]
-        targets += get("ID-AMBIGUOUS").replace("\t", ",").split(",")
+        targets = [get(id_key) for id_key, _, _ in _lifecycle_keys(get)]
+        for suffix in numbered(get, "ID-AMBIGUOUS"):
+            targets += get(f"ID-AMBIGUOUS{suffix}").replace("\t", ",").split(",")
         for target in filter(None, targets):
             for name in (target.lower(), *self.renamed(target.lower())):
                 self.undone.setdefault(name[:16], set()).add(fid)
@@ -224,7 +230,7 @@ class _Lifecycle:
 
     def retire(self, get, at: tuple, target: str) -> None:
         """Record that the fact ``get`` reads retired ``target``."""
-        for id_key, reason_key, verb in _LIFECYCLE_KEYS:
+        for id_key, reason_key, verb in _lifecycle_keys(get):
             reason = get(reason_key).strip()
             if (get(id_key).lower() == target and reason
                     and not get("ID-AMBIGUOUS")):
@@ -462,7 +468,7 @@ def lint_decisions(corpus_entities, out_dir: str,
     for e in corpus_entities:
         get = partial(_field, e)
         life.note(get, current, e.sources[0].turn if e.sources else -1)
-        for id_key, reason_key, _ in _LIFECYCLE_KEYS:
+        for id_key, reason_key, _ in _lifecycle_keys(get):
             # The reason's source dates the retirement: a Supersedes line
             # can follow a decision that is stated again.
             source = next((f.source for f in e.fields if f.key == reason_key
@@ -508,8 +514,9 @@ def lint_decisions(corpus_entities, out_dir: str,
         d_fid = _field(e, "FACT-ID")
         d_turn = e.sources[0].turn if e.sources else -1
         d_tokens = _tokens(value)
-        sup_target = _field(e, "SUPERSEDES-FACT-ID")
-        sup_reason = _field(e, "SUPERSEDES-REASON")
+        overrides = [(_field(e, id_key), reason)
+                     for id_key, reason_key, verb in _lifecycle_keys(partial(_field, e))
+                     if verb == "superseded" and (reason := _field(e, reason_key))]
         d_retired = life.retired(d_fid) if d_fid else ""
         marked_ids = {row[0] for row in constraints if row[0] and not row[4]
                       and (row[3] is None or row[3] < d_turn)}
@@ -533,7 +540,9 @@ def lint_decisions(corpus_entities, out_dir: str,
             if ignore is not None and ignore(value, c_text):
                 continue
             seen.add(key)
-            resolved = bool(sup_reason) and life.names(sup_target, c_fid)
+            sup_reason = next((reason for target, reason in overrides
+                               if life.names(target, c_fid)), "")
+            resolved = bool(sup_reason)
             c_retired = life.retired(c_fid) if c_fid else ""
             lifecycle = "" if resolved else (
                 f"decision {d_retired}" if d_retired
@@ -561,7 +570,8 @@ def lint_decisions(corpus_entities, out_dir: str,
             seen.add(key)
             # protected subjects need not map to a fact — any explicit
             # Supersedes override WITH a reason resolves the row
-            resolved = bool(sup_reason)
+            resolved = bool(overrides)
+            sup_reason = overrides[0][1] if overrides else ""
             lifecycle = (f"decision {d_retired}"
                          if d_retired and not resolved else "")
             resolved_by_lifecycle += bool(lifecycle)

@@ -46,7 +46,7 @@ from .capture_config import (
     strip_blocks,
 )
 from .fact_order import retraction_id
-from .live_set import is_unmarked
+from .live_set import is_unmarked, numbered
 from .marker_bind import (
     MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN,
     paths_tokens, scope_token,
@@ -1138,7 +1138,8 @@ def parse_transcript(
     # (withdrawn id, id that did it) → the last such line.
     said: dict[str, tuple[int, str]] = {}
     withdrew: dict[tuple[str, str], tuple[int, str]] = {}
-    override_turns: dict[str, int] = {}  # name → turn of its last Supersedes
+    # name and key suffix of a target → turn of its last Supersedes line
+    override_turns: dict[tuple[str, str], int] = {}
 
     def _add(name: str, fields: dict[str, str], *, turn: int, ts: str,
              salience: float, update: bool = False,
@@ -1474,34 +1475,35 @@ def parse_transcript(
                             # binds to the decision or constraint it
                             # follows in the SAME text block; a malformed
                             # payload is ignored (fail-closed). 16-hex and
-                            # 64-hex only. One target per fact: a second
-                            # target, or an id with nothing to bind to, is
+                            # 64-hex only. An id with nothing to bind to is
                             # kept so the gist can say it was dropped.
                             parsed_id = _marker_payload(
                                 sentence, _SUPERSEDES_MARKER_RE)
                             if parsed_id:
                                 token, reason = parsed_id
-                                _attach(override_name,
-                                        "supersedes_fact_id", token,
-                                        turn=turn, ts=ts)
                                 bound = entities_by_name.get(override_name)
-                                if bound is None or not any(
-                                        f.key == "SUPERSEDES-FACT-ID"
-                                        and f.value == token
-                                        for f in bound.fields):
+                                if bound is None:
                                     stats.supersedes_dropped.append(token)
                                     continue
+                                # Each target has its own numbered keys, so
+                                # an older reader still finds the first one.
+                                held = {f.key: f.value for f in bound.fields}
+                                suffixes = numbered(
+                                    lambda key: held.get(key, ""),
+                                    "SUPERSEDES-FACT-ID")
+                                suffix = next(
+                                    (s for s in suffixes if held[
+                                        f"SUPERSEDES-FACT-ID{s}"] == token),
+                                    f"-{len(suffixes) + 1}" if suffixes else "")
+                                _attach(override_name,
+                                        f"supersedes_fact_id{suffix}", token,
+                                        turn=turn, ts=ts)
                                 withdrawn_here.add(token)
-                                override_turns[override_name] = turn
-                                withdrew[token, next(
-                                    f.value for f in bound.fields
-                                    if f.key == "FACT-ID")] = (turn, ts)
-                                # The first id wins, so a reason given
-                                # for another id must not be stored.
-                                if reason:
-                                    _attach(override_name,
-                                            "supersedes_reason", reason,
-                                            turn=turn, ts=ts)
+                                override_turns[override_name, suffix] = turn
+                                withdrew[token, held["FACT-ID"]] = (turn, ts)
+                                _attach(override_name,
+                                        f"supersedes_reason{suffix}", reason,
+                                        turn=turn, ts=ts)
                             continue
                         if _RETRACT_MARKER_RE.match(prose):
                             parsed_id = _marker_payload(
@@ -1698,15 +1700,17 @@ def parse_transcript(
                                   "turn": str(turn)},
                                  turn=turn, ts=ts, salience=1.0)
 
-    # A Supersedes line that did not come with the row's own turn.
-    for name, turn in override_turns.items():
+    # A Supersedes line that did not come with the row's own turn, and each
+    # one of a row that has several.
+    for (name, suffix), turn in override_turns.items():
         entity = entities_by_name[name]
-        if turn != entity.sources[0].turn:
-            _set_turn(entity, "SUPERSEDES-TURN", turn, entity.sources[0].timestamp)
+        if turn != entity.sources[0].turn or (name, "-2") in override_turns:
+            _set_turn(entity, f"SUPERSEDES-TURN{suffix}", turn,
+                      entity.sources[0].timestamp)
 
     # An override restated where it could bind is no longer lost.
     recorded = {f.value[:16] for e in corpus.entities
-                for f in e.fields if f.key == "SUPERSEDES-FACT-ID"}
+                for f in e.fields if f.key.startswith("SUPERSEDES-FACT-ID")}
     stats.supersedes_dropped = [
         token for token in dict.fromkeys(stats.supersedes_dropped)
         if token[:16] not in recorded]

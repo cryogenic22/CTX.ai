@@ -38,6 +38,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, replace
 from functools import partial
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -132,7 +133,7 @@ _ID_TOKEN = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{16}")
 _SUPERSEDES_PAYLOAD = re.compile(
     r"\s*[`']?([0-9a-fA-F]{64}|[0-9a-fA-F]{16})\b[`']?\s*(?:[—–\-:,]\s*)?(.*)")
 _SUPERSEDES_FIELD = re.compile(
-    r"(?im)^SUPERSEDES-FACT-ID:[ \t]*([0-9a-fA-F]{64}|[0-9a-fA-F]{16})[ \t]*$")
+    r"(?im)^SUPERSEDES-FACT-ID(?:-\d+)?:[ \t]*([0-9a-fA-F]{64}|[0-9a-fA-F]{16})[ \t]*$")
 _DEFAULT_SHA = (
     re.compile(
         r"(?im)^[ \t>*_-]*(?:verified-sha|attested-sha|head-sha)"
@@ -1813,15 +1814,16 @@ def _conflicts(
         return []
     entities = []
     locations: dict[str, str] = {}
-    for index, (text, location, fact_id, sup_id, sup_reason) in enumerate(decisions):
+    for index, (text, location, fact_id, overrides) in enumerate(decisions):
         entities.append(_Entity(
             name=f"DECISION-{index:04d}",
             fields=[
                 _Field("DECISION", text),
                 _Field("BASIS", "marker_stated"),
                 _Field("FACT-ID", fact_id),
-                _Field("SUPERSEDES-FACT-ID", sup_id),
-                _Field("SUPERSEDES-REASON", sup_reason),
+                *(_Field(f"SUPERSEDES-{key}{'-' + str(at) if at > 1 else ''}", value)
+                  for at, override in enumerate(overrides, 1)
+                  for key, value in zip(("FACT-ID", "REASON"), override)),
             ],
             # Text order says nothing about time, so no turn: one decision
             # here must never clear another as "later".
@@ -1937,8 +1939,8 @@ def _decision_rows(
     changed: Sequence[str],
     repo: Path,
     ledger: Path,
-) -> list[tuple[str, str, str, str, str]]:
-    """(marker line, location, fact id, supersedes id, supersedes reason)."""
+) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """(marker line, location, fact id, and id and reason of each override)."""
     grouped: dict[str, list[_Marked]] = {}
     order: list[str] = []
     for mark in marked:
@@ -1946,19 +1948,19 @@ def _decision_rows(
             grouped[mark.location] = []
             order.append(mark.location)
         grouped[mark.location].append(mark)
-    raw: list[tuple[str, str, str, str]] = []
+    raw: list[tuple[str, str, list[tuple[str, str]]]] = []
     for location in order:
         lines = grouped[location]
         for index, mark in enumerate(lines):
             if mark.kind != "decision":
                 continue
-            sup_id, sup_reason = "", ""
-            if index + 1 < len(lines) and lines[index + 1].kind == "supersedes":
-                sup_id, sup_reason = _split_supersedes(lines[index + 1].payload)
-            raw.append((_decision_line(mark), location, sup_id, sup_reason))
-    declared: dict[str, tuple[str, str]] = {}
-    for line, _location, sup_id, sup_reason in raw:
-        declared.setdefault(_statement(line), (sup_id, sup_reason))
+            overrides = [_split_supersedes(after.payload) for after in takewhile(
+                lambda after: after.kind == "supersedes", lines[index + 1:])]
+            raw.append((_decision_line(mark), location,
+                        [override for override in overrides if override[0]]))
+    declared: dict[str, list[tuple[str, str]]] = {}
+    for line, _location, overrides in raw:
+        declared.setdefault(_statement(line), overrides)
     for fact in facts:
         if fact.kind != "DECISION" or fact.superseded or fact.unmarked:
             continue
@@ -1976,15 +1978,15 @@ def _decision_rows(
         # An override declared beside the same decision in a commit or the PR
         # body covers the ledger's copy, also when only one of them is bold.
         raw.append((" ".join(text.split()), fact.source,
-                    *declared.get(_statement(text), ("", ""))))
-    dedup: dict[str, tuple[str, str, str, str]] = {}
-    for line, location, sup_id, sup_reason in raw:
-        dedup.setdefault(_payload(line), (line, location, sup_id, sup_reason))
-    rows: list[tuple[str, str, str, str, str]] = []
+                    declared.get(_statement(text), [])))
+    dedup: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    for line, location, overrides in raw:
+        dedup.setdefault(_payload(line), (line, location, overrides))
+    rows: list[tuple[str, str, str, list[tuple[str, str]]]] = []
     for key in sorted(dedup):
-        line, location, sup_id, sup_reason = dedup[key]
+        line, location, overrides = dedup[key]
         fact_id = _decision_fact_id(key, facts)
-        rows.append((line, location, fact_id, sup_id, sup_reason))
+        rows.append((line, location, fact_id, overrides))
     return rows
 
 
