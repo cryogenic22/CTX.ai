@@ -231,6 +231,8 @@ class VerifyReport:
     dropped: int
     contract_source: str | None = None
     coverage: tuple[CoverageRow, ...] = ()
+    #: Every finding that makes ``exit_code`` 1, including any that were dropped.
+    blockers: tuple[Finding, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -679,10 +681,12 @@ def _pack(
     effective = _effective_blocking(
         blocking, ordered, pr_body, head, milestone=milestone,
         implicit=implicit, ratified=ratified)
-    exit_code = int(any(
-        row.code in effective and not (
-            row.code == "ONE_WAY_PATH_TOUCHED" and row.location in implicit and ratified
-        ) for row in ordered))
+    # An acknowledged row never decides the verdict: its code stays in
+    # ``effective`` only when another one-way row still blocks.
+    blockers = tuple(
+        row for row in ordered
+        if row.code in effective and row.severity != "acknowledged" and not (
+            row.code == "ONE_WAY_PATH_TOUCHED" and row.location in implicit and ratified))
     dropped = max(0, len(ordered) - max_findings)
     return VerifyReport(
         range_spec=range_spec,
@@ -690,11 +694,12 @@ def _pack(
         head=head,
         findings=tuple(ordered[:max_findings]),
         blocking=effective,
-        exit_code=exit_code,
+        exit_code=int(bool(blockers)),
         contract=loaded.name if loaded is not None else None,
         dropped=dropped,
         contract_source=contract_source,
         coverage=coverage,
+        blockers=blockers,
     )
 
 
@@ -868,7 +873,12 @@ def render_markdown(report: VerifyReport) -> str:
 
 
 def run_cli(args: argparse.Namespace) -> int:
-    """CLI entry. Returns 0, 1 (blocking finding), or 2 (cannot verify)."""
+    """CLI entry. Returns 0, 1 (blocking finding), or 2 (cannot verify).
+
+    ``--report-only`` returns 0 in place of 1. It never replaces 2.
+    """
+    from .verify_report_only import REPORTED_EXIT_CODE, gap_notes, render
+
     try:
         pr_text = None
         pr_label = "pr-body"
@@ -897,12 +907,21 @@ def run_cli(args: argparse.Namespace) -> int:
             ci=bool(getattr(args, "ci", False)),
             local_uncommitted=bool(getattr(args, "local_uncommitted", False)),
             evidence_json=getattr(args, "evidence_json", None),
-            coverage=bool(getattr(args, "coverage", False)),
+            coverage=True,
         )
-        text = render_markdown(report) if args.format == "md" else render_json(report)
+        report_only = bool(getattr(args, "report_only", False))
+        notes = gap_notes(report, bool(getattr(args, "contract", None)))
+        if report_only:
+            text = render(report, notes, args.format)
+        else:
+            for note in notes:
+                sys.stderr.write(f"ctxpack verify: note: {note['message']}\n")
+            if not getattr(args, "coverage", False):
+                report = replace(report, coverage=())
+            text = render_markdown(report) if args.format == "md" else render_json(report)
         sys.stdout.buffer.write(text.encode("utf-8"))
         _record_findings(args, report)
-        return report.exit_code
+        return REPORTED_EXIT_CODE if report_only else report.exit_code
     except (VerifyError, ContractError, OSError, UnicodeError) as exc:
         sys.stderr.write(f"ctxpack verify: {exc}\n")
         return 2
