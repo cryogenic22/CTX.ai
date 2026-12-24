@@ -92,8 +92,10 @@ Decision: use exponential backoff with base 750ms because the vendor limit is 40
 State an operating rule the same way:
 
 ```text
-Constraint: eval results are immutable. Write new versioned files.
+Constraint: write each eval result to a new versioned file, never over an old one.
 ```
+
+Keep each to one sentence. Only the first sentence after the marker is stored.
 
 `ctxpack session stats` reads counters the checkpoint computes from the transcript. `raw_fallback_rate` counts how often a recall attempt used the raw transcript. The field is a usage counter. It is not a recall result.
 

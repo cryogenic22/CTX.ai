@@ -9,8 +9,19 @@ them, run one command:
 ctxpack verify --report-only --range origin/main..HEAD --format md
 ```
 
-In GitHub Actions, on `pull_request`, with ctxpack installed and the
-checkout made with `fetch-depth: 0`:
+In GitHub Actions, run it on `pull_request` and name the event types:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+```
+
+GitHub's default types leave out `edited`. Verify reads the pull request
+description, and lines such as `verified-sha:` and `one-way-ack:` are often
+added after the push. Without `edited` they are not checked until the next push.
+
+The step, with ctxpack installed and the checkout made with `fetch-depth: 0`:
 
 ```yaml
 - name: CTX report (never blocks on a finding)
@@ -204,6 +215,158 @@ also appends a valid row with its new hash. That append is visible in
 the PR diff. The transcript that could disprove the new row usually
 lives outside the repository, and the chain has no external signature.
 
+## Parallel pull requests
+
+Two branches that each commit `.claude/ctx` both append to the same journal.
+Once one of them merges, the other conflicts in `checkpoints.jsonl`,
+`events.jsonl` and `latest-gist.md`, and verify reports `journal rewritten`.
+That is not tampering, but verify cannot tell: the journal must begin with every
+row of the base. Keeping both sides, or your own side, stays `LEDGER_TAMPERED`,
+also after another checkpoint.
+
+What works is to take the base's whole ledger directory, then save the branch's
+sessions again on top of it. The commands below use `origin/main` as the base.
+
+First list the sessions the branch recorded. Do this before a rebase:
+
+```bash
+git fetch origin
+git diff --name-only origin/main...HEAD -- '.claude/ctx/session-*.ctx'
+```
+
+The transcript of `session-<id>.ctx` is `<id>.jsonl`, for Claude Code under
+`~/.claude/projects/<project>/`. The restore below also drops what the branch
+changed by hand in `.claude/ctx`, such as `plan.md`, so copy that first. If
+`git status` lists changes under `.claude/ctx`, commit them before you start.
+
+### Merge
+
+The merge stops on the ledger. Resolve conflicts in other files as usual before
+the commit; the restore settles the ledger.
+
+```bash
+git merge origin/main
+git restore --source=origin/main --staged --worktree -- .claude/ctx
+ctxpack checkpoint --transcript <id>.jsonl
+git add .claude/ctx
+git commit --no-edit
+```
+
+Run the checkpoint line once for each session in the list, oldest session first.
+The list is sorted by session id, not by time. The session saved last is the
+newest one in the journal, and its gist becomes `latest-gist.md`.
+
+### Rebase
+
+```bash
+git rebase origin/main
+```
+
+Each time it stops on `.claude/ctx`, resolve any other files as usual, then run
+these three lines. Repeat until the rebase ends. Without the first line, the
+restore fails with `is unmerged` when the branch committed a session more than
+once.
+
+```bash
+git rm -rfq --ignore-unmatch -- .claude/ctx
+git restore --source=origin/main --staged --worktree -- .claude/ctx
+git rebase --continue
+```
+
+Then save the sessions again, once for each, oldest first:
+
+```bash
+git restore --source=origin/main --staged --worktree -- .claude/ctx
+ctxpack checkpoint --transcript <id>.jsonl
+git add .claude/ctx
+git commit -m "Save the session ledger again"
+```
+
+### Revert of a merged pull request
+
+A revert also takes journal rows away, so keep the base's ledger and revert
+only the rest. No transcript is needed. For a squash merge, leave out `-m 1`.
+The revert reports conflicts in the ledger if a later pull request saved one; the
+restore settles them. Resolve conflicts in other files before the commit.
+
+```bash
+git fetch origin
+git switch -c revert-change origin/main
+git revert --no-commit -m 1 <merge-commit>
+git restore --source=origin/main --staged --worktree -- .claude/ctx
+git commit -m "Revert the change"
+```
+
+On a branch made by GitHub's Revert button, the restore and commit lines are
+enough.
+
+The ledger still holds the decisions of the reverted change. Withdraw each one
+in a session with `Retracted: <fact_id> - <reason>`. If the revert removes a
+file that the ledger names, `STALE_IDENTIFIER` fires. The retraction alone does
+not clear it, because the ledger also stores the path as a fact of its own. State
+the removal in the same session, one line for each such file:
+
+```text
+Decision: remove src/cache_store.py because it is no longer used.
+```
+
+Merge a pull request with that session's ledger first. Then make the revert from
+the new `origin/main`, because verify reads the facts from the base.
+
+Failed approaches and unmarked decisions that name the file count too. To find
+them, make the revert locally first and run
+`ctxpack verify --range origin/main..HEAD --format json`, then also retract
+every `fact_id` that `STALE_IDENTIFIER` names.
+
+### When the transcript is gone
+
+Leave out the checkpoint line. In a rebase, leave out the last block too, unless
+`git status` shows a change after its first line. Verify then passes, but the
+branch loses that session's record: its decisions, constraints and failed
+approaches, and its `Supersedes:` and `Retracted:` lines, so what those withdrew
+is current again. The old text is still in the branch's earlier commits. Do not
+copy the session file back without its journal row, because that is
+`LEDGER_TAMPERED`. State what still matters again in a new session and save
+that one.
+
+### Simpler: keep the ledger out of feature branches
+
+If parallel work is common, do not commit `.claude/ctx` from feature branches:
+
+```bash
+git add -A -- . ':(exclude).claude/ctx' ':(exclude).claude/ctx.ctxpack.lock'
+```
+
+The second path is the lock file that a checkpoint leaves beside the directory.
+It never needs a commit, so you can also list it in `.gitignore`.
+
+To take a ledger that is already committed off a branch, restore the version it
+started from:
+
+```bash
+git restore --source=origin/main...HEAD --staged --worktree -- .claude/ctx
+git commit -m "Leave the session ledger out"
+```
+
+Save the sessions in a separate pull request from a fresh `origin/main`, with
+only one such pull request open at a time.
+
+- Verify still checks each pull request against the ledger on the base, and
+  still compares the `Decision:` lines in its commit messages and body.
+- Verify does not see what the branch's own sessions recorded. A new constraint
+  there protects nothing until the ledger pull request merges, and a decision
+  that is not repeated in a commit message or the body is not compared.
+- Git refuses to merge or switch while uncommitted ledger changes are in the
+  way. Undo them with `git restore .claude/ctx` and `git clean -fd .claude/ctx`,
+  then save the session again. Do this only while the transcript exists. It
+  also removes what you wrote there by hand and did not commit.
+
+To check any of these results:
+
+```bash
+ctxpack verify --range origin/main..HEAD --block LEDGER_TAMPERED
+```
+
 ## Base-commit governance
 
 `verify` reads an in-repository `--contract` and `ctxpack.toml [verify] block`
@@ -295,7 +458,10 @@ accepted the prose line under `--ci`. Without `--ci` it still does.
 
 In the workflow that owns `ci-required`, add a downstream verify job after
 upgrading the installed ctxpack. The checkout must include the PR base and
-head commits. This is the job fragment for that rollout.
+head commits. This is the job fragment for that rollout. It passes the pull
+request description, because an acknowledgement or a `verified-sha:` line is
+read only from there. With `edited` among the event types, an edit of the
+description runs the whole workflow again.
 
 ```yaml
 verify-evidence:
@@ -312,7 +478,11 @@ verify-evidence:
         GITHUB_TOKEN: ${{ github.token }}
         BASE: ${{ github.event.pull_request.base.sha }}
         HEAD: ${{ github.event.pull_request.head.sha }}
-      run: ctxpack verify --ci --range "$BASE...$HEAD" --contract .ctx/contract.json
+        PR_BODY: ${{ github.event.pull_request.body }}
+      run: |
+        printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.md"
+        ctxpack verify --ci --range "$BASE...$HEAD" \
+          --contract .ctx/contract.json --pr-body "$RUNNER_TEMP/pr_body.md"
 ```
 
 ## Verifier evidence
@@ -423,13 +593,19 @@ the blocking list omits it. The evidence is `missing` or `unreadable`.
 
 ## Retracted decisions
 
-`CONSTRAINT_CONFLICT` also reads the decisions in the ledger files a pull
-request changes, when a `Decision:` line stated them, in bold or with a scope
-too. The aliases `Verdict:`, `Conclusion:` and `Confirmed:` are not compared,
-although the brief shows them as decisions. A `Retracted:` line clears a
-decision that was written in bold or with a scope, such as `**Decision:**` or
-`Decision (step 4 only):`. A plain `Decision:` row still counts after a
-retraction.
+`CONSTRAINT_CONFLICT` compares the `Decision:` lines in commit messages and the
+pull request body with the constraints. When the base commit has a ledger, it
+does not compare a decision that stands only in the ledger files the pull
+request changes. Repeat such a decision in a commit message or the pull request
+body.
+
+Decisions in changed ledger files are compared only when the facts come from the
+work tree: without `--ci`, on a base commit that has no `.claude/ctx`. Then a
+`Decision:` line counts in bold or with a scope too. The aliases `Verdict:`,
+`Conclusion:` and `Confirmed:` are not compared, although the brief shows them
+as decisions. A `Retracted:` line clears a decision that was written in bold or
+with a scope, such as `**Decision:**` or `Decision (step 4 only):`. A plain
+`Decision:` row still counts after a retraction.
 
 - In one session, the later turn counts. In one message, a retraction counts as
   later than the same decision stated beside it, whichever line comes first.
@@ -513,6 +689,11 @@ itself. Session files with one target are written as before. Version 1.4.0 reads
 the first target from a session file and all of them from `events.jsonl`.
 Its brief uses the session file only, so it can still list a second replaced
 choice as current.
+
+Version 1.4.0 also does not know that a fact got a new id. After this version
+saves an old session again, a 1.4.0 brief can list a replaced or retracted
+decision or constraint as current. Upgrade everyone who shares a committed
+ledger, and the CI pin, together.
 
 The same rule decides whether a `Supersedes:` line applies, and every reader of
 the ledger uses it: the brief, both gists, `session resume`, `session why`,
