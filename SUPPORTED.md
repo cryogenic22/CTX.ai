@@ -81,7 +81,9 @@ not a verify command.
 `ctxpack verify` compares a commit range with the ledger and an optional
 task contract. The CLI default blocking list is empty.
 `ONE_WAY_PATH_TOUCHED` still exits 1 unless the pull-request body
-acknowledges it. Exit 2 means the command could not run. On this
+acknowledges it. Exit 2 means the command could not run.
+`--report-only` reports the same findings, marks those that would block,
+and exits 0; exit 2 is unchanged. On this
 repository, `.ctx/contract.json` blocks `CONSTRAINT_CONFLICT`,
 `SUPERSEDED_STILL_IN_CODE`, `STALE_IDENTIFIER`,
 `ATTESTATION_SHA_MISMATCH`, `VERIFIER_EVIDENCE_MISSING`, and

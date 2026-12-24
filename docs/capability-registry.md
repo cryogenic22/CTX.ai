@@ -49,6 +49,7 @@ a function), so importing the product never executes non-product code.
 | `ctxpack/agent/` | core | — | session-memory substrate: transcript parser, checkpoint engine, read path, conflict lint, scorecard |
 | `ctxpack/agent/contract.py` | core | — | per-task contract schema loaded by `ctxpack verify` (JSON/TOML, stdlib only) |
 | `ctxpack/agent/verify.py` | core | — | deterministic ledger-to-PR verifier (`ctxpack verify`, issue #16); report-only unless a finding code is blocking, except `ONE_WAY_PATH_TOUCHED` which blocks unless the PR body acknowledges it, `LEDGER_UNAVAILABLE` under `--ci`, and `MILESTONE_UNRECORDED` when the contract requires milestone capture |
+| `ctxpack/agent/verify_report_only.py` | core | — | presents a verify report for `ctxpack verify --report-only` (would-block marks, real and reported exit codes) and names an absent ledger or contract from the coverage rows |
 | `ctxpack/agent/term_match.py` | core | — | distinctive-term matcher for superseded and retracted facts; casefold, fixed stopwords, no locale |
 | `ctxpack/agent/reassert.py` | core | — | `SUPERSEDED_REASSERTED` hits from added lines, commit messages, and the PR body |
 | `ctxpack/agent/diff_text.py` | core | — | added lines of a unified diff, grouped by destination path |

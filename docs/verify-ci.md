@@ -1,7 +1,55 @@
 # `ctxpack verify` in CI
 
+## Try it first: report only
+
+To see what CTX would say about real pull requests without failing any of
+them, run one command:
+
+```bash
+ctxpack verify --report-only --range origin/main..HEAD --format md
+```
+
+In GitHub Actions, on `pull_request`, with ctxpack installed and the
+checkout made with `fetch-depth: 0`:
+
+```yaml
+- name: CTX report (never blocks on a finding)
+  env:
+    BASE: ${{ github.event.pull_request.base.sha }}
+    HEAD: ${{ github.event.pull_request.head.sha }}
+    PR_BODY: ${{ github.event.pull_request.body }}
+  run: |
+    printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr_body.md"
+    ctxpack verify --report-only --range "$BASE..$HEAD" \
+      --pr-body "$RUNNER_TEMP/pr_body.md" --format md > "$RUNNER_TEMP/ctx.md"
+    cat "$RUNNER_TEMP/ctx.md" >> "$GITHUB_STEP_SUMMARY"
+```
+
+`--report-only` needs a ctxpack newer than 1.4.0. It works with or without
+`--ci`, `--contract` and `--block`, and it changes only how the result is
+reported:
+
+- Every finding is computed and shown. Those that would block are marked
+  `WOULD BLOCK` in markdown and `"would_block": true` in JSON, with a count.
+  The usual limit of 200 listed findings applies; the count includes any
+  that were dropped.
+- The process exits 0. In JSON, `exit_code` is 0 and the `report_only`
+  object holds `real_exit_code`, `reported_exit_code` and `would_block`.
+- Exit 2 stays exit 2: bad arguments, a range or base commit that cannot be
+  read, or an invalid contract. A check that did not run is not a pass.
+- The `--coverage` section is included, so checks that were skipped are listed.
+- `notes` says when no ledger facts were read from the base commit or the
+  selected directory, or when no contract applied. Such a run is not a clean
+  pass. Commit the ledger the hooks write, so that later pull requests are
+  checked against it. With `--ci`, a missing ledger or contract is the
+  finding `LEDGER_UNAVAILABLE` or `CONTRACT_MISSING_AT_BASE` instead.
+
+When the reports look right, remove `--report-only` and choose what blocks.
+
+## How it blocks
+
 `ctxpack verify` checks a pull request range against the session ledger
-and an optional task contract. The default is report-only: the process
+and an optional task contract. By default almost nothing blocks: the process
 exits 0 unless a finding code is listed in `--block`, in
 `ctxpack.toml` under `[verify] block`, or in the contract's
 `blocking_codes`.
@@ -9,7 +57,9 @@ exits 0 unless a finding code is listed in `--block`, in
 JSON output uses sorted keys and `\n` newlines. The same range, body,
 contract, and ledger produce the same bytes on every operating system.
 Pass `--ci` when a missing or unreadable ledger must fail the job.
-Without `--ci`, a missing ledger is an empty fact set.
+Without `--ci`, a missing ledger is an empty fact set. A run that found no
+ledger facts or no contract prints a note on stderr; the report on stdout
+and the exit code do not change.
 
 ```yaml
 - name: Ledger and contract check

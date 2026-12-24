@@ -626,6 +626,10 @@ def _run(argv: list[str]) -> int:
     p_verify.add_argument(
         "--ci", action="store_true",
         help="Require a readable ledger and any configured Actions evidence")
+    p_verify.add_argument(
+        "--report-only", action="store_true",
+        help="Show every finding, mark those that would block, and exit 0. "
+             "A run that cannot verify still exits 2. Includes --coverage")
     p_verify.add_argument("--evidence-json",
                           help="Read recorded GitHub Actions responses for required checks")
     p_verify.add_argument(
