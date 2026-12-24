@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_public_hygiene import _commit_tree
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check_wording.py"
 STEM = "deliv"
 WORDS = {form: STEM + tail for form, tail in (
@@ -272,3 +274,41 @@ def test_a_git_failure_exits_2(tmp_path):
     code, out, err = _run(root, "no-such-commit", head)
     assert code == 2
     assert "cannot run" in err
+
+
+@pytest.mark.parametrize("name, shown", [
+    ('q"x.md', 'q"x.md'), ("back\\slash.md", "back\\slash.md"),
+    ("two\nlines.md", "two\\nlines.md"), ("caf\u00e9.md", "caf\u00e9.md"),
+    ("sp ace.md", "sp ace.md")])
+def test_a_file_name_git_quotes_does_not_hide_the_file(tmp_path, name, shown):
+    """Red on 1313147: the first four were skipped (git quotes non-ASCII
+    names too by default); the last was printed with git's trailing tab."""
+    root, base, _ = _repo(tmp_path, {}, {})
+    head = _commit_tree(root, base, {name: f"x {WORDS['noun']}\n"})
+    code, out, _ = _run(root, base, head)
+    assert code == 1, out
+    assert f"{shown}:1:3: {WORDS['noun']}\n" in out
+    assert "1 added line(s) in 1 file(s)" in out
+
+
+def test_it_runs_from_the_files_the_workflow_copies(tmp_path):
+    """Forward guard: CI loads the gate as five files in a directory of its
+    own, so an import of anything else would stop it."""
+    repo_root = SCRIPT.parent.parent
+    gate = tmp_path / "gate"
+    for rel in ("scripts/check_public_hygiene.py", "scripts/check_wording.py",
+                "ctxpack/core/artifact_privacy.py"):
+        (gate / rel).parent.mkdir(parents=True, exist_ok=True)
+        (gate / rel).write_bytes((repo_root / rel).read_bytes())
+    for rel in ("ctxpack/__init__.py", "ctxpack/core/__init__.py"):
+        (gate / rel).write_text("", encoding="utf-8")
+    root, base, head = _repo(tmp_path, {}, {"a.md": f"x {WORDS['noun']}\n"})
+    names = tmp_path / "names.hmac"
+    names.write_text("", encoding="utf-8")
+    for script, extra, code in (("check_wording.py", [], 1),
+                                ("check_public_hygiene.py", ["--names", str(names)], 0)):
+        proc = subprocess.run(
+            [sys.executable, "-I", str(gate / "scripts" / script), "--repo", str(root),
+             "--base", base, "--head", head, *extra],
+            capture_output=True, text=True, check=False, cwd=tmp_path)
+        assert proc.returncode == code, proc.stderr

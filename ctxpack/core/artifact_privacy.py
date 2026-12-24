@@ -208,15 +208,16 @@ _MAX_NAME_PARTS = 8
 
 
 def _name_candidates(text: str) -> "set[str]":
-    """Each word, every contiguous run of its hyphen/underscore parts with
-    the original separators (``acme-widget-api`` inside
-    ``acme-widget-api-notes``), and adjacent word pairs."""
+    """Each word, every contiguous run of up to ``_MAX_NAME_PARTS`` of its
+    hyphen/underscore parts with the original separators
+    (``acme-widget-api`` inside ``acme-widget-api-notes``), and adjacent
+    word pairs."""
     words = _NAME_TOKEN_RE.findall(text.lower())
     found = set(words)
     for word in words:
-        parts = list(_NAME_PART_RE.finditer(word))[:_MAX_NAME_PARTS]
+        parts = list(_NAME_PART_RE.finditer(word))
         for i, first in enumerate(parts):
-            for last in parts[i:]:
+            for last in parts[i:i + _MAX_NAME_PARTS]:
                 found.add(word[first.start():last.end()])
     found.update(f"{a} {b}" for a, b in zip(words, words[1:]))
     return found
