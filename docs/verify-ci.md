@@ -36,7 +36,7 @@ The step, with ctxpack installed and the checkout made with `fetch-depth: 0`:
     cat "$RUNNER_TEMP/ctx.md" >> "$GITHUB_STEP_SUMMARY"
 ```
 
-`--report-only` needs a ctxpack newer than 1.4.0. It works with or without
+`--report-only` needs ctxpack 1.5.0 or newer. It works with or without
 `--ci`, `--contract` and `--block`, and it changes only how the result is
 reported:
 
@@ -103,8 +103,8 @@ This repository's `blocking_codes` are the ones that mean the pull
 request contradicts or bypasses the ledger, or the attestation check
 cannot be read:
 
-- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint that a marker line stated, and is not resolved. A constraint that a later fact superseded or retracted is cleared only when that fact gave a reason and the journal proves that it came later. A checkpoint pinned with `--as-of` records no clock time and proves nothing. A `Decision:` line in a commit message or the PR body is not a conflict when it repeats the constraint word for word; only a final `, ever` may differ. A shorter or longer form still conflicts, and so does a repeat with more text on the next line, which may hold an exception. A next line that is itself a marker line is judged on its own. Such a repeat, or a `Supersedes:` line with a reason under the decision, also covers the copy of that decision in the ledger, whether or not one of them is bold, at the marker or as a whole line. In a commit message or the PR body, a line with a scope (`Decision (step 4 only):`), a list number (`1. **Decision:**`) or a heading mark (`### Decision:`) is not read, although the ledger accepts it. Write the repeat or the override there as a plain or bulleted `Decision:` line. A `Supersedes:` line is read there in every form that the ledger accepts, also with a list number, a heading mark, a scope or bold (`**Supersedes:** <id> - reason`), and with the id in backticks or bold. In a quote or a code fence it counts for nothing. It belongs to the marker line above it, so one under a `Decision:` line that is not read clears nothing. Nor does one under a `Confirmed:`, `Verdict:`, `Conclusion:` or `Invariant:` line that stands between it and the decision: put it directly under the `Decision:` line. Bold inside the sentence, as in `Decision: **X**`, is not dropped, so repeat that form as it stands in the ledger. Verify does not read an exception in a later paragraph.
-- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file. The `.ctx`, `.md`, `.json` and `.jsonl` files under `.claude/ctx/` and the selected ledger directory are skipped, because the ledger keeps the old choice on record. So are the `.pending` and `.aside-<sha256>` files of a killed checkpoint directly in that directory. Files with such names anywhere else are checked.
+- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint that a marker line stated, and is not resolved. A constraint that a later fact superseded or retracted is cleared only when that fact gave a reason and the journal proves that it came later. A checkpoint pinned with `--as-of` records no clock time and proves nothing. That fact must be in the base ledger: a retraction or replacement that is only in the pull request's own ledger does not count yet, and a `Retracted:` line in a commit message or the PR body is not read. To retire a constraint in the same pull request, put `Supersedes: <constraint id> - <reason>` directly under the `Decision:` line there. A `Decision:` line in a commit message or the PR body is not a conflict when it repeats the constraint word for word; only a final `, ever` may differ. A shorter or longer form still conflicts, and so does a repeat with more text on the next line, which may hold an exception. A next line that is itself a marker line is judged on its own. Such a repeat, or a `Supersedes:` line with a reason under the decision, also covers the copy of that decision in the ledger, whether or not one of them is bold, at the marker or as a whole line. In a commit message or the PR body, a line with a scope (`Decision (step 4 only):`), a list number (`1. **Decision:**`) or a heading mark (`### Decision:`) is not read, although the ledger accepts it. Write the repeat or the override there as a plain or bulleted `Decision:` line. A `Supersedes:` line is read there in every form that the ledger accepts, also with a list number, a heading mark, a scope or bold (`**Supersedes:** <id> - reason`), and with the id in backticks or bold. In a quote or a code fence it counts for nothing. It belongs to the marker line above it, so one under a `Decision:` line that is not read clears nothing. Nor does one under a `Confirmed:`, `Verdict:`, `Conclusion:` or `Invariant:` line that stands between it and the decision: put it directly under the `Decision:` line. Bold inside the sentence, as in `Decision: **X**`, is not dropped, so repeat that form as it stands in the ledger. Verify does not read an exception in a later paragraph.
+- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears anywhere in a changed file, also on lines that the pull request did not touch and in prose, such as a changelog entry that says what was replaced. There is no waiver, so leave this code out of `blocking_codes` if your changelog or README names replaced things. The `.ctx`, `.md`, `.json` and `.jsonl` files under `.claude/ctx/` and the selected ledger directory are skipped, because the ledger keeps the old choice on record. So are the `.pending` and `.aside-<sha256>` files of a killed checkpoint directly in that directory. Files with such names anywhere else are checked.
 - `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head. A symbol is looked up in every text file, the ledger included. Known gap: a committed ledger goes on naming a removed symbol, so a removed symbol that only the ledger still names is not reported. A decision that orders the removal of a path does not fire for that path, and when a `Decision:` line stated it, neither do rows that only mention the path. An unmarked decision excuses no row but its own. The wording: it opens with `delete`, `remove`, `drop` or `retire` and the path, or with `rename` or `replace` and the old path. Only wording recognised in full counts. After the path may come the end of the sentence, `now`, `in this release`, `in favour of Y`, one of a few listed reasons (`because nothing calls it`, `because it is no longer used`), or another such clause (`and use Y`). Every name the decision keeps or puts in its place must be a file or directory at head, whatever its extension, so `drop X in favour of` a library or a class still fires. Any other wording still fires, for example `do not delete X`, `delete X once Y lands`, `remove X from Y`, `drop X as the default`, `drop X in favour of Y next year` or `delete X: rejected`. So does any other live decision or constraint that names a removed path. The ledger keeps one sentence of a decision, so put a condition in the same sentence as the removal: verify cannot see it in the next one. If the check fires on an honest removal, word the decision in one of these forms, or supersede it in a pull request that merges first: facts are read from the base, so superseding it in the pull request that removes the path does not clear it.
 - `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a prefix of head, a commit with the same tree, or a commit that introduces the same patch against the named base.
 - `VERIFIER_EVIDENCE_MISSING`: the verifier attestation is missing, short, or not a prefix of head. This contract does not set `require_verifier_evidence`, so the code does not fire until that flag is on.
@@ -214,6 +214,13 @@ deletions visible. An edited session file can still pass if someone
 also appends a valid row with its new hash. That append is visible in
 the PR diff. The transcript that could disprove the new row usually
 lives outside the repository, and the chain has no external signature.
+
+The chain covers the session files. Verify does not check the gists, nor
+whether the rows of `events.jsonl` are true. It only stops when that file cannot
+be read. A `fact_retracted` or `fact_superseded` row that
+someone adds there by hand can retire a rule in the brief of everyone who pulls
+it, and verify reports nothing. Verify itself still compares decisions with
+that rule. Review changes to `events.jsonl` in the diff.
 
 ## Parallel pull requests
 
@@ -693,8 +700,11 @@ choice as current.
 
 Version 1.4.0 also does not know that a fact got a new id. After this version
 saves an old session again, a 1.4.0 brief can list a replaced or retracted
-decision or constraint as current. Upgrade everyone who shares a committed
-ledger, and the CI pin, together.
+decision or constraint as current. When 1.4.0 then saves that session, this
+version's brief can do so too, until this version saves it again. A CI job on
+1.4.0 can also report `SUPERSEDED_STILL_IN_CODE` with the evidence `tp/1.7`,
+which is a false alarm. Upgrade everyone who shares a committed ledger, and the
+CI pin, together.
 
 The same rule decides whether a `Supersedes:` line applies, and every reader
 that says what is current uses it: the brief, both gists, `session resume`,
