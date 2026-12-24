@@ -47,7 +47,6 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
-from ..core.rank import load_events
 from ..core.tokens import count_budget, normalize_newlines
 from .brief_links import place_linked, render_brief
 from .brief_omit import (
@@ -66,10 +65,10 @@ from .ledger import (
     _primary_value,
     _sections,
     _turn_of,
+    committed_events,
+    committed_paths,
     journal_session_order,
-    list_session_stems,
     read_session_document,
-    ctx_path,
 )
 from .live_set import choice_was, live_set_from_records
 from .unmarked import EVENT, merge_rows
@@ -606,8 +605,8 @@ def _collect_items(ledger_dir: str, *,
             link_role=role,
         ))
     context = merge_rows(
-        row["detail"] for row in load_events(os.path.join(ledger_dir, "events.jsonl"))
-        if isinstance(row, dict) and row.get("event") == EVENT
+        row["detail"] for row in committed_events(ledger_dir)
+        if row.get("event") == EVENT
         and isinstance(row.get("detail"), dict)
     )
     for row in context:
@@ -660,12 +659,10 @@ def _rationale_items(records: Sequence[dict], ord_of, *, verbatim: bool = False)
 
 
 def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
-    sids = list_session_stems(ledger_dir)
     records: list[dict] = []
     files: list[dict] = []
     diagnostics: list[dict] = []
-    for sid in sids:
-        path = ctx_path(ledger_dir, sid)
+    for sid, path in committed_paths(ledger_dir).items():
         doc, diag = read_session_document(path)
         if diag is not None or doc is None:
             if diag is not None:

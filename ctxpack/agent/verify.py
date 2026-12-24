@@ -45,7 +45,12 @@ from ..core.parser import parse
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
 from .diff_text import added_by_path
-from .journal_integrity import journal_bytes, journal_extension_issue, verify_journal_integrity
+from .journal_integrity import (
+    journal_bytes, journal_extension_issue, leftover_files, verify_journal_integrity,
+)
+from .ledger import (
+    committed_events, committed_paths, read_ledger_text, session_ctx_name, uncommitted_rows,
+)
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
 from .milestone import compile_milestone, milestone_shas, unfenced
 from .reassert import reassert_hits
@@ -77,6 +82,7 @@ SEVERITY = {
     "EVIDENCE_UNAVAILABLE": "error",
     "LEDGER_UNAVAILABLE": "error",
     "LEDGER_TAMPERED": "error",
+    "LEDGER_PENDING": "warning",  # report-only, outside FINDING_CODES
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
     "STALE_IDENTIFIER": "warning",
@@ -375,7 +381,7 @@ def _report(
     findings = _all_findings(
         git, root, base, head, effective_base, commits, changed, trees,
         facts, problem, ledger, governance.contract, pr_body, pr_label,
-        ledger_sidecar=_ledger_sidecar(repo_ledger_path(root, ledger_dir)))
+        selected=repo_ledger_path(root, ledger_dir))
     if ci and governance.contract and governance.contract.required_checks:
         findings = [row for row in findings if row.code not in {
             "UNVERIFIED_CLAIM", "VERIFIER_EVIDENCE_MISSING",
@@ -394,7 +400,7 @@ def _report(
         git, base, head, repo_ledger_path(root, ledger_dir),
         committed_base if not problem else None)
     findings.extend(integrity)
-    if integrity and governance.implicit:
+    if governance.implicit and any(row.code == "LEDGER_TAMPERED" for row in integrity):
         blocking = tuple(sorted(set(blocking) | {"LEDGER_TAMPERED"}))
     implicit, ratified = _governance_touches(git, base, head, governance)
     # Exact implicit paths take precedence over overlapping declared globs.
@@ -454,9 +460,11 @@ def _committed_integrity_findings(
                 after = root / "head"
                 if materialize_ledger(git, head, after, relative) == "unreadable":
                     issues.append("head ledger unreadable")
-            issues.extend(verify_journal_integrity(before).issues)
+            report = verify_journal_integrity(before)
+            issues.extend(report.issues)
             if after != before:
-                issues.extend(verify_journal_integrity(after).issues)
+                report = verify_journal_integrity(after)
+                issues.extend(report.issues)
                 try:
                     rewrite = journal_extension_issue(journal_bytes(before), journal_bytes(after))
                 except OSError:
@@ -466,6 +474,12 @@ def _committed_integrity_findings(
             findings.extend(_finding(
                 "LEDGER_TAMPERED", relative, "ledger integrity check failed", issue, None,
             ) for issue in sorted(set(issues)))
+            # Only the head matters: a base left mid-checkpoint may be settled here.
+            findings.extend(_finding(
+                "LEDGER_PENDING", relative,
+                "an interrupted checkpoint is waiting to be finished; run ctxpack checkpoint",
+                name, None,
+            ) for name in report.pending)
     return findings
 
 
@@ -558,7 +572,7 @@ def _all_findings(
     loaded: TaskContract | None,
     pr_body: str | None,
     pr_label: str,
-    ledger_sidecar: str | None = None,
+    selected: str | None = None,
 ) -> list[Finding]:
     blobs = _BlobCache(git)
     findings: list[Finding] = []
@@ -570,12 +584,13 @@ def _all_findings(
     findings.extend(_stale(facts, git, effective_base, head, trees))
     findings.extend(_superseded_in_code(facts, changed, blobs, head))
     findings.extend(_reasserted(
-        facts, git, effective_base, head, commits, pr_body, pr_label))
+        facts, git, effective_base, head, commits, pr_body, pr_label, selected))
     findings.extend(_milestone_rows(loaded, commits, git))
     findings.extend(_scoped_paths(facts, commits, git))
     findings.extend(_conflicts(marked, facts, readable, changed, root))
     findings.extend(_body_findings(
-        pr_body, pr_label, loaded, head, git, base, changed, blobs, ledger_sidecar))
+        pr_body, pr_label, loaded, head, git, base, changed, blobs,
+        _ledger_sidecar(selected)))
     return findings
 
 
@@ -697,10 +712,9 @@ def _reasserted(
     commits: Sequence[tuple[str, str]],
     pr_body: str | None,
     label: str,
+    selected: str | None = None,
 ) -> list[Finding]:
-    diff = git.diff_bytes(base, head).decode("utf-8", "replace")
-    diff = diff.replace("\r\n", "\n").replace("\r", "\n")
-    surfaces = list(added_by_path(diff))
+    surfaces = _added_surfaces(git, base, head, selected)
     for sha, message in commits:
         surfaces.append((sha, _unfenced(message)))
     if pr_body is not None:
@@ -710,6 +724,45 @@ def _reasserted(
         "SUPERSEDED_REASSERTED", hit.location,
         "pull request re-asserts a superseded or retracted fact",
         hit.term, hit.fact_id or None) for hit in hits]
+
+
+def _added(git: GitRepo, base: str, head: str, *paths: str) -> list[tuple[str, str]]:
+    return list(added_by_path(git.diff_bytes(base, head, *paths).decode("utf-8", "replace")))
+
+
+def _added_surfaces(
+    git: GitRepo, base: str, head: str, selected: str | None,
+) -> list[tuple[str, str]]:
+    """Added text per path, without what a killed checkpoint left behind.
+
+    No reader uses those files and event rows, so they assert nothing. They
+    are judged from the committed ledger at the head. Git leaves the paths
+    out: a line in another file that looks like a diff header must not be
+    able to pass for one of them.
+    """
+    surfaces = _added(git, base, head)
+    skip: list[str] = []
+    events: list[tuple[str, str]] = []
+    for relative in sorted({DEFAULT_REPO_LEDGER, selected or DEFAULT_REPO_LEDGER}):
+        prefix = "" if relative == "." else relative + "/"
+        if not any(path.startswith(prefix) for path, _ in surfaces):
+            continue
+        with tempfile.TemporaryDirectory(prefix="ctxpack-added-") as temp:
+            if materialize_ledger(git, head, Path(temp), relative) != "ok":
+                continue
+            skip.extend(prefix + name for name in leftover_files(temp))
+            log = prefix + "events.jsonl"
+            added = _added(git, base, head, f":(top,literal){log}")
+            lines = [line for _, text in added for line in text.split("\n")]
+            ignored = uncommitted_rows(temp, lines)
+            if ignored:
+                skip.append(log)
+                events.append((log, "\n".join(
+                    line for line in lines if line not in ignored)))
+    if not skip:
+        return surfaces
+    return events + _added(
+        git, base, head, ":(top)", *(f":(top,exclude,literal){path}" for path in skip))
 
 
 def _retired_rows(facts: Sequence[_Fact]) -> list[tuple[str, str, str]]:
@@ -944,7 +997,7 @@ class GitRepo:
             return None
         return sha
 
-    def diff_bytes(self, src: str, dst: str) -> bytes:
+    def diff_bytes(self, src: str, dst: str, *paths: str) -> bytes:
         """Tree diff with flags pinned so the bytes do not follow local config."""
         proc = self.run(
             "diff",
@@ -957,6 +1010,8 @@ class GitRepo:
             "--dst-prefix=b/",
             src,
             dst,
+            "--",
+            *paths,
         )
         return proc.stdout
 
@@ -1212,6 +1267,18 @@ def _toml_block(git: GitRepo, base: str, local_uncommitted: bool) -> list[str] |
     return list(block)
 
 
+def _session_files(ledger: Path) -> list[tuple[str, Path]]:
+    """``(stem, path)`` of each session's committed text, by ``.ctx`` name.
+
+    A constraint the journal has committed binds even while its text still
+    waits in the pending file, so an older ``.ctx`` put back beside it does
+    not switch the constraint off.
+    """
+    paths = committed_paths(os.fspath(ledger))
+    return [(stem, Path(paths[stem])) for stem in sorted(paths, key=session_ctx_name)
+            if os.path.isfile(paths[stem])]
+
+
 def _load_facts(ledger: Path) -> list[_Fact]:
     """Ledger facts, classified with the same live set the brief uses.
 
@@ -1221,20 +1288,14 @@ def _load_facts(ledger: Path) -> list[_Fact]:
     """
     if not ledger.is_dir():
         return []
-    paths = sorted(
-        (path for path in ledger.iterdir()
-         if path.is_file() and path.name.startswith("session-")
-         and path.name.endswith(".ctx")),
-        key=lambda path: path.name)
     pending: list[tuple[str, str, tuple[str, ...], str, str, str]] = []
     records: list[dict[str, Any]] = []
-    for path in paths:
+    for session, path in _session_files(ledger):
         try:
-            doc = parse(path.read_text(encoding="utf-8"), level=2,
+            doc = parse(read_ledger_text(os.fspath(path)), level=2,
                         filename=path.name)
         except Exception as exc:
             raise VerifyError(f"cannot parse ledger file {path.name}") from exc
-        session = path.name[len("session-"):-len(".ctx")]
         for row in ledger_facts(doc):
             section = row["section"]
             text_list: list[str] = [str(row["text"])]
@@ -1304,24 +1365,21 @@ def _load_facts(ledger: Path) -> list[_Fact]:
     return facts
 
 
-def _event_records(ledger: Path) -> list[dict[str, Any]]:
+def _ledger_events(ledger: Path) -> list[dict[str, Any]]:
+    """Event rows of committed checkpoints. An unreadable file is an error."""
     path = ledger / "events.jsonl"
     if not path.is_file():
         return []
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb"):
+            return committed_events(os.fspath(ledger))
     except OSError as exc:
         raise VerifyError("cannot read ledger events") from exc
+
+
+def _event_records(ledger: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(row, dict):
-            continue
+    for row in _ledger_events(ledger):
         detail = _detail_map(row.get("detail"))
         event = row.get("event")
         if event == "fact_superseded":
@@ -1418,30 +1476,16 @@ def _unrecorded(
 
 def _supersede_ids(ledger: Path) -> set[str]:
     ids: set[str] = set()
-    events = ledger / "events.jsonl"
-    if events.is_file():
+    for row in _ledger_events(ledger):
+        if row.get("event") != "fact_superseded":
+            continue
+        detail = _detail_map(row.get("detail"))
+        for token in (str(row.get("fact_id") or ""), str(detail.get("by") or "")):
+            if _ID_TOKEN.fullmatch(token):
+                ids.add(token.lower())
+    for _stem, path in _session_files(ledger):
         try:
-            text = events.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise VerifyError("cannot read ledger events") from exc
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(row, dict) or row.get("event") != "fact_superseded":
-                continue
-            detail = _detail_map(row.get("detail"))
-            for token in (str(row.get("fact_id") or ""), str(detail.get("by") or "")):
-                if _ID_TOKEN.fullmatch(token):
-                    ids.add(token.lower())
-    if not ledger.is_dir():
-        return ids
-    for path in sorted(ledger.glob("session-*.ctx"), key=lambda item: item.name):
-        try:
-            body = path.read_text(encoding="utf-8")
+            body = read_ledger_text(os.fspath(path))
         except OSError as exc:
             raise VerifyError(f"cannot read ledger file {path.name}") from exc
         for match in _SUPERSEDES_FIELD.finditer(body):

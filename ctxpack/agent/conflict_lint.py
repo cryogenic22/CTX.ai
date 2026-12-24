@@ -53,6 +53,12 @@ cannot be proven leaves it open:
 
 So retiring a fact, then checkpointing an older session that holds it
 again, reopens the row, even if that session only mentioned it before.
+The journal row commits a checkpoint. One killed before its row changes
+nothing here, as if it had not run, and one killed after it counts in
+full, with the time of that row. A ledger whose text is not what its
+latest row records, because it was edited or an older version was killed
+while writing it, proves no order.
+
 Retirements themselves are read from this session and sessions earlier in
 journal order only. Times come from the machines that wrote them and are
 trusted as recorded.
@@ -241,14 +247,27 @@ class _Lifecycle:
         return min(proven)[1]
 
 
-def _journal_ends(out_dir: str) -> "tuple[dict, dict]":
+def _as_recorded(path: str, digest: object) -> bool:
+    """The file holds the text its latest row names. A row without a
+    sha256 is trusted as recorded."""
+    from .ledger import text_digest
+
+    try:
+        return digest is None or digest == text_digest(path)
+    except OSError:
+        return False
+
+
+def _journal_ends(out_dir: str) -> "tuple[dict, dict, dict]":
     """Per ledger stem: the time of its latest checkpoint (None when not
-    every row has a clock time) and its last row's retirements."""
+    every row has a clock time), and its last row's retirements and
+    sha256."""
     from .ledger import iter_checkpoint_rows, stem_on_disk
 
     rows = list(iter_checkpoint_rows(out_dir))
     ends: "dict[str, Optional[datetime]]" = {}
     retirements: "dict[str, object]" = {}
+    digests: "dict[str, object]" = {}
     stems: "dict[str, str]" = {}
     for row in rows:
         sid = str(row.get("session", "") or "")
@@ -261,13 +280,14 @@ def _journal_ends(out_dir: str) -> "tuple[dict, dict]":
         prior = ends.get(stem, when)
         ends[stem] = max(prior, when) if prior and when else None
         retirements[stem] = row.get("retirements")
+        digests[stem] = row.get("sha256")
     try:
         with open(os.path.join(out_dir, "checkpoints.jsonl"), "rb") as handle:
             if sum(1 for line in handle if line.strip()) != len(rows):
-                return {}, retirements  # a damaged row may be the latest
+                return {}, retirements, digests  # a damaged row may be the latest
     except OSError:
-        return {}, retirements
-    return ends, retirements
+        return {}, retirements, digests
+    return ends, retirements, digests
 
 
 def _banked_constraints(
@@ -291,6 +311,7 @@ def _banked_constraints(
         _primary_value,
         _sections,
         _turn_of,
+        committed_paths,
         ctx_path,
         journal_session_order,
         ledger_stem,
@@ -320,13 +341,16 @@ def _banked_constraints(
     own = stem_on_disk(out_dir, current_session_id)
     order += [stem for stem in list_session_stems(out_dir)
               if stem not in order]
-    ends, journalled = _journal_ends(out_dir)
+    ends, journalled, digests = _journal_ends(out_dir)
     rows: "list[tuple[str, str, str, None]]" = []
+    paths = committed_paths(out_dir)
     for index, sid in enumerate(order):
         if index >= cut and sid == own:
             continue
-        life.ends[index] = ends.get(sid)
-        doc, diag = read_session_document(ctx_path(out_dir, sid))
+        path = paths.get(sid) or ctx_path(out_dir, sid)
+        if _as_recorded(path, digests.get(sid)):
+            life.ends[index] = ends.get(sid)
+        doc, diag = read_session_document(path)
         if diag is not None or doc is None:
             life.stated[""][index] = -1
             if meta is not None and index < cut:

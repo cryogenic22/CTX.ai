@@ -101,6 +101,38 @@ return exit 1 and suppress stdout on an integrity failure. SessionStart
 records the failure and prepends a budgeted warning to the injected
 brief while keeping the hook fail-open.
 
+A checkpoint writes the new session text to `session-<id>.ctx.pending`,
+appends the journal row, then renames the pending file over the `.ctx`.
+If it is killed after the row, the pending file matches the latest row
+and the `.ctx` still matches an earlier one. `verify` reports that state
+at the head as `LEDGER_PENDING`, a warning that never blocks, and the next
+checkpoint finishes the rename. Until then the pending file is the session's
+text for every reader: `verify` enforces its constraints, and the brief,
+SessionStart, the session commands and the MCP tools read it. Putting an
+older `.ctx` back beside it therefore switches nothing off. Any other
+mismatch, an edited `.ctx` beside a genuine pending file included, is still
+`LEDGER_TAMPERED`. A
+pending file the journal never committed is renamed to
+`session-<id>.ctx.aside-<sha256>` and kept until `ctxpack retention`
+removes its session. Commit pending files with the ledger; do not ignore them.
+
+A journal row that was itself cut in half, for example by a full disk, is not
+covered. It is still reported as `LEDGER_TAMPERED`, also after the next
+checkpoint, because nothing on disk tells it from an edit. While the half row
+is still the last line and not committed to Git, delete it and run the
+checkpoint again.
+
+The journal row commits the rest of a checkpoint too. The new gist waits as
+`session-<id>-gist.md.pending`, and the new rows wait inside `events.jsonl`,
+beside the session's older rows, with a `journal_prev` key that names the
+journal row they need. Until that row exists no reader counts them, so a
+killed checkpoint cannot supersede or retract a rule. Once it exists every
+reader counts them in place of the older ones. The next checkpoint puts them
+in place, or drops them when the row was never written. An event row with a
+`checkpoint` value that no journal row of its session records is ignored. A
+row without a `checkpoint` value still counts, as does any row of a session
+journalled before rows held a `sha256`.
+
 The chain makes silent edits, rewritten history, and unrecorded
 deletions visible. An edited session file can still pass if someone
 also appends a valid row with its new hash. That append is visible in
@@ -328,6 +360,12 @@ its false-positive rate has to be measured before it blocks.
 `SUPERSEDED_STILL_IN_CODE` still looks for identifiers in the whole
 changed file. This code looks for key terms on the added text and the
 prose surfaces.
+
+What a killed checkpoint left in the ledger directory is not added text:
+pending files the journal did not commit, `.aside-<sha256>` files whose name
+matches their bytes, and event rows still waiting for a journal row. No reader
+uses them. Their text is checked once a checkpoint puts it in place. A file
+with such a name anywhere else is checked as usual.
 
 The matcher is deterministic. It casefolds text, drops fenced regions
 in the message and the pull-request body, and sorts terms. A term is

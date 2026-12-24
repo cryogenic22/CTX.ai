@@ -414,6 +414,54 @@ def test_rule_stated_again_in_a_resumed_session_stands(tmp_path):
     assert journal["lint_conflicts"] == 1
 
 
+class _Killed(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_killed_checkpoint_counts_only_with_its_journal_row(
+        tmp_path, monkeypatch, committed):
+    """A's checkpoint restates the rule and is killed. With its row it holds
+    the newest statement and the time of that row, so B's retraction no longer
+    clears X's decision. Without it nothing was restated. Forward guard: on
+    the parent the first case cannot run and the second already passes."""
+    import ctxpack.agent.checkpoint as cp
+
+    def kill(*args, **kwargs):
+        raise _Killed
+
+    _bank(tmp_path, A, RULE)
+    _bank(tmp_path, B, (RETRACT,))
+    path = tmp_path / "ctx" / "checkpoints.jsonl"
+    with monkeypatch.context() as patch:
+        patch.setattr(cp, "_replace_file" if committed else "append_text", kill)
+        with pytest.raises(_Killed):
+            run_checkpoint(_write(tmp_path, A, RULE, ("Noted.",), RULE, hour=3),
+                           str(tmp_path / "ctx"))
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2 + committed
+    if committed:
+        rows[-1]["ts"] = "2026-07-06T03:30:00+00:00"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert _resolved(_bank(tmp_path, X, (RUN,), hour=5)) == [not committed]
+
+
+def test_ledger_the_journal_does_not_record_proves_no_order(tmp_path):
+    """An older version put the text in the .ctx before its journal row. After
+    a kill there the row's time is older than the text beside it."""
+    _bank(tmp_path, A, RULE)
+    ctx = tmp_path / "ctx" / f"session-{A}.ctx"
+    journal = tmp_path / "ctx" / "checkpoints.jsonl"
+    _bank(tmp_path, B, (RETRACT,))
+    recorded, text = journal.read_bytes(), ctx.read_bytes()
+    _bank(tmp_path, A, RULE, ("Noted.",), RULE, hour=3)
+    journal.write_bytes(recorded)
+    assert ctx.read_bytes() != text
+    assert _resolved(_bank(tmp_path, X, (RUN,), hour=5)) == [False]
+    ctx.write_bytes(text.replace(b"\n", b"\r\n"))  # the recorded text again
+    assert _resolved(_bank(tmp_path, Y, (RUN,), hour=6)) == [True]
+
+
 def test_sessions_side_by_side_prove_no_order(tmp_path):
     """Red on the first version of this rule. B retracts at 3, A states
     the rule at 5 and is checkpointed before B's first checkpoint at 8, so
