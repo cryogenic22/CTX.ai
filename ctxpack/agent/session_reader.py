@@ -38,10 +38,15 @@ from .ledger import (
     _primary_value,
     _sections,
     _turn_of,
+    committed_events,
+    committed_path,
+    committed_paths,
     ctx_path,
     journal_session_order,
     last_live_session_id,
     list_session_stems,
+    read_ledger_text,
+    read_session_gist,
     resolve_explicit,
     stem_on_disk,
 )
@@ -76,13 +81,17 @@ def _known_sessions(ledger_dir: str) -> list[str]:
 
 def resolve_session(ledger_dir: str = DEFAULT_LEDGER_DIR,
                     session: Optional[str] = None) -> tuple[str, str]:
-    """Return (sid, ctx_path) for the requested or most recent session.
+    """Return (sid, path) for the requested or most recent session.
 
     "Most recent" is the last entry of checkpoints.jsonl — the journal is
     the source of truth for checkpoint order (file mtimes are not
     deterministic across machines/clones). The returned sid is the
     on-disk stem: the full sanitized id for a new ledger, or the legacy
     8-character stem when that is the file still on disk.
+
+    The path is the session's committed text (see ``committed_paths``): the
+    pending file when a checkpoint was killed after its journal row. Read it
+    with ``read_ledger_text``; nothing here writes.
     """
     if session:
         sid, path = resolve_explicit(ledger_dir, session)
@@ -93,12 +102,12 @@ def resolve_session(ledger_dir: str = DEFAULT_LEDGER_DIR,
         full = last_live_session_id(ledger_dir)
         if full:
             sid = stem_on_disk(ledger_dir, full)
-            path = ctx_path(ledger_dir, sid)
+            path = committed_path(ledger_dir, sid)
         else:
             known = _known_sessions(ledger_dir)
             if len(known) == 1:
                 sid = known[0]
-                path = ctx_path(ledger_dir, sid)
+                path = committed_path(ledger_dir, sid)
             else:
                 sid, path = "", ""
     if not sid or not os.path.isfile(path):
@@ -113,9 +122,8 @@ def resolve_session(ledger_dir: str = DEFAULT_LEDGER_DIR,
 def load_session(ledger_dir: str = DEFAULT_LEDGER_DIR,
                  session: Optional[str] = None) -> tuple[CTXDocument, str]:
     """Parse the requested (or latest) session ledger."""
-    sid, ctx_path = resolve_session(ledger_dir, session)
-    with open(ctx_path, encoding="utf-8") as f:
-        return parse(f.read(), level=2), sid
+    sid, path = resolve_session(ledger_dir, session)
+    return parse(read_ledger_text(path), level=2), sid
 
 
 def ledger_facts(doc: CTXDocument) -> list[dict[str, Any]]:
@@ -354,21 +362,7 @@ def load_supersession(ledger_dir: str):
         edges_from_events,
     )
 
-    rows: list[dict[str, Any]] = []
-    path = os.path.join(ledger_dir, "events.jsonl")
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rows.append(json.loads(line))
-                except (ValueError, json.JSONDecodeError):
-                    continue  # one bad row must not blind the read path
-    except OSError:
-        return [], build_graph([])
-    edges = edges_from_events(rows)
+    edges = edges_from_events(committed_events(ledger_dir))
     return edges, build_graph(edges)
 
 
@@ -556,17 +550,19 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
     collected: list[dict[str, Any]] = []
     searched = 0
     max_turn = 0
+    paths = committed_paths(ledger_dir)
     for idx, sid in enumerate(order):
         try:
-            doc, rsid = load_session(ledger_dir, sid)
-        except (LedgerError, ParseError, UnicodeDecodeError, OSError):
+            doc = parse(read_ledger_text(
+                paths.get(sid) or ctx_path(ledger_dir, sid)), level=2)
+        except (ParseError, UnicodeDecodeError, OSError):
             # one unreadable/malformed session must not blind the search:
-            # missing (LedgerError/OSError), bad bytes (UnicodeDecodeError),
+            # missing (OSError), bad bytes (UnicodeDecodeError),
             # or structurally invalid (ParseError)
             continue
         found, n, mt = _why_matches(doc, key)
         for m in found:
-            m["session"] = rsid
+            m["session"] = sid
             m["_recency"] = idx
             collected.append(m)
         searched += n
@@ -711,13 +707,7 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
 
     doc, sid = load_session(ledger_dir, session)
     if session:
-        gist = ""
-        try:
-            with open(os.path.join(ledger_dir, f"session-{sid}-gist.md"),
-                      encoding="utf-8") as f:
-                gist = f.read()
-        except OSError:
-            pass
+        gist = read_session_gist(ledger_dir, sid)
     else:
         gist = compose_brief(ledger_dir)
     trio = session_decisions(doc, sid)

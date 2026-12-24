@@ -21,15 +21,24 @@ import re
 import sys
 import tempfile
 import time
-from typing import Iterator, Callable, Optional
+from typing import Callable, Collection, Iterable, Iterator, Optional
 
 from ..core.errors import ParseError, classify_exception
 from ..core.model import CTXDocument, KeyValue, Section
+from ..core.rank import load_events
 from ..core.serializer import serialize_section
 
 SESSION_PREFIX = "session-"
 SESSION_SUFFIX = ".ctx"
 GIST_SUFFIX = "-gist.md"
+# New ledger text waits beside the .ctx under this suffix until its journal
+# row is written. From that row on the pending file is the session's text:
+# readers find it through committed_paths, never by globbing "*.ctx".
+PENDING_SUFFIX = ".pending"
+ASIDE_SUFFIX = ".aside-"  # then the sha256 of the bytes set aside
+# Event rows wait inside events.jsonl, beside the session's older rows. This
+# extra key holds the ``prev`` of the journal row that will commit them.
+STAGED = "journal_prev"
 LEGACY_STEM_LEN = 8
 # Full sanitized ids are kept through this length (a UUID fits). Longer
 # ids take a prefix plus a hash so two long ids cannot share a filename.
@@ -118,19 +127,233 @@ def gist_path(ledger_dir: str, stem: str) -> str:
     return os.path.join(ledger_dir, session_gist_name(stem))
 
 
-def list_session_stems(ledger_dir: str) -> list[str]:
-    """Sorted filename stems of ``session-*.ctx`` in ``ledger_dir``."""
+def text_digest(path: str | os.PathLike[str]) -> str:
+    """SHA-256 of a ledger file as the journal records it, with LF endings."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    return hashlib.sha256(
+        data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).hexdigest()
+
+
+def pending_committed(ledger_dir: str | os.PathLike[str], name: str, row: dict) -> bool:
+    """True when ``row``, the latest for ``name``, names the pending file's text.
+
+    Every writer that leaves a pending file also records ``ledger_file``.
+    """
+    path = os.path.join(ledger_dir, name + PENDING_SUFFIX)
+    if row.get("ledger_file") != name or os.path.islink(path) or not os.path.isfile(path):
+        return False
     try:
-        names = os.listdir(ledger_dir)
+        return row.get("sha256") == text_digest(path)
     except OSError:
+        return False
+
+
+def committed_paths(ledger_dir: str) -> dict[str, str]:
+    """``{stem: path of the session's committed text}``, sorted by stem.
+
+    The one answer every reader uses. It is the pending file when the latest
+    journal row names that file's sha256, whatever the ``.ctx`` holds, and the
+    ``.ctx`` otherwise. Nothing is written. Read the path with
+    :func:`read_ledger_text`.
+    """
+    try:
+        names = set(os.listdir(ledger_dir))
+    except OSError:
+        return {}
+    waiting = {name[:-len(PENDING_SUFFIX)] for name in names
+               if name.endswith(SESSION_SUFFIX + PENDING_SUFFIX)}
+    latest: dict[str, dict] = {}
+    if waiting and not os.path.islink(os.path.join(ledger_dir, "checkpoints.jsonl")):
+        for row in iter_checkpoint_rows(ledger_dir):
+            name = row.get("ledger_file")
+            if isinstance(name, str) and name in waiting:
+                latest[name] = row
+    found: dict[str, str] = {}
+    for name in names | latest.keys():
+        stem = name[len(SESSION_PREFIX):-len(SESSION_SUFFIX)]
+        if not (name.startswith(SESSION_PREFIX) and name.endswith(SESSION_SUFFIX) and stem):
+            continue
+        path = os.path.join(ledger_dir, name)
+        if name in latest and pending_committed(ledger_dir, name, latest[name]):
+            found[stem] = path + PENDING_SUFFIX
+        # A rename may land while this looks, so ask the disk again.
+        elif name in names or os.path.isfile(path):
+            found[stem] = path
+    return dict(sorted(found.items()))
+
+
+def committed_path(ledger_dir: str, stem: str) -> str:
+    """Path to read for one stem. The file may be absent."""
+    return committed_paths(ledger_dir).get(stem) or ctx_path(ledger_dir, stem)
+
+
+def read_ledger_text(path: str) -> str:
+    """Text of a path from :func:`committed_paths`.
+
+    Readers take no lock. When a checkpoint renames the pending file into
+    place first, the same text is at the ``.ctx``.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        if not path.endswith(PENDING_SUFFIX):
+            raise
+    with open(path[:-len(PENDING_SUFFIX)], encoding="utf-8") as handle:
+        return handle.read()
+
+
+def list_session_stems(ledger_dir: str) -> list[str]:
+    """Sorted stems of the sessions that have committed text."""
+    return list(committed_paths(ledger_dir))
+
+
+def _trusted_rows(ledger_dir: str) -> list[dict]:
+    if os.path.islink(os.path.join(ledger_dir, "checkpoints.jsonl")):
         return []
-    stems = []
-    for name in names:
-        if name.startswith(SESSION_PREFIX) and name.endswith(SESSION_SUFFIX):
-            stem = name[len(SESSION_PREFIX):-len(SESSION_SUFFIX)]
-            if stem:
-                stems.append(stem)
-    return sorted(stems)
+    return list(iter_checkpoint_rows(ledger_dir))
+
+
+def _session_of(row: dict) -> str:
+    return str(row.get("session") or "")
+
+
+class _Commits:
+    """Which event rows belong to a checkpoint that has a journal row."""
+
+    def __init__(self, journal: Iterable[dict]) -> None:
+        self.known: set[tuple[str, str]] = set()
+        self.links: set[tuple[str, str, str]] = set()
+        self.unhashed: set[str] = set()
+        for row in journal:
+            session, sha = _session_of(row), row.get("sha256")
+            if isinstance(sha, str):
+                self.known.add((session, sha[:12]))
+                self.links.add((session, sha[:12], str(row.get("prev") or "")))
+            else:
+                self.unhashed.add(session)
+
+    def has(self, row: dict) -> bool:
+        checkpoint, session = row.get("checkpoint"), _session_of(row)
+        if STAGED in row:
+            return (session, str(checkpoint), str(row[STAGED])) in self.links
+        # Hand-written rows name no checkpoint, and a session with journal
+        # rows from before they held a sha256 cannot be judged.
+        return (not checkpoint or session in self.unhashed
+                or (session, str(checkpoint)) in self.known)
+
+
+def committed_events(ledger_dir: str, own: Optional[dict] = None) -> list[dict]:
+    """The events.jsonl rows that count, in file order.
+
+    The one answer every reader uses. A row counts when the journal has a row
+    for its session and checkpoint. Staged rows whose checkpoint is committed
+    replace the session's older rows. ``own`` is a journal row that is about
+    to be written. Nothing is written here.
+    """
+    # Events first: a checkpoint that lands between the two reads can then
+    # only add the journal row that the events just read need.
+    rows = [row for row in load_events(os.path.join(ledger_dir, "events.jsonl"))
+            if isinstance(row, dict)]
+    commits = _Commits(_trusted_rows(ledger_dir) + ([own] if own else []))
+    rows = [row for row in rows if commits.has(row)]
+    renewed = {_session_of(row) for row in rows if STAGED in row}
+    return [{key: value for key, value in row.items() if key != STAGED}
+            for row in rows if STAGED in row or _session_of(row) not in renewed]
+
+
+def settle_events_text(ledger_dir: str, text: str) -> str:
+    """``text`` of events.jsonl with every staged row put in place or dropped."""
+    commits = _Commits(_trusted_rows(ledger_dir))
+    lines = [(raw, event_row(raw)) for raw in text.split("\n") if raw.strip()]
+    renewed = {_session_of(row) for _, row in lines if STAGED in row and commits.has(row)}
+    out = []
+    for raw, row in lines:
+        if STAGED in row:
+            if not commits.has(row):
+                continue
+            del row[STAGED]
+            raw = json.dumps(row)
+        elif row and _session_of(row) in renewed:
+            continue
+        out.append(raw + "\n")
+    return "".join(out)
+
+
+def uncommitted_rows(ledger_dir: str, lines: Iterable[str]) -> set[str]:
+    """The ``lines`` that are staged event rows without their journal row."""
+    commits = _Commits(_trusted_rows(ledger_dir))
+    return {raw for raw in lines
+            if STAGED in (row := event_row(raw)) and not commits.has(row)}
+
+
+def event_row(raw: str) -> dict:
+    """One line of events.jsonl, or ``{}`` when it is not a JSON object."""
+    try:
+        row = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
+def pending_gist_text(ledger_dir: str, stem: str) -> str:
+    """The session's waiting gist when its latest row names it, else ``""``."""
+    latest: dict = {}
+    for row in _trusted_rows(ledger_dir):
+        if row.get("ledger_file") == session_ctx_name(stem):
+            latest = row
+    path = gist_path(ledger_dir, stem) + PENDING_SUFFIX
+    if not latest or os.path.islink(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    # A checkout may have CRLF endings.
+    wanted = latest.get("gist_sha256")
+    for candidate in (text, text.replace("\r\n", "\n")):
+        if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == wanted:
+            return candidate
+    return ""
+
+
+def read_session_gist(ledger_dir: str, stem: str) -> str:
+    """The session's committed gist, or ``""``. Nothing is written."""
+    waiting = pending_gist_text(ledger_dir, stem)
+    if waiting:
+        return waiting
+    try:
+        with open(gist_path(ledger_dir, stem), encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def live_gist_stem(ledger_dir: str) -> str:
+    """Stem whose waiting gist is the text for latest-gist.md, or ``""``.
+
+    That is the session of the last live journal row, unless an archive row
+    (backfill) is newer for the same file: a gist from an archive checkpoint
+    never becomes the latest one.
+    """
+    archived: set[str] = set()
+    for row in reversed(_trusted_rows(ledger_dir)):
+        stem = _ledger_file_stem(row)
+        if not row.get("archive"):
+            return "" if stem in archived else stem
+        archived.add(stem)
+    return ""
+
+
+def _ledger_file_stem(row: dict) -> str:
+    """Stem of the session file a journal row names, or ``""``."""
+    name = row.get("ledger_file")
+    if not (isinstance(name, str) and name.startswith(SESSION_PREFIX)
+            and name.endswith(SESSION_SUFFIX) and name == os.path.basename(name)):
+        return ""
+    return name[len(SESSION_PREFIX):-len(SESSION_SUFFIX)]
 
 
 def _legacy_unambiguous(known: set[str], legacy: str) -> bool:
@@ -194,23 +417,31 @@ def last_live_session_id(ledger_dir: str) -> str:
     return sid or sid_any
 
 
-def stem_on_disk(ledger_dir: str, session_id: str) -> str:
+def _has_text(ledger_dir: str, stem: str, known: Collection[str]) -> bool:
+    return stem in known or os.path.isfile(ctx_path(ledger_dir, stem))
+
+
+def stem_on_disk(ledger_dir: str, session_id: str,
+                 known: Optional[Collection[str]] = None) -> str:
     """Stem of the ctx file for ``session_id``.
 
     Prefer the collision-free file when it exists. Otherwise the legacy
     8-character file, and only when this session owns that prefix.
     Otherwise the collision-free stem (the name a new write would use).
+    ``known`` is :func:`list_session_stems`, for a caller that loops.
     """
+    if known is None:
+        known = list_session_stems(ledger_dir)
     try:
         stem = ledger_stem(session_id)
     except UnsafeSessionId:
         stem = ""
-    if stem and os.path.isfile(ctx_path(ledger_dir, stem)):
+    if stem and _has_text(ledger_dir, stem, known):
         return stem
     legacy = legacy_stem(session_id)
     if (legacy and legacy != stem
-            and os.path.isfile(ctx_path(ledger_dir, legacy))
-            and _legacy_unambiguous(set(list_session_stems(ledger_dir)), legacy)
+            and _has_text(ledger_dir, legacy, known)
+            and _legacy_unambiguous(set(known), legacy)
             and legacy_owned_by(ledger_dir, session_id, legacy)):
         return legacy
     return stem or "unknown"
@@ -225,14 +456,14 @@ def write_stem(ledger_dir: str, session_id: str) -> str:
     legacy file shared with another session is left alone.
     """
     stem = ledger_stem(session_id)
-    if os.path.isfile(ctx_path(ledger_dir, stem)):
+    known = set(list_session_stems(ledger_dir))
+    if _has_text(ledger_dir, stem, known):
         return stem
     legacy = legacy_stem(session_id)
     if not legacy or legacy == stem:
         return stem
-    if not os.path.isfile(ctx_path(ledger_dir, legacy)):
+    if not _has_text(ledger_dir, legacy, known):
         return stem
-    known = set(list_session_stems(ledger_dir))
     if not _legacy_unambiguous(known, legacy):
         return stem
     if not legacy_owned_by(ledger_dir, session_id, legacy):
@@ -240,36 +471,42 @@ def write_stem(ledger_dir: str, session_id: str) -> str:
     return legacy
 
 
-def existing_ctx_path(ledger_dir: str, session_id: str) -> str:
-    """Path of the ctx file when one is already on disk, else ``""``."""
+def existing_ctx_path(ledger_dir: str, session_id: str,
+                      paths: Optional[dict[str, str]] = None) -> str:
+    """Path of the session's committed text when there is any, else ``""``.
+
+    ``paths`` is :func:`committed_paths`, for a caller that loops.
+    """
+    if paths is None:
+        paths = committed_paths(ledger_dir)
     try:
-        stem = stem_on_disk(ledger_dir, session_id)
+        stem = stem_on_disk(ledger_dir, session_id, paths)
     except UnsafeSessionId:
         return ""
-    path = ctx_path(ledger_dir, stem)
+    path = paths.get(stem) or ctx_path(ledger_dir, stem)
     return path if os.path.isfile(path) else ""
 
 
 def resolve_explicit(ledger_dir: str, session_id: str) -> tuple[str, str]:
     """``(stem, path)`` for an explicit session id. The file may be absent."""
-    known = set(list_session_stems(ledger_dir))
+    known = committed_paths(ledger_dir)
     try:
         stem = ledger_stem(session_id)
     except UnsafeSessionId:
         stem = ""
     if stem and stem in known:
-        return stem, ctx_path(ledger_dir, stem)
+        return stem, known[stem]
     legacy = legacy_stem(session_id)
     if (legacy and legacy in known
-            and _legacy_unambiguous(known, legacy)
+            and _legacy_unambiguous(set(known), legacy)
             and legacy_owned_by(ledger_dir, session_id, legacy)):
-        return legacy, ctx_path(ledger_dir, legacy)
+        return legacy, known[legacy]
     if session_id:
         matches = sorted(
             s for s in known
             if s == session_id or s.startswith(session_id))
         if len(matches) == 1:
-            return matches[0], ctx_path(ledger_dir, matches[0])
+            return matches[0], known[matches[0]]
     if stem:
         return stem, ctx_path(ledger_dir, stem)
     return "", ""
@@ -303,8 +540,9 @@ def journal_session_order(ledger_dir: str) -> list[str]:
     """
     order: list[str] = []
     seen: set[str] = set()
+    known = list_session_stems(ledger_dir)
     for full in iter_journal_session_ids(ledger_dir):
-        stem = stem_on_disk(ledger_dir, full)
+        stem = stem_on_disk(ledger_dir, full, known)
         if stem and stem not in seen:
             seen.add(stem)
             order.append(stem)
@@ -412,6 +650,25 @@ def _replace_file(tmp: str, path: str) -> None:
             time.sleep(0.01)
 
 
+def sync_directory(path: str) -> None:
+    """Ask for renames inside ``path`` to survive a power cut, best effort.
+
+    Windows cannot fsync a directory and some filesystems refuse it. That
+    must not stop a checkpoint: file contents have their own fsync, and
+    safety after a killed process does not depend on this one.
+    """
+    if sys.platform == "win32":
+        return
+    try:
+        fd = os.open(path or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return
+
+
 def note_corrupt_ledger(path: str, exc: BaseException) -> dict[str, str]:
     """Record one unreadable ledger. The message names the basename only.
 
@@ -437,8 +694,7 @@ def read_session_document(path: str) -> tuple[Optional[CTXDocument], Optional[di
     from ..core.parser import parse
 
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        text = read_ledger_text(path)
         return parse(text, level=2, filename=os.path.basename(path)), None
     except Exception as exc:  # noqa: BLE001 — recorded, not swallowed
         return None, note_corrupt_ledger(path, exc)

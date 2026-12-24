@@ -7,8 +7,9 @@ what apply actually deletes. Every control here is structural, not
 advisory:
 
 - **Scope is a closed set.** Only direct children of the ledger dir
-  named ``session-<prefix>.ctx`` / ``session-<prefix>-gist.md`` are ever
-  candidates. ``latest-gist.md``, ``project-gist.md``, every journal
+  named ``session-<prefix>.ctx`` / ``session-<prefix>-gist.md``, or the
+  ``.pending`` copies of either and the ``.aside-<sha256>`` copies of that
+  ``.ctx`` left by an interrupted checkpoint, are ever candidates. ``latest-gist.md``, ``project-gist.md``, every journal
   (``checkpoints/events/injections/ratifications``.jsonl) and every
   quarantine file are outside the vocabulary — they cannot be selected,
   not merely "are not selected".
@@ -51,10 +52,11 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import stat
 from dataclasses import dataclass, field
 
-from .ledger import UnsafeSessionId, ledger_stem, legacy_stem
+from .ledger import ASIDE_SUFFIX, PENDING_SUFFIX, UnsafeSessionId, ledger_stem, legacy_stem
 
 RETENTION_LOG = "retention.jsonl"
 # v2 (Finding 3, 2026-08-23): v1 hashed only the delete entries, so an
@@ -69,6 +71,9 @@ RECEIPT_SCHEMA = "ctx-retention/v1"
 
 CTX_PREFIX, CTX_SUFFIX = "session-", ".ctx"
 GIST_SUFFIX = "-gist.md"
+# Copies of a session's text left by an interrupted checkpoint.
+_LEFTOVER = re.compile(
+    rf"({re.escape(PENDING_SUFFIX)}|{re.escape(ASIDE_SUFFIX)}[0-9a-f]{{64}}(-[0-9]+)?)\Z")
 
 # Fixed reason codes — the only strings that can reach a receipt row
 # (TM-7 discipline: a journal must be structurally unable to receive
@@ -201,7 +206,12 @@ def _unsafe_reason(path: str, root: str):
 
 def _session_prefix(name: str):
     """The 8-char-prefix key of a session artifact filename, else None.
-    Only these two shapes exist in retention's vocabulary."""
+    Only these two shapes, and the copies of them that an interrupted
+    checkpoint leaves, exist in retention's vocabulary."""
+    if CTX_SUFFIX + "." in name:
+        name = _LEFTOVER.sub("", name)
+    elif name.endswith(GIST_SUFFIX + PENDING_SUFFIX):
+        name = name.removesuffix(PENDING_SUFFIX)
     if not name.startswith(CTX_PREFIX):
         return None
     if name.endswith(GIST_SUFFIX):

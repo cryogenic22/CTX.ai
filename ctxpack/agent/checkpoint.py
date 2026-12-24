@@ -7,7 +7,10 @@ discards history, deterministically pack the session transcript into a
 
 Artifacts written to <out_dir> (default .claude/ctx/):
 
-- session-<sid>.ctx        the packed session ledger (L2)
+- session-<sid>.ctx        the packed session ledger (L2). Waits as
+                           session-<sid>.ctx.pending until its journal
+                           row is written. The gist and this
+                           session's rows in events.jsonl wait too
 - session-<sid>-gist.md    ≤GIST_BPE_BUDGET prose gist (in-distribution:
                            plain markdown the model reads natively)
 - latest-gist.md           copy of the most recent gist (SessionStart
@@ -37,22 +40,33 @@ from ..core.packer.entity_resolver import resolve_entities
 from ..core.serializer import serialize
 from .capture_config import CaptureConfig, load_capture_config
 from .filelock import ledger_lock
-from .journal_integrity import JOURNAL, next_journal_link
+from .journal_integrity import (
+    JOURNAL, next_journal_link, recover_pending, set_aside, settle_views,
+)
 from .ledger import (
+    PENDING_SUFFIX,
+    STAGED,
     UnsafeSessionId,
+    _replace_file,
     append_text,
     atomic_write_text,
+    committed_events,
+    committed_paths,
     ctx_path as ledger_ctx_path,
+    event_row,
     gist_path as ledger_gist_path,
     iter_checkpoint_rows,
     journal_session_order,
+    live_gist_stem,
     ledger_stem,
-    list_session_stems,
     session_ctx_name,
     matching_stems,
+    pending_gist_text,
+    read_ledger_text,
     read_session_document,
     stem_on_disk,
     rewrite_text,
+    sync_directory,
     write_stem,
     _kind_of,
     _kv,
@@ -417,8 +431,12 @@ def build_gist(parsed: ParsedTranscript,
 
 
 def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
-                 sha: str, lint_rows=None) -> int:
-    """Materialize this session's event rows in events.jsonl.
+                 sha: str, previous: str, lint_rows=None) -> int:
+    """Stage this session's event rows in events.jsonl.
+
+    The rows wait beside the session's older block, marked with the link of
+    the journal row that will commit them. ``settle_views`` then gives the
+    view described here.
 
     Spec v1.1 §5: the transcript is the single event source and
     events.jsonl is a materialized view of it — so the session's block
@@ -528,38 +546,14 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
        transcript_greps=parsed.stats.transcript_greps)
 
     def _merge(current: str) -> str:
-        before, after = _split_event_text(current, sid)
-        return _join_event_lines(before, rows, after)
+        lines = [raw for raw in current.split("\n") if raw.strip()]
+        at = next((i for i, raw in enumerate(lines)
+                   if event_row(raw).get("session") == sid), len(lines))
+        lines[at:at] = [json.dumps({**row, STAGED: previous}) for row in rows]
+        return "".join(raw + "\n" for raw in lines)
 
     rewrite_text(events_path, _merge)
     return len(rows)
-
-
-def _split_event_text(current: str, sid: str) -> tuple[list[str], list[str]]:
-    """Lines before and after this session's block. Other lines stay raw."""
-    before: list[str] = []
-    after: list[str] = []
-    target = before
-    for raw in current.split("\n"):
-        if not raw.strip():
-            continue
-        try:
-            row_sid = json.loads(raw).get("session")
-        except json.JSONDecodeError:
-            target.append(raw)
-            continue
-        if row_sid == sid:
-            target = after
-            continue
-        target.append(raw)
-    return before, after
-
-
-def _join_event_lines(before: list[str], rows: list, after: list[str]) -> str:
-    parts = [raw + "\n" for raw in before]
-    parts.extend(json.dumps(row) + "\n" for row in rows)
-    parts.extend(raw + "\n" for raw in after)
-    return "".join(parts)
 
 
 def _literal_fidelity(corpus, ledger_text: str) -> "tuple[float, int, int]":
@@ -593,16 +587,10 @@ def _literal_fidelity(corpus, ledger_text: str) -> "tuple[float, int, int]":
 def _prior_fact_ids(out_dir: str) -> list[str]:
     """Fact ids already on disk, sorted by filename then appearance."""
     found: list[str] = []
-    try:
-        names = sorted(os.listdir(out_dir))
-    except OSError:
-        return found
-    for name in names:
-        if not (name.startswith("session-") and name.endswith(".ctx")):
-            continue
+    paths = committed_paths(out_dir)
+    for stem in sorted(paths, key=session_ctx_name):
         try:
-            with open(os.path.join(out_dir, name), encoding="utf-8") as handle:
-                found.extend(iter_fact_ids(handle.read()))
+            found.extend(iter_fact_ids(read_ledger_text(paths[stem])))
         except (OSError, UnicodeError):
             continue
     return found
@@ -699,13 +687,14 @@ def _ledger_records(out_dir: str, skip_sid: str = "") -> list:
     skip = skip_sid or ""
     # Journal order, then any file the journal does not mention.
     ordered = [s for s in journal_session_order(out_dir) if s != skip]
-    for sid in list_session_stems(out_dir):
+    paths = committed_paths(out_dir)
+    for sid in paths:
         if sid != skip and sid not in ordered:
             ordered.append(sid)
     records: list[dict] = []
     for sid in ordered:
-        path = ledger_ctx_path(out_dir, sid)
-        doc, diag = read_session_document(path)
+        doc, diag = read_session_document(
+            paths.get(sid) or ledger_ctx_path(out_dir, sid))
         if diag is not None or doc is None:
             continue
         for section in _sections(doc):
@@ -808,7 +797,9 @@ def _write_checkpoint(
 ) -> CheckpointResult:
     import time
 
+    recover_pending(out_dir)
     separator, previous = next_journal_link(out_dir)
+    settle_views(out_dir)
     corpus = parsed.corpus
 
     # A pinned date (--as-of or CTXPACK_AS_OF) makes the journal row
@@ -835,7 +826,15 @@ def _write_checkpoint(
     prev_turns = _last_checkpoint_turns(out_dir, parsed.session_id)
 
     ctx_path = ledger_ctx_path(out_dir, sid)
-    atomic_write_text(ctx_path, ledger_text)
+    # The journal row below is the commit point. Until it is written the
+    # .ctx keeps the text its last row names, so a crash at any line here
+    # leaves a ledger that still verifies; recover_pending finishes or sets
+    # aside the pending file. The event rows and the gist wait the same way
+    # and settle_views finishes or drops them.
+    pending_path = ctx_path + PENDING_SUFFIX
+    # Only committed text beside an edited .ctx can still be here. Keep it.
+    set_aside(pending_path)
+    atomic_write_text(pending_path, ledger_text)
 
     sha = hashlib.sha256(ledger_text.encode("utf-8")).hexdigest()
 
@@ -861,7 +860,7 @@ def _write_checkpoint(
         from ..core.errors import classify_exception
         lint_error = classify_exception(exc)
 
-    _emit_events(out_dir, parsed, corpus, sha, lint_rows=lint_rows)
+    _emit_events(out_dir, parsed, corpus, sha, previous, lint_rows=lint_rows)
 
     # rank = fold(events, policy), spec v1.1 §6 — folded AFTER this
     # checkpoint's events land so the gist sees its own session's facts.
@@ -869,7 +868,8 @@ def _write_checkpoint(
     # workspaces (benchmark harnesses) are excluded from the fold.
     policy = rank.resolve_policy()
     ranks = rank.fold_events(
-        rank.load_events(os.path.join(out_dir, "events.jsonl")),
+        committed_events(out_dir, own={
+            "session": parsed.session_id, "sha256": sha, "prev": previous}),
         policy=policy,
         project_root=parsed.stats.cwd or "")
 
@@ -878,9 +878,7 @@ def _write_checkpoint(
         parsed, ranks=ranks, conflicts=lint_rows, lint_meta=lint_meta,
         prior_records=_ledger_records(out_dir, skip_sid=sid))
     gist_path = ledger_gist_path(out_dir, sid)
-    atomic_write_text(gist_path, gist_text)
-    if not archive:
-        atomic_write_text(os.path.join(out_dir, "latest-gist.md"), gist_text)
+    atomic_write_text(gist_path + PENDING_SUFFIX, gist_text)
 
     gist_bpe = _count_bpe(gist_text)
     gist_sha = hashlib.sha256(gist_text.encode("utf-8")).hexdigest()
@@ -971,9 +969,12 @@ def _write_checkpoint(
         }),
         "stats": parsed.stats.to_dict(),
     }
+    sync_directory(out_dir)
     append_text(
         os.path.join(out_dir, JOURNAL),
         separator + json.dumps(journal_entry) + "\n", preserve_lf=True)
+    _replace_file(pending_path, ctx_path)
+    settle_views(out_dir)
 
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that
@@ -1068,6 +1069,9 @@ def find_live_transcript(project_dir: str = ".",
 
 def read_latest_gist(out_dir: str = ".claude/ctx") -> str:
     """Return the most recent gist text, or empty string if none exists."""
+    waiting = pending_gist_text(out_dir, live_gist_stem(out_dir))
+    if waiting:
+        return waiting
     path = os.path.join(out_dir, "latest-gist.md")
     try:
         with open(path, encoding="utf-8") as f:
@@ -1118,7 +1122,8 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     the earlier copy out of the rollup. ``done_milestones`` drops items
     scoped only to those milestones (see ``live_set_from_records``).
     """
-    on_disk_list = list_session_stems(out_dir)
+    paths = committed_paths(out_dir)
+    on_disk_list = list(paths)
     on_disk = set(on_disk_list)
     if not on_disk and not os.path.isdir(out_dir):
         return ""
@@ -1136,7 +1141,7 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     records: list[dict] = []
     candidates: list[tuple] = []
     for sid in ordered:
-        doc, diag = read_session_document(ledger_ctx_path(out_dir, sid))
+        doc, diag = read_session_document(paths[sid])
         if diag is not None or doc is None:
             continue
         for section in _sections(doc):

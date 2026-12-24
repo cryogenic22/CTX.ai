@@ -37,6 +37,7 @@ from .checkpoint import (
 )
 from .ledger import (
     UnsafeSessionId,
+    committed_paths,
     existing_ctx_path,
     legacy_owned_by,
     legacy_stem,
@@ -129,6 +130,7 @@ def capture_coverage(project_dir: str = ".",
     excluded = (
         set(matching_stems(stems, exclude_session)) if exclude_session else set()
     )
+    paths = committed_paths(out_dir)
     for name in names:
         stem = name[:-6]
         tpath = os.path.join(tdir, name)
@@ -137,7 +139,7 @@ def capture_coverage(project_dir: str = ".",
         except OSError:
             continue
         try:
-            ctx_path = existing_ctx_path(out_dir, stem) or os.path.join(
+            ctx_path = existing_ctx_path(out_dir, stem, paths) or os.path.join(
                 out_dir, f"session-{ledger_stem(stem)}.ctx")
         except UnsafeSessionId:
             # An unsafe id has no collision-free stem. The 8-char slice is

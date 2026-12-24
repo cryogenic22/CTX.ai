@@ -36,6 +36,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
 from ...agent.checkpoint import read_startup_context
+from ...agent.ledger import list_session_stems
 from ...agent.session_reader import (
     _kind_of,
     _kv,
@@ -347,9 +348,7 @@ def generate_probes(ledger_dir: str, n: int = 20, seed: int = 42,
                     candidates=probe_candidates,
                     meta: "Optional[dict]" = None) -> list[Probe]:
     """Seeded, type-stratified sample across every session in the ledger."""
-    sids = sorted(
-        os.path.basename(p)[len("session-"):-len(".ctx")]
-        for p in glob.glob(os.path.join(ledger_dir, "session-*.ctx")))
+    sids = list_session_stems(ledger_dir)
     pool: list[Probe] = []
     for sid in sids:
         try:

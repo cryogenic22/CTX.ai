@@ -31,6 +31,7 @@ import os
 from dataclasses import dataclass
 
 from ...agent.checkpoint import run_checkpoint
+from ...agent.ledger import list_session_stems, session_ctx_name
 from ...agent.session_reader import (
     _kind_of,
     _kv,
@@ -268,8 +269,7 @@ def fork_warn_block(ledger_dir: str) -> str:
     if not graph.conflicts:
         return ""
     fid_map: "dict[str, tuple[str, str, int]]" = {}
-    for path in sorted(glob.glob(os.path.join(ledger_dir, "session-*.ctx"))):
-        sid = os.path.basename(path)[len("session-"):-len(".ctx")]
+    for sid in sorted(list_session_stems(ledger_dir), key=session_ctx_name):
         try:
             for fid, text, turn in _decision_rows(ledger_dir, sid):
                 fid_map[fid] = (sid, text, turn)

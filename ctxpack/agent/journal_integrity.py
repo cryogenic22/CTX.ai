@@ -10,18 +10,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, NoReturn
 
-from .ledger import UnsafeSessionId, ledger_stem, legacy_stem, session_ctx_name
+from .ledger import (
+    ASIDE_SUFFIX, GIST_SUFFIX, PENDING_SUFFIX, SESSION_PREFIX, STAGED, UnsafeSessionId,
+    _read_text, _replace_file, atomic_write_text, committed_paths,
+    ledger_stem, legacy_stem, live_gist_stem, pending_committed, pending_gist_text,
+    rewrite_text, session_ctx_name, settle_events_text, text_digest as _text_digest,
+)
 
 JOURNAL = "checkpoints.jsonl"
 _ZERO = "0" * 64
 _LF = b"\n"
 _SESSION_FILE = re.compile(r"session-[A-Za-z0-9._-]+\.ctx\Z")
+_WAITING = re.compile(r"(session-([A-Za-z0-9._-]+)(\.ctx|-gist\.md))\.pending\Z")
+_ASIDE = re.compile(r"session-[A-Za-z0-9._-]+\.ctx\.aside-([0-9a-f]{64})(?:-[0-9]+)?\Z")
 
 
 @dataclass(frozen=True)
 class IntegrityReport:
     issues: tuple[str, ...] = ()
     unhashed: int = 0
+    # Session files whose latest row is committed but whose new text still
+    # waits in the pending file. The next checkpoint puts it in place.
+    pending: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -139,7 +149,10 @@ def _retired(directory: Path) -> set[str]:
         except (ValueError, RecursionError):
             continue
         if row.get("schema") == RECEIPT_SCHEMA and isinstance(row.get("deleted"), list):
-            deleted.update(item for item in row["deleted"] if _safe_name(item))
+            # A first checkpoint can be retired while only its pending file exists.
+            names = (item.removesuffix(PENDING_SUFFIX) for item in row["deleted"]
+                     if isinstance(item, str))
+            deleted.update(name for name in names if _safe_name(name))
     return deleted
 
 
@@ -155,8 +168,17 @@ def _legacy_names(row: dict) -> tuple[str, ...]:
 
 
 def verify_journal_integrity(ledger_dir: str | os.PathLike[str]) -> IntegrityReport:
-    """Read the ledger and validate the chain and the latest named file hashes."""
-    directory = Path(ledger_dir)
+    """Read the ledger and validate the chain and the latest named file hashes.
+
+    This takes no lock, so a checkpoint can land between two of its reads and
+    look like a mismatch. Issues are therefore reported from a second read.
+    Damage at rest gives the same answer twice.
+    """
+    report = _read_and_check(Path(ledger_dir))
+    return report if report.ok else _read_and_check(Path(ledger_dir))
+
+
+def _read_and_check(directory: Path) -> IntegrityReport:
     try:
         paths = sorted(directory.glob("session-*.ctx"))
         if (directory / JOURNAL).is_symlink():
@@ -164,12 +186,17 @@ def verify_journal_integrity(ledger_dir: str | os.PathLike[str]) -> IntegrityRep
         data = journal_bytes(directory)
     except OSError:
         return IntegrityReport((JOURNAL,))
+    return _check(directory, paths, data)
+
+
+def _check(directory: Path, paths: list[Path], data: bytes) -> IntegrityReport:
     rows, issues, _ = _parse(data)
     files = {path.name: path for path in paths if _safe_name(path.name)}
     if len(files) != len(paths):
         issues.append("invalid session file name")
     retired = _retired(directory)
-    latest: dict[str, dict] = {}
+    named: dict[str, list[dict]] = {}
+    pending: list[str] = []
     unhashed = 0
     for number, row in rows:
         if "sha256" not in row:
@@ -191,21 +218,136 @@ def verify_journal_integrity(ledger_dir: str | os.PathLike[str]) -> IntegrityRep
                 continue
             name = next((name for name in candidates if name in files),
                         next((name for name in candidates if name in retired), candidates[0]))
-        latest[name] = row
+        named.setdefault(name, []).append(row)
 
-    for name in sorted(files.keys() | latest.keys()):
-        path, latest_row = files.get(name), latest.get(name)
+    for name in sorted(files.keys() | named.keys()):
+        path, history = files.get(name), named.get(name, [])
         if path is None:
-            if name not in retired:
+            # Absent is an earlier state only before the first row or after
+            # retention. Otherwise somebody removed the file.
+            earlier = len(history) == 1 or name in retired
+            if earlier and pending_committed(directory, name, history[-1]):
+                pending.append(name)
+            elif name not in retired:
                 issues.append(name)
-        elif latest_row is None or path.is_symlink():
+            continue
+        latest_row = history[-1] if history else None
+        if latest_row is None or path.is_symlink():
             issues.append(name)
         elif "sha256" in latest_row:
             try:
-                digest = _digest(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+                digest = _text_digest(path)
             except OSError:
                 issues.append(name)
                 continue
             if latest_row["sha256"] != digest:
-                issues.append(name)
-    return IntegrityReport(tuple(dict.fromkeys(issues)), unhashed)
+                # A pending file excuses only text an earlier row recorded,
+                # so it cannot launder an edited .ctx.
+                if (any(row.get("sha256") == digest for row in history[:-1])
+                        and pending_committed(directory, name, latest_row)):
+                    pending.append(name)
+                else:
+                    issues.append(name)
+    return IntegrityReport(tuple(dict.fromkeys(issues)), unhashed, tuple(pending))
+
+
+def recover_pending(ledger_dir: str) -> None:
+    """Settle pending files left by a crash. The checkpoint writer holds the lock.
+
+    A file the journal committed goes into place, unless the .ctx it would
+    replace matches no recorded state: then both stay, the edit stays reported
+    and readers keep reading the committed text. A file that only repeats the
+    .ctx goes the same way. Every other pending file is renamed to a name that
+    carries its sha256. Nothing is deleted and the journal is not touched.
+    """
+    directory = Path(ledger_dir)
+    left = sorted(path for path in directory.glob("session-*.ctx" + PENDING_SUFFIX)
+                  if path.is_symlink() or path.is_file())
+    if not left:
+        return
+    if (directory / JOURNAL).is_symlink():
+        raise ValueError("journal is a symbolic link")
+    committed = _check(directory, sorted(directory.glob("session-*.ctx")),
+                       journal_bytes(directory)).pending
+    in_use = {os.path.basename(path) for path in committed_paths(ledger_dir).values()}
+    for path in left:
+        target = path.with_name(path.name.removesuffix(PENDING_SUFFIX))
+        if target.name in committed or _same_bytes(path, target):
+            _replace_file(os.fspath(path), os.fspath(target))
+        elif path.name not in in_use:
+            set_aside(path)
+
+
+def settle_views(ledger_dir: str) -> None:
+    """Put gists and event rows in place when the journal committed them.
+
+    The others are dropped, not kept aside: both are views the transcript can
+    produce again. The checkpoint writer holds the lock, and calls this both
+    after its own journal row and before it starts, to finish what a killed
+    checkpoint left.
+    """
+    directory = Path(ledger_dir)
+    for path in sorted(directory.glob(f"{SESSION_PREFIX}*{GIST_SUFFIX}{PENDING_SUFFIX}")):
+        if not (path.is_symlink() or path.is_file()):
+            continue
+        stem = path.name[len(SESSION_PREFIX):-len(GIST_SUFFIX + PENDING_SUFFIX)]
+        text = pending_gist_text(ledger_dir, stem)
+        if not text:
+            path.unlink()
+            continue
+        # latest-gist.md first: until the rename, readers use the pending copy.
+        if live_gist_stem(ledger_dir) == stem:
+            atomic_write_text(os.fspath(directory / "latest-gist.md"), text)
+        _replace_file(os.fspath(path), os.fspath(path).removesuffix(PENDING_SUFFIX))
+    events = os.fspath(directory / "events.jsonl")
+    if f'"{STAGED}"' in _read_text(events):
+        rewrite_text(events, lambda text: settle_events_text(ledger_dir, text))
+
+
+def set_aside(pending: str | os.PathLike[str]) -> None:
+    """Rename a pending file, if there is one, to a name with its sha256."""
+    path = Path(pending)
+    if os.path.lexists(path):
+        target = _aside_path(path, path.name.removesuffix(PENDING_SUFFIX))
+        _replace_file(os.fspath(path), os.fspath(target))
+
+
+def leftover_files(ledger_dir: str | os.PathLike[str]) -> list[str]:
+    """Names of files a killed checkpoint left that no reader uses.
+
+    These are pending files the journal did not commit, pending files that
+    only repeat the file beside them, and files set aside whose name carries
+    the sha256 of their bytes. A pending file the journal committed is the
+    session's text, so it is not one of them.
+    """
+    directory = Path(ledger_dir)
+    in_use = set(committed_paths(os.fspath(directory)).values())
+    found = []
+    for path in sorted(item for item in directory.iterdir() if item.is_file()):
+        waiting, aside = _WAITING.match(path.name), _ASIDE.match(path.name)
+        if waiting:
+            name, stem, kind = waiting.groups()
+            used = (bool(pending_gist_text(os.fspath(directory), stem))
+                    if kind == GIST_SUFFIX else os.fspath(path) in in_use)
+            if not used or _same_bytes(path, directory / name):
+                found.append(path.name)
+        elif aside and _digest(path.read_bytes()) == aside[1]:
+            found.append(path.name)
+    return found
+
+
+def _same_bytes(path: Path, target: Path) -> bool:
+    """True when renaming ``path`` over ``target`` would lose nothing."""
+    return not any(item.is_symlink() or not item.is_file() for item in (path, target)
+                   ) and path.read_bytes() == target.read_bytes()
+
+
+def _aside_path(path: Path, name: str) -> Path:
+    data = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+    first = target = path.with_name(name + ASIDE_SUFFIX + _digest(data))
+    number = 0
+    # The same bytes may share one name. Anything else there is kept.
+    while os.path.lexists(target) and not _same_bytes(path, target):
+        number += 1
+        target = first.with_name(f"{first.name}-{number}")
+    return target
