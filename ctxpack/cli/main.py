@@ -2283,7 +2283,9 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
             result = session_timeline(doc, sid, kinds=kinds or None,
                                       limit=args.limit)
         elif args.action == "decisions":
-            result = session_decisions(doc, sid, ledger_dir=args.ledger)
+            result = session_decisions(
+                doc, sid, ledger_dir=args.ledger,
+                current_only=not args.session_id)
         elif args.action == "literals":
             result = session_literals(doc, sid)
         elif args.action == "graph":

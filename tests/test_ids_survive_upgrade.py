@@ -34,7 +34,8 @@ from ctxpack.agent.ledger import iter_checkpoint_rows
 from ctxpack.agent.ratification import record_ratification
 from ctxpack.agent.retention import apply_retention, plan_retention
 from ctxpack.agent.session_reader import (
-    load_session, session_recall, session_why, session_why_across)
+    load_session, session_decisions, session_recall, session_resume, session_why,
+    session_why_across)
 from ctxpack.agent.verify import _load_facts
 from ctxpack.cli.main import main
 from ctxpack.core.factid import fact_id
@@ -710,6 +711,77 @@ def test_why_and_recall_find_a_fact_by_its_old_id(ledger, monkeypatch):
     for text in (session_recall(doc, sid, section=old, ledger_dir=out)["text"],
                  handle_session_recall({"section": old, "ledger_dir": out})):
         assert "Redis" in text and f"**Superseded by**: {_id(MEMCACHED)}" in text
+
+
+def _tellers(out, sid, word, new):
+    """What each reader of the new fact says of it, by name."""
+    doc, _sid = load_session(out, sid)
+    latest = {"ledger_dir": out}
+    return {
+        "why, a word": session_why_across(out, word).get("note", ""),
+        "why, the new id": session_why_across(out, new).get("note", ""),
+        "why, one session": session_why(doc, sid, word, out).get("note", ""),
+        "why, MCP": json.loads(handle_session_why(
+            {"key": new, **latest})).get("note", ""),
+        "recall, a word": session_recall(doc, sid, query=word, ledger_dir=out)["text"],
+        "recall, the new id": session_recall(
+            doc, sid, section=new, ledger_dir=out)["text"],
+        "recall, MCP": handle_session_recall({"query": word, **latest}),
+        "decisions": session_decisions(doc, sid, ledger_dir=out).get("note", ""),
+        "resume": session_resume(out, sid).get("note", ""),
+    }
+
+
+@pytest.mark.parametrize("last", ["first001", "third003"])
+def test_a_fact_that_an_old_id_may_mean_says_so(ledger, monkeypatch, capsys, last):
+    """The text of the old id is gone, so nothing proves what it is now. The
+    fact stays current, and every reader that shows it names the old id. With
+    another latest session, recall finds it in an older one."""
+    ledger.say("first001", REDIS, JSON_LOGS)
+    ledger.say("second02", _retract(REDIS_BOLD))
+    ledger.say("third003", FILES)
+    with _older(monkeypatch, {REDIS: REDIS_BOLD}):
+        ledger.pack("first001", "second02")
+    _retain(ledger.out, capsys)
+    ledger.pack(*dict.fromkeys(["first001", last]))
+    out, old, new = str(ledger.out), _id(REDIS_BOLD), _id(REDIS)
+    assert REDIS in ledger.live()  # Named, not applied.
+    line = f"`{old}` is an old id. Its statement was read again and {UNSURE}: `{new}`."
+    for name, text in _tellers(out, "first001", "Redis", new).items():
+        assert text.count(line) == 1, name
+    for match in session_why_across(out, new)["matches"]:
+        assert "retracted" not in match and "supersession" not in match
+    doc, sid = load_session(out, "first001")
+    row, _logs = session_decisions(doc, sid, ledger_dir=out)["decisions"]
+    assert row["text"] == REDIS and "retracted" not in row
+    # A fact that the old id cannot mean is left alone.
+    for name, text in _tellers(out, "first001", "JSON", _id(JSON_LOGS)).items():
+        assert (UNSURE in text) is (name in ("decisions", "resume")), name
+    # Asked for the old id itself, `why` says it once.
+    assert session_why_across(out, old)["note"].count(UNSURE) == 1
+
+    # Withdrawn by its new id, the question is settled.
+    ledger.say("fourth04", _retract(REDIS))
+    ledger.pack("fourth04")
+    assert REDIS not in ledger.live()
+    for name, text in _tellers(out, "first001", "Redis", new).items():
+        assert UNSURE not in text, name
+
+
+def test_an_old_id_sure_in_one_session_and_not_in_another_is_said_once(
+        ledger, monkeypatch, capsys):
+    """Forward guard: `why` by the old id finds the new fact, whose own note
+    would repeat what the note on the id says."""
+    ledger.say("first001", REDIS)
+    ledger.say("third003", REDIS)
+    ledger.say("second02", _retract(REDIS_BOLD))
+    with _older(monkeypatch, {REDIS: REDIS_BOLD}):
+        ledger.pack("first001", "third003", "second02")
+    os.remove(ledger.out / "session-first001.ctx")
+    ledger.pack("first001", "third003")
+    found = session_why_across(str(ledger.out), _id(REDIS_BOLD))
+    assert len(found["matches"]) > 1
+    assert found["note"].count(UNSURE) == 1
 
 
 def test_a_ratification_follows_its_fact(ledger, monkeypatch):

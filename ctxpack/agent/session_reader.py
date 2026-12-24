@@ -11,7 +11,8 @@ mid-session, exposed via MCP tools and ``ctxpack session``:
             attention-tax for, served as a lookup
 - decisions the stakes trio (decisions / constraints / failed approaches)
             in one call, with turn provenance; rows no marker line
-            stated are listed apart, labelled ``unmarked``
+            stated are listed apart, labelled ``unmarked``; what another
+            session withdrew is left out, or marked when a session is named
 - why       provenance for a key: where a value came from, and its
             supersession chain when the value was revised
 - literals  every verbatim identifier banked (bulk complement to why)
@@ -28,7 +29,7 @@ import os
 import re
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Container, Iterable, Optional
 
 from ..core.errors import ParseError
 from ..core.hydrator import hydrate_by_name, hydrate_by_query, list_sections
@@ -61,8 +62,9 @@ from .ledger import (
 )
 
 if TYPE_CHECKING:
+    from ..core.supersession_dag import SupersessionEdge
     from .fact_order import FactOrder
-    from .live_set import LiveSet
+    from .live_set import LiveSet, Retraction
 
 DEFAULT_LEDGER_DIR = ".claude/ctx"
 
@@ -357,8 +359,7 @@ def _not_current(ledger_dir: str, text: str) -> tuple[str, set[str]]:
     named = [f"{fid} was {what}" for fid, what in sorted(gone.items())
              if fid in text]
     note = f" No longer current: {', '.join(named)}." if named else ""
-    note += "".join(f" {line[2:]}" for line in _unproven(
-        live, [fid for fid, _by in live.unproven if fid in text]))
+    note += "".join(f" {line[2:]}" for line in _unmatched_ids(live, text))
     return note, broken
 
 
@@ -499,7 +500,7 @@ def session_timeline(
 def session_decisions(doc: CTXDocument, sid: str, *,
                       done_milestones=(),
                       ledger_dir: Optional[str] = None,
-                      live: "Optional[LiveSet]" = None) -> dict[str, Any]:
+                      current_only: bool = False) -> dict[str, Any]:
     """The stakes trio that is still live: not superseded, retracted, or stale.
 
     Same selector as the session gist and the project gist
@@ -507,12 +508,21 @@ def session_decisions(doc: CTXDocument, sid: str, *,
     preserved. History remains in the ledger. ``unmarked`` holds the
     decisions and constraints that no marker line stated: candidates to
     read, not rules to follow. With ``ledger_dir``, a row that another
-    session there states with a marker is binding here too. ``live``, the
-    live set of the whole ledger, replaces the one of this session: then only
-    the rows that are current in the project are listed.
+    session there states with a marker is binding here too.
+
+    With ``ledger_dir`` the whole ledger decides what is current. A row that
+    another session withdrew stays, since this session holds it, but with
+    ``superseded_by`` or ``retracted``. ``current_only`` leaves it out: that
+    is the answer when nobody asked for one session by name. What another
+    session withdrew and is left out is in ``changed_choices``, ``retracted``
+    or the ``facts`` of a conflict, and ``note`` names what is not certain.
+    ``changed_choices`` follows a choice through later sessions, and marks an
+    entry whose new choice is no longer current like a row.
     """
+    from ..core.supersession_dag import build_graph
     from .fact_order import FactOrder
-    from .live_set import choice_was, live_set_from_records, said_at
+    from .live_set import (
+        choice_was, live_set_from_records, named_targets, open_forks, said_at)
 
     out: dict[str, list[dict[str, Any]]] = {
         "decisions": [], "constraints": [], "failed_approaches": [],
@@ -552,20 +562,36 @@ def session_decisions(doc: CTXDocument, sid: str, *,
             "section": s.name,
             "fact_id": fid,
         }))
-    if live is None:
-        live = live_set_from_records(
-            records, done_milestones=done_milestones,
-            order=FactOrder(ledger_dir or "", read={sid}))
-    live_ids = {fact.fact_id for fact in live.facts}
-    unmarked = {fact.fact_id: fact for fact in live.facts if fact.unmarked}
+    own = live = live_set_from_records(
+        records, done_milestones=done_milestones,
+        order=FactOrder(ledger_dir or "", read={sid}))
+    note = ""
+    if ledger_dir:
+        live, broken = _ledger_live(ledger_dir, done_milestones)
+        note = _unread_note(ledger_dir, broken)
+    shown = {fact.fact_id: fact
+             for fact in (*(() if current_only else own.facts), *live.facts)}
+    held = {fid for row in records
+            for fid in (row["fact_id"], *named_targets(row)) if fid}
+    note = " ".join(filter(None, [
+        *(line[2:] for line in _unmatched_ids(live, held)), note]))
+    withdrawn = {item.fact_id: item for item in live.retractions}
+    after, withdrawn_by = _chains(live)
+    retracted: list[dict[str, Any]] = []
+    unmarked = {fid: fact for fid, fact in shown.items() if fact.unmarked}
     if unmarked and ledger_dir:
         for fid in _marked_ids(ledger_dir):
             unmarked.pop(fid, None)
     kept: list[tuple[int, str, dict[str, Any]]] = []
     for index, bucket, row in rows:
         fid = row.get("fact_id") or ""
-        if fid and fid not in live_ids:
+        if fid and fid not in shown:
+            if fid in withdrawn:
+                retracted.append({"fact_id": fid, "text": row["text"],
+                                  **_retraction(withdrawn[fid])})
             continue
+        if fid not in live.live_ids:
+            row = {**row, **withdrawn_by(fid)}
         if fid in unmarked:
             bucket = "unmarked"
             row = {**row, **_unmarked_label(unmarked[fid])}
@@ -573,32 +599,86 @@ def session_decisions(doc: CTXDocument, sid: str, *,
     kept.sort(key=lambda item: (item[2]["turn"], item[0]))
     for _index, bucket, row in kept:
         out[bucket].append(row)
+    followed = after(held)
     changed = [{
         "old_id": repl.old_id,
         "new_id": repl.new_id,
         "was": choice_was(repl.old_text) if repl.old_text else "",
         "now": repl.new_text,
         "reason": repl.reason,
-    } for repl in live.replacements]
+        **withdrawn_by(repl.new_id),
+    } for repl in live.replacements
+        if repl.old_id in followed or repl.new_id in held]
+    texts = {fact.fact_id: fact.text for fact in (*live.facts, *live.stale)}
     return {"session": sid, **out,
             "counts": {k: len(v) for k, v in out.items()},
             "changed_choices": changed,
             "conflicts": [
-                {"roots": list(fork.roots),
-                 "heads": [{"fact_id": hid, "text": text}
-                           for hid, text in fork.heads]}
-                for fork in live.conflicts
-            ]}
+                {"roots": fork.roots,
+                 "heads": [{"fact_id": hid, "text": texts.get(hid, "")}
+                           for hid in fork.heads],
+                 "facts": fork.facts}
+                for fork in open_forks(build_graph(live.edges), withdrawn)
+                if held.intersection(fork.facts)
+            ],
+            **({"retracted": retracted} if retracted else {}),
+            **({"note": note} if note else {})}
 
 
-def _ledger_live(ledger_dir: str) -> "tuple[LiveSet, set[str]]":
+def _retraction(item: "Retraction") -> dict[str, Any]:
+    return {"reason": item.reason, "session": item.session, "turn": item.turn}
+
+
+def _chains(live: "LiveSet") -> tuple[
+        Callable[[Iterable[str]], set[str]], Callable[[str], dict[str, Any]]]:
+    """Two functions over the withdrawals that apply. The first gives some
+    facts and all that replaced them, step by step. The second gives the marks
+    of one fact, none when it is current: ``superseded_by`` and ``retracted``
+    as ``why`` shows them, and ``leads_to``, the facts where the chain ends,
+    when what replaced it directly is not current either."""
+    heads: dict[str, list[SupersessionEdge]] = {}
+    for edge in live.edges:
+        heads.setdefault(edge.base, []).append(edge)
+    gone = {item.fact_id: {"retracted": _retraction(item)}
+            for item in live.retractions}
+    texts = {fact.fact_id: fact.text for fact in live.facts}
+
+    def after(fact_ids: Iterable[str]) -> set[str]:
+        found: set[str] = set()
+        todo = list(fact_ids)
+        while todo:
+            if (fid := todo.pop()) not in found:
+                found.add(fid)
+                todo.extend(edge.head for edge in heads.get(fid, ()))
+        return found
+
+    def withdrawn_by(fact_id: str) -> dict[str, Any]:
+        marks: dict[str, Any] = dict(gone.get(fact_id, {}))
+        if fact_id in heads:
+            direct = {edge.head for edge in heads[fact_id]}
+            ends = after(direct) - heads.keys()
+            marks["superseded_by"] = [
+                {"fact_id": edge.head, "turn": edge.turn, "reason": edge.reason,
+                 "session": edge.session} for edge in heads[fact_id]]
+            if ends != direct or ends & gone.keys():
+                marks["leads_to"] = [
+                    {"fact_id": fid, "text": texts.get(fid, ""), **gone.get(fid, {})}
+                    for fid in sorted(ends)]
+        return marks
+
+    return after, withdrawn_by
+
+
+def _ledger_live(ledger_dir: str, done_milestones: Iterable[str] = (),
+                 ) -> "tuple[LiveSet, set[str]]":
     """The live set over every session, the one the brief shows, and the names
     of the session files that could not be read."""
     from .brief import _load_ledger
     from .live_set import ledger_live_set
 
     records, _files, diagnostics = _load_ledger(ledger_dir)
-    return (ledger_live_set(ledger_dir, records),
+    return (ledger_live_set(ledger_dir, records,
+                            done_milestones=done_milestones),
             {row["path"] for row in diagnostics})
 
 
@@ -631,16 +711,19 @@ def _retired_lines(live: "LiveSet", fact_id: str) -> list[str]:
     return lines + [
         f"- **Retracted**: session {item.session}, turn {item.turn}"
         f"{f' ({item.reason})' if item.reason else ''}"
-        for item in live.retractions if item.fact_id == fact_id] + _unproven(
+        for item in live.retractions if item.fact_id == fact_id] + _unmatched_ids(
             live, [fact_id])
 
 
-def _unproven(live: "LiveSet", fact_ids: Iterable[str]) -> list[str]:
-    """The brief's lines on withdrawals that may not have come last."""
-    from .live_set import unproven_line
+def _unmatched_ids(live: "LiveSet", shown: Container[str]) -> list[str]:
+    """The brief's lines on withdrawals that were not applied to a fact in
+    ``shown``: they may not have come last, or name an id that may not mean
+    it. ``shown`` is fact ids, or a text that holds them."""
+    from .live_set import ambiguous_line, unproven_line
 
-    wanted = set(fact_ids)
-    return [unproven_line(*row) for row in live.unproven if row[0] in wanted]
+    return [unproven_line(*row) for row in live.unproven if row[0] in shown] + [
+        ambiguous_line(ref) for ref in live.ambiguous
+        if any(fid in shown and fid in live.live_ids for fid in ref.matches)]
 
 
 def _marked_ids(ledger_dir: str) -> set[str]:
@@ -793,11 +876,13 @@ def _why_matches(doc: CTXDocument, key: str, now: Iterable[str] = (),
 
 
 def _annotate_lifecycle(matches: "list[dict[str, Any]]",
-                        ledger_dir: Optional[str]) -> tuple[bool, str]:
+                        ledger_dir: Optional[str],
+                        said: str = "") -> tuple[bool, str]:
     """Attach a ``supersession`` view to each matched fact that
     participates in a supersession edge, and ``retracted`` to one that was
     withdrawn. Returns whether any match sits in an unresolved fork, and a
-    note on orders that are not proven and on what could not be read.
+    note, less what ``said`` has already, on withdrawals that were not
+    applied and on what could not be read.
     ``ledger_dir`` None, or a ledger with neither, leaves every match
     untouched: the read path stays boring. Edges that do not apply, since
     the fact was stated again later, are left out as in the brief."""
@@ -814,7 +899,8 @@ def _annotate_lifecycle(matches: "list[dict[str, Any]]",
                  if f["key"].upper() == "FACT-ID"), "") for m in matches]
     # An order that is not proven is said, not answered as "current".
     caveat = " ".join(filter(None, [
-        *(line[2:] for line in _unproven(live, ids)), caveat]))
+        *(line[2:] for line in _unmatched_ids(live, ids) if line[2:] not in said),
+        caveat]))
     if not edges and not withdrawn:
         return False, caveat
     graph = build_graph(edges)
@@ -828,8 +914,7 @@ def _annotate_lifecycle(matches: "list[dict[str, Any]]",
                 forked = True
         gone = withdrawn.get(fid)
         if gone is not None:
-            m["retracted"] = {"reason": gone.reason, "session": gone.session,
-                              "turn": gone.turn}
+            m["retracted"] = _retraction(gone)
             if view is not None:
                 view["status"] = "retracted"
     return forked, caveat
@@ -869,7 +954,7 @@ def session_why(doc: CTXDocument, sid: str, key: str,
                 "note": " ".join(filter(None, (
                     renamed, _absent_in_session(sid, key))))}
     note = _CHAIN_NOTE if any(m["superseded_chains"] for m in matches) else ""
-    forked, caveat = _annotate_lifecycle(matches, ledger_dir)
+    forked, caveat = _annotate_lifecycle(matches, ledger_dir, renamed)
     if forked and not note:
         note = _FORK_NOTE
     note = " ".join(filter(None, (renamed, note, caveat)))
@@ -952,7 +1037,7 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
         m.pop("_recency", None)
 
     note = _CHAIN_NOTE if any(m["superseded_chains"] for m in matches) else ""
-    forked, caveat = _annotate_lifecycle(matches, ledger_dir)
+    forked, caveat = _annotate_lifecycle(matches, ledger_dir, renamed)
     if forked and not note:
         note = _FORK_NOTE
     note = " ".join(filter(None, (renamed, note, caveat)))
@@ -1073,21 +1158,20 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
     The pull twin of the SessionStart injection — after a /clear where
     injection didn't land, or mid-session, this single read restores
     working state instead of chaining recall → decisions → why.
-    Explicit ``session`` returns THAT session's gist and rows; the
-    default returns the startup context (project rollup + latest gist),
-    and leaves out rows that another session superseded or retracted.
+    Explicit ``session`` returns THAT session's gist and rows, with those
+    that another session withdrew marked in both; the default returns the
+    startup context (project rollup + latest gist), and leaves such rows out.
     """
     from .brief import brief as compose_brief
     from .live_set import unmarked_note
 
     doc, sid = load_session(ledger_dir, session)
+    trio = session_decisions(
+        doc, sid, ledger_dir=ledger_dir, current_only=not session)
     if session:
-        gist = read_session_gist(ledger_dir, sid)
+        gist = _since_gist(trio) + read_session_gist(ledger_dir, sid)
     else:
         gist = compose_brief(ledger_dir)
-    trio = session_decisions(
-        doc, sid, ledger_dir=ledger_dir,
-        live=None if session else _ledger_live(ledger_dir)[0])
     lits = session_literals(doc, sid)
     # Rendered output: machine paths and session references from older
     # ledger rows are dropped here; the rows themselves never change.
@@ -1101,7 +1185,36 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
             [row["kind"] for row in trio["unmarked"]], "in this session"),
         "literals": lits["literals"],
         "counts": {**trio["counts"], "literals": lits["count"]},
+        # The brief of the default says this itself.
+        **({"note": trio["note"]} if session and "note" in trio else {}),
     })
+
+
+def _since_gist(trio: dict[str, Any]) -> str:
+    """What to know before a stored gist: it was written at a checkpoint, and
+    may list as current what another session withdrew since."""
+    lines = []
+    for key in ("decisions", "constraints", "failed_approaches", "unmarked"):
+        for row in trio[key]:
+            by = [(f"superseded by `{edge['fact_id']}`", edge["reason"])
+                  for edge in row.get("superseded_by", ())]
+            if "retracted" in row:
+                by.append(("retracted", row["retracted"]["reason"]))
+            for end in row.get("leads_to", ()):
+                by.append((f"now `{end['fact_id']}`", end["text"])
+                          if "retracted" not in end else
+                          (f"then `{end['fact_id']}` retracted",
+                           end["retracted"]["reason"]))
+            if by:
+                what = "; ".join(f"{how} ({why})" if why else how
+                                 for how, why in by)
+                lines.append(f"- {row['text']} [{what}]")
+    if not lines:
+        return ""
+    return "\n".join([
+        "## No longer current", "",
+        "_This session holds these, and another one withdrew them. The gist "
+        "below may still list them._", *lines, "", ""])
 
 
 def _redact_rendered(value: Any) -> Any:
