@@ -109,7 +109,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _ledger_dir(explicit: str | None) -> str:
     if explicit is None:
-        return ".claude/ctx"
+        from ..agent.ledger_root import default_read_ledger
+        return default_read_ledger()
     if not os.path.isdir(explicit):
         print(
             f"warning: ledger directory does not exist: {explicit}",

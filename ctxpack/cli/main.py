@@ -1455,13 +1455,15 @@ def _read_ledger_dir(explicit: "str | None",
                      default: str = ".claude/ctx") -> str:
     """Resolve a ledger directory for a read/query command.
 
-    An omitted flag uses ``default`` and stays quiet: a fresh checkout
-    has no ledger yet. An explicit path that is not a directory is
+    An omitted flag uses ``default``, or the project's ledger when the
+    current directory has none. A missing one stays quiet: a fresh
+    checkout has no ledger yet. An explicit path that is not a directory is
     named on stderr so the command does not pretend that ledger is empty.
     Write commands (onboard, hook, checkpoint, backfill) are not callers.
     """
     if explicit is None:
-        return default
+        from ..agent.ledger_root import default_read_ledger
+        return default_read_ledger(default)
     if not os.path.isdir(explicit):
         print(
             f"warning: ledger directory does not exist: {explicit}",
@@ -1756,15 +1758,21 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 
     project_dir = _cursor_project_dir() if harness == "cursor" else ""
 
-    # Anchor a relative ledger dir to the project the hook fired in (the
-    # payload carries the project cwd), not to the process cwd.
-    # Cursor's common schema uses workspace_roots, not cwd.
+    # Anchor a relative ledger dir to the project the hook fired in. The
+    # payload's cwd follows the agent's `cd`, so it is only the start of
+    # the search. Cursor's common schema uses workspace_roots, not cwd.
+    from ..agent.ledger_root import resolve_ledger_root
     out_dir = args.out
+    ledger_root = "."
     if harness == "cursor":
         if project_dir and not os.path.isabs(out_dir):
             out_dir = os.path.join(project_dir, out_dir)
-    elif not os.path.isabs(out_dir) and payload.get("cwd"):
-        out_dir = os.path.join(str(payload["cwd"]), out_dir)
+    else:
+        ledger_root = resolve_ledger_root(
+            str(payload.get("cwd") or "."), out_dir)
+        if ledger_root != ".":
+            # An absolute out_dir comes through join unchanged.
+            out_dir = os.path.join(ledger_root, out_dir)
 
     if args.event in ("pre-compact", "session-end", "stop"):
         if harness == "cursor":
@@ -1784,7 +1792,10 @@ def _cmd_hook(args: argparse.Namespace) -> int:
                     if not should_checkpoint_on_stop(
                             transcript, out_dir, stop_sid):
                         return 0
-                result = run_checkpoint(transcript, out_dir)
+                from ..agent.capture_config import load_capture_config
+                result = run_checkpoint(
+                    transcript, out_dir,
+                    capture=load_capture_config(ledger_root))
                 packed = True
                 print(f"ctxpack checkpoint: {result.entities} entities, "
                       f"{result.turns} turns (+{result.turns_new} new), "
@@ -1837,7 +1848,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             scan_root = project_dir or str(payload.get("cwd") or ".")
             exclude = _session_id()
         else:
-            scan_root = str(payload.get("cwd") or ".")
+            scan_root = ledger_root
             exclude = str(payload.get("session_id", ""))
         warning = format_gap_warning(capture_coverage(
             scan_root, out_dir, exclude_session=exclude))
