@@ -48,8 +48,9 @@ from .capture_config import (
 from .fact_order import retraction_id
 from .live_set import is_unmarked, numbered
 from .marker_bind import (
-    MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN,
-    paths_tokens, scope_token,
+    INLINE_CODE_RE, MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE,
+    SCOPE_PAREN, WITHDRAWAL_RE, UnreadWithdrawals, names_a_target, opens_with_id,
+    paths_tokens, scope_token, shown_ids, withdrawal_targets, words_of,
 )
 from .transcript_adapters import load_transcript
 from .unmarked import RedactCapture, capture_lines, event_inputs, merge_rows, receipt
@@ -126,19 +127,10 @@ _CONSTRAINT_MARKER_RE = re.compile(
 # "never change decisions silently", not "never change decisions" — a
 # declared supersession resolves the lint row and emits a fact-level
 # fact_superseded event. Same anchoring and use-vs-mention guard as the
-# other markers; a malformed payload is IGNORED (fail-closed: the
-# conflict stays visible rather than being silently waved through).
-_SUPERSEDES_MARKER_RE = re.compile(
-    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
-    r"supersedes(?:\*{1,2}|_{1,2})?\s*:\s*"
-)
-# A fact_id target is a legacy 16-hex id OR an exact 64-hex id. 64 is
-# tried first so a full exact id is captured whole; a 40-hex git sha or
-# any other length stays unmatched and the payload is ignored
-# (fail-closed: the conflict stays visible). Resolution against a mixed
-# ledger is exact-literal — see ctxpack.agent.live_set.
-_SUPERSEDES_PAYLOAD_RE = re.compile(
-    r"\s*[`']?([0-9a-fA-F]{64}|[0-9a-fA-F]{16})\b[`']?\s*(?:[—–\-:,]\s*)?(.*)")
+# other markers; a malformed payload is not applied (fail-closed: the
+# conflict stays visible rather than being silently waved through) and
+# the gist names the line. The pattern and the payload grammar are in
+# marker_bind, shared with verify.
 
 # Memory-incident telemetry: the explicit "ctx-incident:" convention —
 # the ledger's own feedback loop (did ctx save/miss/mislead?). Same
@@ -196,10 +188,6 @@ _DECISION_VERB_RE = re.compile(
     r"key finding)"
 )
 
-# Inline code spans are quoted material, not statements by the assistant:
-# "state `Decision: ...` lines" mentions the convention, it doesn't use it.
-_INLINE_CODE_RE = re.compile(r"`[^`]*`")
-
 # User messages longer than this (after cleaning) are treated as pasted
 # material (transcripts, logs, articles): still scanned for the request
 # line, but NOT mined for constraints — quoted prose is full of imperative
@@ -232,10 +220,6 @@ _FAILED_MARKER_RE = re.compile(
     r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"(?:rejected|dead end)(?:\*{1,2}|_{1,2})?\s*:"
 )
-_RETRACT_MARKER_RE = re.compile(
-    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
-    r"retracted(?:\*{1,2}|_{1,2})?\s*:\s*"
-)
 _FAILED_RE = re.compile(
     r"(?i)\b(didn'?t work|doesn'?t work|dead end|failed because|"
     r"abandon(?:ed|ing)|gave up on|reverted|turned out to be wrong|"
@@ -256,6 +240,26 @@ def strip_leading_list_marker(text: str) -> str:
 
 _HEADING_PREFIX_RE = re.compile(
     r"^((?:(?:[-*•]|\d{1,3}[.)])\s+)*)\#{1,6}\s+")
+
+
+def _listed_below(text: str, marker: str) -> "list[str]":
+    """The items of the list under a marker line that has nothing after its
+    colon, if one of them shows an id. A line that starts with an id is one."""
+    items: "list[str]" = []
+    below = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == marker:
+            below = True
+        elif below and s:
+            item = strip_leading_list_marker(s)
+            if _is_marker_start(s):
+                below = False
+            elif item != s or opens_with_id(s):
+                items.append(item)
+            else:   # an indented line carries an item on
+                below = line[0].isspace()
+    return items if any(map(shown_ids, items)) else []
 
 
 def _strip_marker_prefix(sentence: str) -> str:
@@ -409,9 +413,8 @@ def _is_marker_start(s: str) -> bool:
     p = _prose_of(s)
     return bool(_DECISION_MARKER_RE.match(p)
                 or _CONSTRAINT_MARKER_RE.match(p)
-                or _SUPERSEDES_MARKER_RE.match(p)
+                or WITHDRAWAL_RE.match(p)
                 or _FAILED_MARKER_RE.match(p)
-                or _RETRACT_MARKER_RE.match(p)
                 or RATIONALE_RE.match(p)
                 or SCOPE_LINE_RE.match(p)
                 or PATHS_LINE_RE.match(p))
@@ -517,6 +520,10 @@ class TranscriptStats:
     # record. Reported only when non-zero (see to_dict).
     damaged_lines: int = 0
     supersedes_dropped: "list[str]" = field(default_factory=list)
+    # Supersedes: and Retracted: lines without a full id directly after the colon.
+    withdrawals_unread: "list[str]" = field(default_factory=list)
+    # Further ids on such a line that were not read as a target.
+    withdrawn_ids_missed: "list[str]" = field(default_factory=list)
     # Fact ids of marker statements cut at "max." or "no." before a number.
     number_cut: "list[str]" = field(default_factory=list)
     # Workspace the session ran in (first cwd seen in the transcript).
@@ -527,7 +534,8 @@ class TranscriptStats:
 
     def to_dict(self) -> dict:
         row = dict(self.__dict__)
-        for key in ("damaged_lines", "supersedes_dropped", "number_cut"):
+        for key in ("damaged_lines", "supersedes_dropped",
+                    "withdrawals_unread", "withdrawn_ids_missed", "number_cut"):
             if not row[key]:
                 del row[key]
         return row
@@ -773,20 +781,24 @@ def _split_sentences(text: str, quotes: bool = False) -> "list[str]":
 
 def _keeps(s: str, long_overrides: bool) -> bool:
     prose = _prose_of(s)
+    withdrawal = WITHDRAWAL_RE.match(prose)
     if len(s) < _MIN_SENTENCE:
+        # Never banked, but the gist has to name one without an id.
+        if long_overrides and withdrawal:
+            return True
         # ``Scope: M3`` is a binding line, not a sentence. Keep it.
         return bool(SCOPE_LINE_RE.match(prose) or PATHS_LINE_RE.match(prose))
     if len(s) <= 300:
         return True
+    if withdrawal and withdrawal[1].lower() == "supersedes":
+        return long_overrides
     if long_overrides:
-        if _SUPERSEDES_MARKER_RE.match(prose):
-            return True
         prose = _unquote_decision(prose)
     return len(s) <= _MARKER_SENTENCE_CAP and bool(
         _DECISION_MARKER_RE.match(prose)
         or _CONSTRAINT_MARKER_RE.match(prose)
         or _FAILED_MARKER_RE.match(prose)
-        or _RETRACT_MARKER_RE.match(prose)
+        or withdrawal
         or RATIONALE_RE.match(prose)
         or SCOPE_LINE_RE.match(prose)
         or PATHS_LINE_RE.match(prose))
@@ -823,7 +835,7 @@ def _prose_of(sentence: str) -> str:
     """The sentence with inline code spans blanked — extractors match on
     this so backtick-quoted mentions can't fire, while the verbatim
     sentence is still what gets stored."""
-    return _INLINE_CODE_RE.sub(" ", sentence)
+    return INLINE_CODE_RE.sub(" ", sentence)
 
 
 def _unquote_decision(text: str) -> str:
@@ -1330,6 +1342,7 @@ def parse_transcript(
                  basis=factid.FactBasis.LITERAL_EXTRACTOR.value,
                  source_role=role)
 
+    unread = UnreadWithdrawals()
     skip_assistant_text = False
     for turn, d in enumerate(entries):
         if turn < since_turn:
@@ -1458,29 +1471,51 @@ def parse_transcript(
                     override_name = ""
                     override_marked = False
 
-                    def _marker_payload(sentence: str, marker_re):
-                        raw_m = marker_re.match(sentence)
-                        if not raw_m:
-                            return None
-                        pm = _SUPERSEDES_PAYLOAD_RE.match(sentence[raw_m.end():])
-                        if not pm:
-                            return None
-                        reason = pm.group(2).strip(" —–-:,.")[:200]
-                        return pm.group(1).lower(), reason
-
-                    for sentence in _sentences(atext, long_overrides=True,
-                                               cut=cut):
+                    sentences = _sentences(atext, long_overrides=True, cut=cut)
+                    for sentence, after in zip(sentences, [*sentences[1:], ""]):
                         prose = _prose_of(sentence)
-                        if _SUPERSEDES_MARKER_RE.match(prose):
-                            # binds to the decision or constraint it
-                            # follows in the SAME text block; a malformed
-                            # payload is ignored (fail-closed). 16-hex and
-                            # 64-hex only. An id with nothing to bind to is
-                            # kept so the gist can say it was dropped.
-                            parsed_id = _marker_payload(
-                                sentence, _SUPERSEDES_MARKER_RE)
-                            if parsed_id:
-                                token, reason = parsed_id
+                        if WITHDRAWAL_RE.match(prose):
+                            raw_m = WITHDRAWAL_RE.match(sentence)
+                            if not raw_m:   # quoted
+                                continue
+                            kind = raw_m[1].lower()
+                            payload = sentence[raw_m.end():]
+                            tokens, reason, missed = withdrawal_targets(payload)
+                            if tokens:
+                                # "<id> - slow. <id2> - gone" is two sentences.
+                                if f"{sentence} {after}" in atext:
+                                    missed += [i for i in withdrawal_targets(
+                                        after)[0] if i not in tokens + missed]
+                                unread.read(kind, payload, tokens, reason, missed)
+                            else:
+                                lost = ([payload] * names_a_target(payload)
+                                        if words_of(payload)
+                                        else _listed_below(atext, sentence))
+                                if lost:
+                                    # Without its backticks a split secret
+                                    # may be whole again.
+                                    unread.lost(kind, redact_tree(" ".join(
+                                        sentence.replace("`", "").split()), {})[0], lost)
+                            reason = reason.strip(" —–-:,.")[:200]
+                            # Supersedes: binds to the decision or constraint
+                            # it follows in the SAME text block. An id with
+                            # nothing to bind to is kept so the gist can say
+                            # it was dropped.
+                            for token in tokens:
+                                if kind == "retracted":
+                                    withdrawn_here.add(token)
+                                    withdrew[token, retraction_id(token)] = (
+                                        turn, ts)
+                                    _add(f"RETRACT-{_short_hash(token)}",
+                                         {"retracts_fact_id": token,
+                                          "reason": reason,
+                                          "turn": str(turn)},
+                                         turn=turn, ts=ts, salience=2.0,
+                                         fact=("RETRACT", "", token),
+                                         basis=factid.FactBasis.MARKER_STATED.value,
+                                         source_role=(
+                                             factid.SourceRole.ASSISTANT.value))
+                                    continue
                                 bound = entities_by_name.get(override_name)
                                 if bound is None:
                                     stats.supersedes_dropped.append(token)
@@ -1504,23 +1539,6 @@ def parse_transcript(
                                 _attach(override_name,
                                         f"supersedes_reason{suffix}", reason,
                                         turn=turn, ts=ts)
-                            continue
-                        if _RETRACT_MARKER_RE.match(prose):
-                            parsed_id = _marker_payload(
-                                sentence, _RETRACT_MARKER_RE)
-                            if parsed_id:
-                                token, reason = parsed_id
-                                withdrawn_here.add(token)
-                                withdrew[token, retraction_id(token)] = (turn, ts)
-                                _add(f"RETRACT-{_short_hash(token)}",
-                                     {"retracts_fact_id": token,
-                                      "reason": reason,
-                                      "turn": str(turn)},
-                                     turn=turn, ts=ts, salience=2.0,
-                                     fact=("RETRACT", "", token),
-                                     basis=factid.FactBasis.MARKER_STATED.value,
-                                     source_role=(
-                                         factid.SourceRole.ASSISTANT.value))
                             continue
                         if match := PATHS_LINE_RE.match(prose):
                             paths = paths_tokens(prose[match.end():])
@@ -1631,8 +1649,7 @@ def parse_transcript(
                     # must not be banked as a git_sha.
                     lit_text = "\n".join(
                         line for line in atext.splitlines()
-                        if not _SUPERSEDES_MARKER_RE.match(_prose_of(line))
-                        and not _RETRACT_MARKER_RE.match(_prose_of(line)))
+                        if not WITHDRAWAL_RE.match(_prose_of(line)))
                     _add_literals(lit_text, turn=turn, ts=ts,
                                   role=factid.SourceRole.ASSISTANT.value)
 
@@ -1714,6 +1731,8 @@ def parse_transcript(
     stats.supersedes_dropped = [
         token for token in dict.fromkeys(stats.supersedes_dropped)
         if token[:16] not in recorded]
+    stats.withdrawals_unread = unread.lines()
+    stats.withdrawn_ids_missed = unread.ids()
 
     # One entity per touched file, edit counts aggregated
     for fpath, rec in sorted(file_edits.items()):
