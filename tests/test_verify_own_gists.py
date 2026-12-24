@@ -232,6 +232,17 @@ def test_a_supersedes_line_counts_when_head_records_the_replacement(tmp_path: Pa
     assert _markers(repo, other + "\n") == [f"Supersedes {NOWHERE}"]
 
 
+def test_every_id_on_a_bold_supersedes_line_must_be_recorded(tmp_path: Path) -> None:
+    repo = _superseded_repo(tmp_path)
+    _checkpoint(repo, "55555555-eeee", "Decision: tag the release by hand")
+    ship, tag = _fact_id(repo, "ship on friday"), _fact_id(repo, "tag the release")
+    both = f"**Supersedes:** `{ship}`, {tag} - the review is late"
+    _checkpoint(repo, "44444444-dddd", f"Decision: ship on monday instead\n{both}")
+    _commit(repo, "supersede")
+    assert _markers(repo, both + "\n") == [f"Supersedes {NOT_YET}"]
+    assert _markers(repo, both.replace(tag, "0" * 16) + "\n") == [f"Supersedes {NOWHERE}"]
+
+
 def test_a_head_ledger_that_cannot_be_read_vouches_for_nothing(tmp_path: Path) -> None:
     """Regression pin: the damage has its own row and verify does not crash."""
     repo = _superseded_repo(tmp_path)

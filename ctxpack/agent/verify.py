@@ -72,9 +72,11 @@ from .contract import (
 )
 from .filelock import SIDECAR_SUFFIX
 from .live_set import event_records, is_unmarked, ledger_live_set, said_at
-from .marker_bind import normalize_path, paths_match
+from .marker_bind import (
+    INLINE_CODE_RE, WITHDRAWAL_RE, normalize_path, paths_match, withdrawal_targets,
+)
 from .session_reader import _kv, ledger_facts
-from .transcript_parser import decision_marker
+from .transcript_parser import _FenceTracker, decision_marker, leads_with_marker
 from .verify_coverage import CoverageRow, check_coverage
 from .verify_coverage import summary as coverage_summary
 
@@ -111,7 +113,6 @@ _MARKER_LABEL = {
     "supersedes": "Supersedes",
 }
 
-_INLINE_CODE = re.compile(r"`[^`]*`")
 # A test named in the PR body that the head tree does not contain. Inline
 # code outside fences, plus pytest node ids (``::test_x``) anywhere, so a
 # pasted run counts. A line that says the test was removed is a dismissal,
@@ -132,8 +133,6 @@ _BARE_PATH = re.compile(
     r"(?<![\w./])((?:[\w.-]+/)+[\w.-]+\.[\w]+|(?:[\w.-]+\.(?:py|md|toml|json|yml|yaml|txt|rs|go|ts|tsx|js)))")
 _SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{3,}$")
 _ID_TOKEN = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{16}")
-_SUPERSEDES_PAYLOAD = re.compile(
-    r"\s*[`']?([0-9a-fA-F]{64}|[0-9a-fA-F]{16})\b[`']?\s*(?:[—–\-:,]\s*)?(.*)")
 _SUPERSEDES_FIELD = re.compile(
     r"(?im)^SUPERSEDES-FACT-ID(?:-\d+)?:[ \t]*([0-9a-fA-F]{64}|[0-9a-fA-F]{16})[ \t]*$")
 _DEFAULT_SHA = (
@@ -1626,27 +1625,47 @@ def _collect_markers(
     return marked
 
 
+def _supersedes_payload(line: str) -> str | None:
+    """What follows ``Supersedes:`` in a line that the ledger reads as one."""
+    match = WITHDRAWAL_RE.match(line)
+    if match and match[1].lower() == "supersedes":
+        return line[match.end():]
+    return None
+
+
 def _marker_lines(text: str) -> list[tuple[str, str, str, bool]]:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     found: list[tuple[str, str, str, bool]] = []
     fenced = False
+    fences = _FenceTracker()    # as the ledger reads them, for Supersedes: only
     lines = text.split("\n")
     for raw, after in zip(lines, [*lines[1:], ""]):
+        quoted = fences.quoted(raw)
         stripped = raw.strip()
         if stripped.startswith("```"):
             fenced = not fenced
             continue
         if fenced:
             continue
-        prose = _INLINE_CODE.sub(" ", stripped)
+        prose = INLINE_CODE_RE.sub(" ", stripped)
         match = _MARKER_LINE.match(prose)
-        if not match:
+        override = None if quoted else _supersedes_payload(stripped)
+        if override is not None:
+            kind, payload = "supersedes", override
+        elif match and match.group(1).lower() != "supersedes":
+            kind, payload = match.group(1).lower(), match.group(2)
+        elif leads_with_marker(prose):
+            # "1. Decision: X" is not read here. The override under it is not
+            # one for the decision above it.
+            found.append(("", " ".join(stripped.split()), "", False))
             continue
-        kind = match.group(1).lower()
-        payload = " ".join(match.group(2).split())
+        else:
+            continue
+        payload = " ".join(payload.split())
         if len(payload) < 8:
             continue
-        alone = not after.strip() or _MARKER_LINE.match(after.strip()) is not None
+        alone = (not after.strip() or _MARKER_LINE.match(after.strip()) is not None
+                 or _supersedes_payload(after.strip()) is not None)
         found.append((kind, " ".join(stripped.split()), payload, alone))
     return found
 
@@ -1664,6 +1683,8 @@ def _unrecorded(
     norm_corpus = " ".join(corpus.split())
     rows: list[Finding] = []
     for mark in marked:
+        if not mark.kind:
+            continue
         payload = " ".join(mark.payload.split())
         # The payload has lost its inline code, so also compare the whole line.
         if payload in norm_corpus or _banked(mark, facts):
@@ -1695,14 +1716,15 @@ def _head_facts(git: GitRepo, head: str, selected: str | None) -> list[_Fact]:
 
 def _banked(mark: _Marked, facts: Sequence[_Fact]) -> bool:
     """True when ``facts`` hold the marker: the same statement in a fact of its
-    kind that is current, or the replacement that a ``Supersedes:`` line names.
+    kind that is current, or every replacement that a ``Supersedes:`` line names.
 
     Stricter than the search in the base ledger, because the row then says
     that the statement is recorded: a part of a longer sentence is not enough.
     """
     if mark.kind == "supersedes":
-        target, _reason = _split_supersedes(_payload(mark.line))
-        return any(fact.superseded and fact.fact_id.lower() == target for fact in facts)
+        replaced = {fact.fact_id.lower() for fact in facts if fact.superseded}
+        targets = {token for token, _reason in _split_supersedes(mark.payload)}
+        return bool(targets) and targets <= replaced
     kind = {"constraint": "CONSTRAINT", "decision": "DECISION"}.get(
         mark.kind, "FAILED-APPROACH")
     return any(
@@ -2049,10 +2071,10 @@ def _decision_rows(
         for index, mark in enumerate(lines):
             if mark.kind != "decision":
                 continue
-            overrides = [_split_supersedes(after.payload) for after in takewhile(
-                lambda after: after.kind == "supersedes", lines[index + 1:])]
-            raw.append((_decision_line(mark), location,
-                        [override for override in overrides if override[0]]))
+            raw.append((_decision_line(mark), location, [
+                override for after in takewhile(
+                    lambda after: after.kind == "supersedes", lines[index + 1:])
+                for override in _split_supersedes(after.payload)]))
     declared: dict[str, list[tuple[str, str]]] = {}
     for line, _location, overrides in raw:
         declared.setdefault(_statement(line), overrides)
@@ -2085,11 +2107,12 @@ def _decision_rows(
     return rows
 
 
-def _split_supersedes(payload: str) -> tuple[str, str]:
-    match = _SUPERSEDES_PAYLOAD.match(payload.strip())
-    if not match or not match.group(2).strip():
-        return "", ""
-    return match.group(1).lower(), match.group(2).strip()
+def _split_supersedes(payload: str) -> list[tuple[str, str]]:
+    """Id and reason of each target. Marks or a code span alone are no reason."""
+    ids, reason, _missed = withdrawal_targets(payload)
+    if not INLINE_CODE_RE.sub("", reason).strip(" *_—–-:,."):
+        return []
+    return [(token, reason.strip()) for token in ids]
 
 
 def _decision_fact_id(payload: str, facts: Sequence[_Fact]) -> str:
@@ -2339,7 +2362,7 @@ def cited_test_names(pr_body: str) -> list[str]:
     for line in _unfenced(text).split("\n"):
         if _REMOVED_TEST.search(line):
             continue
-        for span in _INLINE_CODE.findall(line):
+        for span in INLINE_CODE_RE.findall(line):
             whole = _CITED_TEST.match(span.strip("`").strip())
             if whole:
                 names.add(whole.group(1))

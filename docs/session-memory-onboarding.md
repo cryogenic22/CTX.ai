@@ -269,13 +269,30 @@ under "Supersession unresolved". `docs/verify-ci.md` has the full rule.
   is superseded by, and an unresolved **fork** when two decisions
   independently replaced the same fact. Retracting one side settles the fork.
   A decision that replaces several facts takes one `Supersedes:` line for each,
-  in one message or whenever it is stated again.
+  in one message or whenever it is stated again, or one line with all the ids:
+  `Supersedes: <id1>, <id2> - reason`. After the last id put a dash, a colon, a
+  full stop or nothing. After anything else only the first id is recorded.
+  Each id may have a label, if they all do and a reason follows:
+  `<id1> (cache), <id2> (queue) - reason`. A label on the first id alone is fine
+  too. With brackets after a later id but not after every id, only the first id
+  is recorded. A label never keeps a fact current, whatever it says, so leave
+  out an id that is not withdrawn.
+  Bold counts, as for a decision, and so does an id in backticks or bold.
   A retracted fact carries `retracted` with the reason, session and turn, and
   `session recall` ends its section with a line that says so. Operational status today: the
   supersession DAG is **dormant until this convention is used** (a fresh
   repo has zero edges); a target the producer cannot
   record, because its line follows no decision or constraint in the message, is
-  named at the top of the gist until restated. Parallel-session **forks** are
+  named at the top of the gist until restated. The gist also names a
+  `Supersedes:` or `Retracted:` line of this session without a full id directly
+  after the colon, such as a shortened id, or an id behind a word or a bracket.
+  Such a line withdraws nothing. If the fact is still current, state the line
+  again with the full id first, then a dash and the same words. That removes the
+  note, whatever the decision above it says, and so does withdrawing the id that
+  it shows. A line that says `none` is not named. A further id on a line that
+  was not read as a target is named by itself. Give it
+  a line of its own if that fact is withdrawn too. Otherwise the line said again
+  without it removes the note. Parallel-session **forks** are
   real but **diamonds** (one decision reconciling two) are
   synthetic-test-only; gist surfacing and
   top-of-gist conflict warnings stay gated until real ledgers produce edges.

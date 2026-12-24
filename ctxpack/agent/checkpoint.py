@@ -443,6 +443,28 @@ def build_gist(parsed: ParsedTranscript,
                        "line must come after its Decision or Constraint in "
                        "the same message. Restate each one._"]
 
+    unread = parsed.stats.withdrawals_unread
+    if unread:
+        said = ", ".join(f"`{line[:100]}{'...' * (len(line) > 100)}`"
+                         for line in unread[:_GIST_CONFLICT_CAP])
+        more = ", ..." if len(unread) > _GIST_CONFLICT_CAP else ""
+        header += ["", f"_{len(unread)} `Supersedes:` or `Retracted:` line(s) had "
+                       "no full fact id directly after the colon "
+                       f"({said}{more}). Such a line withdraws nothing. If the "
+                       "fact is still current, state the line again with the "
+                       "full id first, then a dash and the same words, a "
+                       "`Supersedes:` line under its Decision:._"]
+
+    missed = parsed.stats.withdrawn_ids_missed
+    if missed:
+        more = ", ..." if len(missed) > _GIST_CONFLICT_CAP else ""
+        header += ["", f"_{len(missed)} further id(s) on `Supersedes:` or "
+                       "`Retracted:` lines not read as a target "
+                       f"({', '.join(missed[:_GIST_CONFLICT_CAP])}{more}). If that "
+                       "fact is withdrawn too, give it a line of its own, a "
+                       "`Supersedes:` line under its Decision:. If not, the line "
+                       "said again without that id removes this note._"]
+
     cut = parsed.stats.number_cut
     if cut:
         header += ["", f"_{len(cut)} statement(s) may have lost a number "

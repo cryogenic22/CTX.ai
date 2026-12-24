@@ -938,7 +938,8 @@ def _prefixed_patterns():
              for name, value in vars(module).items()
              if isinstance(value, re.Pattern)
              and marker_bind.MARKER_PREFIX in value.pattern}
-    assert len(found) == 7, sorted(found)
+    # Supersedes: and Retracted: share one.
+    assert len(found) == 6, sorted(found)
     return found
 
 
