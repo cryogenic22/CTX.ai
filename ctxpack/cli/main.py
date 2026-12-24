@@ -39,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return _run(args_list) or 0
         except BaseException as e:  # noqa: BLE001 — hooks must never fail the session
+            if isinstance(e, SystemExit) and e.code == 0:
+                return 0  # argparse printed --help: not a failure, no row
             warn(f"ctxpack hook error (fail-open, session unaffected): {e}")
             try:
                 from ..agent.hook_failures import record_argv_failure
@@ -2116,6 +2118,8 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
     from ..agent.egress import EGRESS_SCAN_FAILED, EgressError, scan_out
     from ..agent.session_reader import (
         LedgerError,
+        NoCheckpointError,
+        UnknownSessionError,
         load_session,
         session_decisions,
         session_literals,
@@ -2147,9 +2151,18 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
     args.ledger = _read_ledger_dir(args.ledger)
 
     def _read_error(exc) -> int:
-        # RF2: read failures carry no ledger bytes to stderr
-        print(f"Error: session_read_failed ({classify_exception(exc)})",
-              file=sys.stderr)
+        # RF2: read failures carry no ledger bytes to stderr. These lines
+        # are fixed: neither the ledger path nor the id is echoed.
+        if isinstance(exc, NoCheckpointError):
+            line = ("no session ledger yet: no checkpoint has run. "
+                    "Run `ctxpack checkpoint` to make one.")
+        elif isinstance(exc, UnknownSessionError):
+            line = ("unknown session id: it does not match exactly one "
+                    "session in this ledger. Leave out --session to read "
+                    "the latest one.")
+        else:
+            line = f"session_read_failed ({classify_exception(exc)})"
+        print(f"Error: {line}", file=sys.stderr)
         return 1
 
     if args.action == "stats":
@@ -2204,8 +2217,7 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
         try:
             found = session_why_across(args.ledger, fid)
         except LedgerError as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
+            return _read_error(e)
         exists = any(
             any(f.get("key", "").upper() == "FACT-ID"
                 and str(f.get("value", "")).lower() == fid
@@ -2402,8 +2414,8 @@ def _portable_search(args: str, root: str, failed: str, missing: str) -> str:
     that one, so the hooks and the server agree whenever both can start.
     Each candidate is first asked for its ``identity``: that only imports
     ctxpack and prints, so nothing is written and the payload on stdin is
-    not read. ``hook ... --help`` would not do, because the hook guard logs
-    it as a failure. ``failed`` runs when the ctxpack that was found exits
+    not read. ``hook ... --help`` would not do, because the hook guard of
+    ctxpack 1.4.0 and older logs it as a failure. ``failed`` runs when the ctxpack that was found exits
     non-zero, ``missing`` when none was found.
     """
     module = "-P -m ctxpack.cli.main"
@@ -3249,9 +3261,12 @@ def _install_pr_template(project: str) -> "str | None":
     """Create or append the attestation block. ``None`` if the file is unreadable.
 
     Existing template text is kept. A second run sees the start and end
-    markers and does not write. The write itself is atomic.
+    markers and does not write. The write itself is atomic, and takes no
+    ledger lock: that lock would leave ``.github.ctxpack.lock`` in the
+    repository, and removing a lock file that another process may hold is
+    not safe. Nothing is lost, because the read above was never locked.
     """
-    from ..agent.ledger import atomic_write_text
+    from ..agent.ledger import _replace_text
 
     path = os.path.join(project, _PR_TEMPLATE_REL)
     existing = ""
@@ -3280,7 +3295,7 @@ def _install_pr_template(project: str) -> "str | None":
         updated = _PR_ATTESTATION_BLOCK
         action = "created"
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    atomic_write_text(path, updated)
+    _replace_text(path, updated)
     return f"pr template -> {path} ({action})"
 
 

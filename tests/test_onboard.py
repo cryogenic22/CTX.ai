@@ -206,13 +206,13 @@ def test_onboard_pr_template_can_be_skipped_and_uses_atomic_write(tmp_path, monk
 
     calls = []
     from ctxpack.agent import ledger as ledger_mod
-    real = ledger_mod.atomic_write_text
+    real = ledger_mod._replace_text
 
     def wrapped(path, text):
         calls.append((path, text))
         real(path, text)
 
-    monkeypatch.setattr(ledger_mod, "atomic_write_text", wrapped)
+    monkeypatch.setattr(ledger_mod, "_replace_text", wrapped)
     fresh = tmp_path / "fresh"
     fresh.mkdir()
     assert main(["onboard", "--project-dir", str(fresh), "--pr-template"]) == 0

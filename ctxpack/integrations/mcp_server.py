@@ -1297,10 +1297,22 @@ SESSION_READ_TOOLS = frozenset({
 
 def scanned_session_result(name: str, result: str) -> str:
     """Final egress scan for a session-read tool result; fail-closed —
-    a scanner failure returns the stable code, never unscanned bytes."""
+    a scanner failure returns the stable code, never unscanned bytes.
+
+    The scan reads our own ``token_estimator`` key as a secret's name, so the
+    label is put back afterwards. Only a fixed label is ever written, and only
+    over the marker on the payload's own line: a JSON string cannot hold the
+    raw line break that starts it, so no ledger text can look like that line."""
     from ..agent.egress import EGRESS_SCAN_FAILED, EgressError, scan_out
+    line = '\n  "token_estimator": "{}"'
     try:
-        return scan_out(result)
+        safe = scan_out(result)
+        for label in map(estimator_label, ("prose", "ctx")):
+            if result.startswith("{\n") and line.format(label) in result:
+                safe = safe.replace(
+                    line.format("[REDACTED:secret-assignment]"),
+                    line.format(label))
+        return safe
     except EgressError:
         return json.dumps({"error": EGRESS_SCAN_FAILED,
                            "tool": str(name)})

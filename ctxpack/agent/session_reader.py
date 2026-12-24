@@ -48,6 +48,7 @@ from .ledger import (
     committed_path,
     committed_paths,
     ctx_path,
+    iter_journal_session_ids,
     journal_session_order,
     last_live_session_id,
     list_session_stems,
@@ -82,6 +83,38 @@ def _scoped(value: str) -> str:
 
 class LedgerError(Exception):
     """Raised when the ledger dir / requested session can't be resolved."""
+
+
+class NoCheckpointError(LedgerError):
+    """The ledger directory is absent or holds nothing a checkpoint wrote."""
+
+
+class UnknownSessionError(LedgerError):
+    """The requested id does not match exactly one session of the ledger."""
+
+
+def _unresolved(ledger_dir: str, session: Optional[str],
+                message: str) -> LedgerError:
+    """The error for a read that found no session.
+
+    A ledger that cannot be listed, or whose journal names a session that has
+    no text on disk, is damage and stays a plain :class:`LedgerError`.
+    """
+    try:
+        names = os.listdir(ledger_dir)
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        return LedgerError(message)
+    if not any(name in (JOURNAL, "events.jsonl") or name.startswith("session-")
+               for name in names):
+        return NoCheckpointError(message)
+    if session and (
+            any(s.startswith(session) for s in _known_sessions(ledger_dir))
+            or not any(s.startswith(session)
+                       for s in iter_journal_session_ids(ledger_dir))):
+        return UnknownSessionError(message)
+    return LedgerError(message)
 
 
 # ── Session resolution ──
@@ -123,7 +156,8 @@ def resolve_session(ledger_dir: str = DEFAULT_LEDGER_DIR,
             else:
                 sid, path = "", ""
     if not sid or not os.path.isfile(path):
-        raise LedgerError(
+        raise _unresolved(
+            ledger_dir, session,
             f"No session ledger found in {ledger_dir!r} "
             f"(requested: {session or 'latest'}; "
             f"available: {_known_sessions(ledger_dir) or 'none'})"
@@ -874,7 +908,8 @@ def session_why_across(ledger_dir: str = DEFAULT_LEDGER_DIR, key: str = "",
     # No sessions at all is a ledger/config problem, NOT asserted absence:
     # reporting "not in memory" for a wrong --ledger would hide the mistake.
     if not order:
-        raise LedgerError(
+        raise _unresolved(
+            ledger_dir, session,
             f"no checkpointed sessions in {ledger_dir}"
             + (f" matching session {session!r}" if session else ""))
 
@@ -1206,7 +1241,8 @@ def session_stats(ledger_dir: str = DEFAULT_LEDGER_DIR) -> dict[str, Any]:
                 except json.JSONDecodeError:
                     continue
     except OSError:
-        raise LedgerError(f"No checkpoint journal at {journal!r}")
+        raise _unresolved(
+            ledger_dir, None, f"No checkpoint journal at {journal!r}")
 
     last_per_session: dict[str, dict] = {}
     for row in rows:
