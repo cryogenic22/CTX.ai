@@ -259,7 +259,9 @@ def test_the_list_command_reports_a_missing_ledger(tmp_path, capsys):
     """An unknown ledger is an error, never a count of zero."""
     assert main(["session", "decisions", "--unmarked",
                  "--ledger", str(tmp_path / "none")]) == 1
-    assert "session_read_failed" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Error: no session ledger yet: no checkpoint has run." in captured.err
 
 
 def test_a_retracted_candidate_leaves_the_count_and_the_list(mixed, tmp_path, capsys):

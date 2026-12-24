@@ -395,9 +395,10 @@ runs the instruments centrally.
   exit non-zero, so nothing can block compaction again).
 - **Gist never appears at session start** → you didn't restart Claude
   Code after onboarding, or didn't approve the hooks (`/hooks` menu).
-- **`ctxpack session ...` says no ledger** → no checkpoint has run yet.
-  Force one: `ctxpack checkpoint --transcript <path-to-session.jsonl>`
-  (transcripts live under `~/.claude/projects/<project>/`).
+- **`ctxpack session ...` says `no session ledger yet`** → no checkpoint
+  has run yet. Force one: `ctxpack checkpoint --transcript <path-to-session.jsonl>`
+  (transcripts live under `~/.claude/projects/<project>/`). With `--session`,
+  `unknown session id` means that the id does not match exactly one session.
 - **MCP tools missing** → check `.mcp.json` exists and the server was
   approved; the CLI twins work regardless.
 - **Something broke mid-session?** The hooks are fail-open by design —
@@ -406,6 +407,9 @@ runs the instruments centrally.
 - **Uninstall** — run `ctxpack install-hooks --uninstall` to remove the
   ctxpack hooks from `.claude/settings.json`, then delete the `ctxpack` entry from `.mcp.json`, and the
   marked block from `CLAUDE.md`. The ledger dir is yours to keep.
+  `.claude/ctx.ctxpack.lock` beside it is a one-byte lock file that checkpoints
+  use. ctxpack 1.4.0 also left `.github.ctxpack.lock` in the
+  repository root. Delete either only when no ctxpack command is running.
 
 ## Capture unmarked context
 
