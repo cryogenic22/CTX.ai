@@ -51,7 +51,7 @@ version.
 | `ctxpack hook pre-compact\|session-start\|session-end\|stop` | Hook entry points. Claude Code uses the default harness. `--harness cursor` prints `additional_context` and reads Cursor payload fields. |
 | `ctxpack install-hooks` | Write Claude Code hooks into `.claude/settings.json`. `--harness cursor` writes `.cursor/hooks.json` instead. `--uninstall` removes the ctxpack commands for that harness. |
 | `ctxpack install` | Same installer as `install-hooks`. `--harness cursor` is the Cursor IDE, CLI, and self-hosted worker install. |
-| `ctxpack onboard` | Hooks, MCP server entry, CLAUDE.md conventions block, ledger directory. Idempotent. |
+| `ctxpack onboard` | Hooks, MCP server entry, CLAUDE.md conventions block, ledger directory. Idempotent. `--portable` writes hooks and an MCP entry with no path from this machine. |
 | `ctxpack identity` | Print the running package version and root. This is what `onboard --check` executes. |
 | `ctxpack session resume` | One-call resume: gist, decisions, constraints, literals. |
 | `ctxpack session recall` | Index, then hydrate. |
@@ -69,7 +69,7 @@ version.
 
 Verification is read-only and fail-loud. These are supported:
 
-- `ctxpack onboard --check` — hooks and MCP resolve to one ctxpack, and the CLAUDE.md block is current. It accepts the absolute-path form `onboard` writes and the portable form (`python3 -P -m ...`, with an optional `|| true` or single-quoted `|| echo` tail) and launches either to compare the imported ctxpack.
+- `ctxpack onboard --check` — hooks and MCP resolve to one ctxpack, and the CLAUDE.md block is current. It accepts the absolute-path form `onboard` writes, the short portable form (`python3 -P -m ...`, with an optional `|| true` or single-quoted `|| echo` tail) and the exact hooks `onboard --portable` writes, and launches whichever it finds to compare the imported ctxpack.
 - `ctxpack lessons --check` — the lessons registry is internally valid.
 - `ctxpack scorecard --check` — `scorecard-latest.json` still matches the inputs it recorded.
 - `ctxpack identity` — the probe `onboard --check` runs.

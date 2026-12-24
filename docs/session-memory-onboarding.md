@@ -69,6 +69,57 @@ server when prompted. This step is not optional: Claude Code snapshots
 hook/MCP config at process startup, so until you restart, nothing fires
 (`/clear` is not a restart).
 
+### Committed config: `--portable`
+
+By default the hooks and the MCP entry name the Python that ran `onboard`,
+by its full path. That is exact on one machine and wrong on every other.
+To commit `.claude/settings.json` and `.mcp.json` for teammates or cloud
+sessions, run:
+
+```bash
+ctxpack onboard --portable
+```
+
+- **No path from your machine is written.** Each hook looks for ctxpack in
+  this order and runs the first that starts: `python3`, `.venv` and `venv`
+  in the project, the `ctxpack` script on PATH, then the script in `.venv`
+  and `venv`. The module form needs Python 3.11 or newer (`-P`); on 3.10
+  only the script is found.
+- **A missing ctxpack is shown and never blocks.** The hook always exits 0.
+  At session start it prints `CTX is off: ...` into the session. The other
+  hooks print the same line on stderr.
+- **The MCP entry only uses `python3` on PATH.** An `.mcp.json` entry is one
+  command, not a search. If ctxpack is only in `.venv`, the hooks work and
+  the server does not start; `ctxpack onboard --check` reports that.
+- **It starts Python twice per hook**, once to find ctxpack and once to run
+  it.
+- **Windows is not tried.** The hooks need `sh`, and the `Scripts` folder of
+  a Windows virtual environment is not searched.
+
+Keep passing the flag: `ctxpack onboard` without it replaces the portable
+hooks with this machine's path. Neither form duplicates the other, and hooks
+that ctxpack did not write are kept.
+
+A hook you wrote yourself is replaced only when it is known to run ctxpack.
+Common launchers are followed, for example `uvx --from`, `uv run --with`,
+`pipx run`, `poetry run`, `conda run`, `timeout`, `env` and `sudo`. Every
+other hook is kept. When the text of a kept hook has `ctxpack` directly
+followed by `hook`, `onboard`, `install-hooks` and `--uninstall` print a line
+with that text. A variable is followed only when its name says that it holds
+Python, such as `"$PYTHON" -m ctxpack.cli.main hook stop`. Delete the hook
+yourself if it runs ctxpack, or ctxpack runs twice. A wrapper that hides those
+words, such as a script of your own, is kept without a line.
+
+A hook that runs ctxpack and also does other work, such as
+`./lint.sh && ctxpack hook stop`, is replaced or removed as a whole. The same
+commands print a line with its old text, so you can add the other part again.
+They do the same for a hook that writes a file (`>> stop.log`), has a
+here-document, or begins like the portable hook but is not exactly what this
+version writes. The same goes for an unquoted path with a space, such as
+`/opt/my tools/bin/python3 -m ctxpack.cli.main hook stop`: early versions wrote
+that, but it may also be a program with an argument. A step that only prepares the call or prints text, such as
+`cd`, `test` or `echo`, does not count as other work and gives no line.
+
 ### Cursor
 
 `ctxpack onboard` does not install Cursor hooks. For the Cursor IDE, the
@@ -292,8 +343,8 @@ runs the instruments centrally.
 - **Something broke mid-session?** The hooks are fail-open by design —
   they can never block or break your session. Worst case you lose a
   checkpoint, never work.
-- **Uninstall** — delete the three ctxpack entries from
-  `.claude/settings.json`, the `ctxpack` entry from `.mcp.json`, and the
+- **Uninstall** — run `ctxpack install-hooks --uninstall` to remove the
+  ctxpack hooks from `.claude/settings.json`, then delete the `ctxpack` entry from `.mcp.json`, and the
   marked block from `CLAUDE.md`. The ledger dir is yours to keep.
 
 ## Capture unmarked context

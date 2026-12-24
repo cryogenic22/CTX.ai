@@ -56,6 +56,7 @@ a function), so importing the product never executes non-product code.
 | `ctxpack/agent/milestone.py` | core | — | opt-in milestone capture check (`Milestone:` or a contract pattern) |
 | `ctxpack/agent/ledger_at.py` | core | — | read `.claude/ctx` from the named base commit for `ctxpack verify` |
 | `ctxpack/agent/ledger_root.py` | core | — | which directory a relative ledger path belongs to, for the hooks and the read commands |
+| `ctxpack/agent/hook_command.py` | core | — | whether a hook command runs ctxpack or only mentions it, for the installers and the ledger root |
 | `ctxpack/agent/findings_log.py` | core | — | append-only findings log and deterministic `ctxpack lessons suggest` proposals; never edits a task contract |
 | `ctxpack/agent/jev_adapter.py` | core | — | optional advisory Jev client (`ctxpack[jev]`, stdlib urllib only); never writes the ledger and never sets verify's exit code |
 | `ctxpack/agent/__init__.py` | core | — | package init; exports `compress_state` (eval-tier trace-compression API) via **lazy** import of `state_parser` — core imports must never execute eval code (reviewer finding Q2-5) |

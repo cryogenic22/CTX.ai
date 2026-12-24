@@ -36,7 +36,7 @@ import json
 import os
 import sys
 
-from .cursor_hooks import is_ctxpack_command
+from .hook_command import is_ctxpack_command
 
 DEFAULT_LEDGER = ".claude/ctx"
 PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
@@ -138,9 +138,15 @@ def _runs_ctxpack(directory: str) -> bool:
         try:
             with open(path, encoding="utf-8-sig") as handle:
                 data = json.load(handle)
-            hooks = json.dumps(data.get("hooks")) if isinstance(data, dict) else ""
         except (OSError, ValueError, RecursionError):
             continue  # unreadable or malformed: no hook runs from it
-        if is_ctxpack_command(hooks):
-            return True
+        pending = [data.get("hooks")] if isinstance(data, dict) else []
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, str) and is_ctxpack_command(value):
+                return True
     return False

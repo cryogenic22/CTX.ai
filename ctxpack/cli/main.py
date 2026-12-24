@@ -392,6 +392,12 @@ def _run(argv: list[str]) -> int:
         help="Create or append the CTX attestation block in "
              ".github/pull_request_template.md (default: on). "
              "Re-runs do not duplicate the block or replace other text.")
+    p_onboard.add_argument(
+        "--portable", action="store_true",
+        help="Write hooks and the MCP entry with no path from this machine, "
+             "so .claude/settings.json and .mcp.json can be committed. The "
+             "hooks look for ctxpack in python3, .venv, venv and on PATH, "
+             "and say so when it is missing. Needs sh; not tried on Windows.")
 
     # identity — print the running ctxpack's version + package root. This is
     # the probe target `onboard --check` launches through each stored hook/MCP
@@ -2333,7 +2339,6 @@ def _split_command(command: str) -> "list[str]":
 
 
 _HOOK_CMD = _shell_join(_py_module_argv("ctxpack.cli.main", "hook"))
-_CTXPACK_HOOK_MARKERS = ("ctxpack hook", "ctxpack.cli.main hook")
 
 # Portable form, for hook and MCP configs that are committed and run on
 # other machines (cloud sessions included): a bare interpreter name in
@@ -2352,11 +2357,78 @@ _PORTABLE_MCP_ARGS = ["-P", "-m", "ctxpack.integrations.mcp_server"]
 
 
 def _portable_hook_command(event: str) -> str:
-    """The portable, fail-open hook command for ``event``."""
+    """The short portable, fail-open hook command for ``event``.
+
+    CTX.ai's own settings use it and ``--check`` accepts it. It finds
+    ctxpack only through ``python3``; ``onboard --portable`` writes
+    :func:`_portable_search_command`, which looks further."""
     base = f"{_PORTABLE_PYTHON} -P -m ctxpack.cli.main hook {event}"
     if event == "session-start":
         return f"{base} || echo '{_CTX_OFF_WARNING}'"
     return f"{base} || true"
+
+
+def _portable_search(args: str, root: str, failed: str, missing: str) -> str:
+    """An ``sh`` line that runs ``ctxpack <args>`` from the first place that
+    has it: ``python3``, the project's ``.venv`` or ``venv``, then the
+    ``ctxpack`` script (which also covers Python 3.10, where ``-P`` is an
+    error).
+
+    ``python3`` comes first because the portable MCP entry can only use
+    that one, so the hooks and the server agree whenever both can start.
+    Each candidate is first asked for its ``identity``: that only imports
+    ctxpack and prints, so nothing is written and the payload on stdin is
+    not read. ``hook ... --help`` would not do, because the hook guard logs
+    it as a failure. ``failed`` runs when the ctxpack that was found exits
+    non-zero, ``missing`` when none was found.
+    """
+    module = "-P -m ctxpack.cli.main"
+    candidates = [f"{_PORTABLE_PYTHON} {module}"]
+    candidates += [f'"$r/{venv}/bin/python" {module}' for venv in _PORTABLE_VENVS]
+    candidates += ["ctxpack"]
+    candidates += [f'"$r/{venv}/bin/ctxpack"' for venv in _PORTABLE_VENVS]
+    return (_PORTABLE_SEARCH_START
+            + ' "$@" identity </dev/null >/dev/null 2>&1 || return 0; '
+            f'"$@" {args} || {failed}; exit 0; }}; r="{root}"; '
+            + "; ".join(f"ctx_try {c}" for c in candidates)
+            + f"; {missing}")
+
+
+_PORTABLE_SEARCH_START = "ctx_try() {"
+_PORTABLE_VENVS = (".venv", "venv")
+_PORTABLE_MISSING = (
+    "CTX is off: ctxpack was not found by python3, in the project .venv or "
+    "venv, or on PATH, so nothing will be recorded. Install ctxpack to turn "
+    "it on.")
+
+
+def _portable_search_command(event: str) -> str:
+    """The hook command ``onboard --portable`` writes for ``event``.
+
+    It always exits 0. SessionStart prints its warning on stdout, which
+    Claude Code adds to the session; the other events use stderr.
+
+    ``is_ctxpack_command`` knows the hook as ctxpack's own by how it
+    begins. The failure text spells out ``ctxpack hook <event>`` on
+    purpose: older versions look for those words, and nothing else in the
+    line has them.
+    """
+    to = "" if event == "session-start" else " >&2"
+    failed = (f"CTX hook failed: ctxpack hook {event} exited with an error, "
+              f"so this session may not be recorded. Run ctxpack onboard "
+              f"--check.")
+    return _portable_search(f"hook {event}", "${CLAUDE_PROJECT_DIR:-.}",
+                            f"echo '{failed}'{to}",
+                            f"echo '{_PORTABLE_MISSING}'{to}; exit 0")
+
+
+def _portable_check_prefix() -> "list[str]":
+    """Launch argv for ``onboard --check``: the same search, started in the
+    project, asking for the identity. The probe appends its own arguments;
+    ``sh -c`` takes them as ``$0`` and up and the script ignores them."""
+    return ["sh", "-c", _portable_search(
+        "identity --json", ".", "exit 1",
+        f"echo '{_PORTABLE_MISSING}' >&2; exit 1")]
 
 
 def _is_portable_python(name: str) -> bool:
@@ -2374,8 +2446,15 @@ def _hook_command_problem(command: str, canonical_prefix: str) -> "str | None":
     Accepted: this interpreter's canonical form, or the portable form
     (``<bare python> -P -m ctxpack.cli.main hook ...``). Either may end in
     one fail-open tail, ``|| true`` or ``|| echo '<text>'``; any other text
-    after ``||`` is rejected.
+    after ``||`` is rejected. What ``onboard --portable`` writes is accepted
+    only exactly as written.
     """
+    if command in _PORTABLE_SEARCH_COMMANDS:
+        return None
+    if command.startswith(_PORTABLE_SEARCH_START):
+        return ("portable hook differs from the one this ctxpack writes "
+                "(another version or an edit); re-run "
+                "`ctxpack onboard --portable`")
     head, sep, tail = command.partition(" || ")
     if sep:
         tail = tail.strip()
@@ -2416,12 +2495,39 @@ _HOOK_SETTINGS: dict[str, list[dict[str, Any]]] = {
 }
 
 
+_PORTABLE_HOOK_SETTINGS: dict[str, list[dict[str, Any]]] = {
+    event: [{**entry, "hooks": [
+        {**hook, "command": _portable_search_command(
+            hook["command"].rsplit(" ", 1)[1])}
+        for hook in entry["hooks"]]} for entry in entries]
+    for event, entries in _HOOK_SETTINGS.items()
+}
+_PORTABLE_SEARCH_COMMANDS = frozenset(
+    hook["command"] for entries in _PORTABLE_HOOK_SETTINGS.values()
+    for entry in entries for hook in entry["hooks"])
+
+
 def _is_ctxpack_hook(hook: dict) -> bool:
-    cmd = str(hook.get("command", ""))
-    return any(marker in cmd for marker in _CTXPACK_HOOK_MARKERS)
+    from ..agent.hook_command import is_ctxpack_command
+    return is_ctxpack_command(str(hook.get("command", "")))
 
 
-def _install_hooks_into(project_dir: str) -> "str | None":
+def _combined_hooks(*parts: str) -> "list[tuple[str, str]]":
+    from ..agent.hook_command import combined_hooks
+    return combined_hooks(os.path.join(*parts), _PORTABLE_SEARCH_COMMANDS)
+
+
+def _print_hook_notes(path: str, before: "list[tuple[str, str]]") -> None:
+    """Name each hook that went but may do other work too (``before`` is
+    :func:`_combined_hooks` from before the write), then each kept hook that
+    may still run ctxpack."""
+    from ..agent.hook_command import kept_mentions, removed_work
+    for line in [*removed_work(before, path), *kept_mentions(path)]:
+        print(line)
+
+
+def _install_hooks_into(project_dir: str,
+                        portable: bool = False) -> "str | None":
     """Merge the checkpoint hooks into <project>/.claude/settings.json.
 
     Existing ctxpack hook entries are replaced, everything else is
@@ -2444,7 +2550,8 @@ def _install_hooks_into(project_dir: str) -> "str | None":
                 return None
 
     hooks = settings.setdefault("hooks", {})
-    for event, entries in _HOOK_SETTINGS.items():
+    wanted = _PORTABLE_HOOK_SETTINGS if portable else _HOOK_SETTINGS
+    for event, entries in wanted.items():
         existing = hooks.get(event, [])
         # Remove prior ctxpack hooks at the INNER level: an entry that
         # mixes user hooks with a ctxpack hook keeps the user's hooks.
@@ -2544,6 +2651,7 @@ def _cmd_install_cursor(project_dir: str, *, uninstall: bool) -> int:
         uninstall_cursor_hooks,
     )
 
+    combined = _combined_hooks(project_dir, ".cursor", "hooks.json")
     if uninstall:
         path = uninstall_cursor_hooks(project_dir)
         if path is None:
@@ -2555,6 +2663,7 @@ def _cmd_install_cursor(project_dir: str, *, uninstall: bool) -> int:
             print("No .cursor/hooks.json to uninstall")
         else:
             print(f"Removed ctxpack hooks from {path}")
+            _print_hook_notes(path, combined)
         return 0
 
     path = install_cursor_hooks(project_dir, _cursor_hook_commands())
@@ -2564,6 +2673,7 @@ def _cmd_install_cursor(project_dir: str, *, uninstall: bool) -> int:
         return 1
     ignored = ensure_brief_gitignored(project_dir)
     print(f"Installed ctxpack hooks into {path}")
+    _print_hook_notes(path, combined)
     print(f"  sessionStart -> {_HOOK_CMD} session-start --harness cursor")
     print(f"  sessionEnd   -> {_HOOK_CMD} session-end --harness cursor")
     print(f"  preCompact   -> {_HOOK_CMD} pre-compact --harness cursor")
@@ -2584,6 +2694,7 @@ def _cmd_install_hooks(args: argparse.Namespace) -> int:
     uninstall = bool(getattr(args, "uninstall", False))
     if harness == "cursor":
         return _cmd_install_cursor(args.project_dir, uninstall=uninstall)
+    combined = _combined_hooks(args.project_dir, ".claude", "settings.json")
     if uninstall:
         settings_path = _uninstall_hooks_from(args.project_dir)
         if settings_path is None:
@@ -2594,6 +2705,7 @@ def _cmd_install_hooks(args: argparse.Namespace) -> int:
             print("No .claude/settings.json to uninstall")
         else:
             print(f"Removed ctxpack hooks from {settings_path}")
+            _print_hook_notes(settings_path, combined)
         return 0
     settings_path = _install_hooks_into(args.project_dir)
     if settings_path is None:
@@ -2601,6 +2713,7 @@ def _cmd_install_hooks(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
     print(f"Installed ctxpack hooks into {settings_path}")
+    _print_hook_notes(settings_path, combined)
     print(f"  PreCompact  -> {_HOOK_CMD} pre-compact   (pack before summarize)")
     print(f"  SessionStart-> {_HOOK_CMD} session-start (re-inject gists)")
     print(f"  SessionEnd  -> {_HOOK_CMD} session-end   (final checkpoint)")
@@ -2959,7 +3072,8 @@ def _onboard_check(project: str, *, probe=None) -> int:
         #     repo's own ctxpack/ shadows the installed copy. A config
         #     onboarded under 3.10 is plain `python -m` and is NOT shadow-proof
         #     — say so; never green-light plain `python -m` as shadow-proof.
-        if "-P" not in prefix:
+        #     The portable search carries it inside its `sh -c` script.
+        if "-P" not in " ".join(prefix).split():
             problems.append(
                 f"{label}: NOT shadow-proof — stored command is plain "
                 f"`{' '.join(prefix)} -m ...` (cwd-shadowable). Shadow-proof "
@@ -3004,7 +3118,9 @@ def _onboard_check(project: str, *, probe=None) -> int:
             # Probe each DISTINCT launch prefix once (all hooks share one).
             seen: set = set()
             for c in hook_cmds:
-                prefix = _launch_prefix(_split_command(c))
+                prefix = (_portable_check_prefix()
+                          if c.startswith(_PORTABLE_SEARCH_START)
+                          else _launch_prefix(_split_command(c)))
                 if prefix is None:
                     problems.append(f"hook command has no `-m` launch: {c!r}")
                     continue
@@ -3152,10 +3268,12 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     project = os.path.abspath(args.project_dir)
     if getattr(args, "check", False):
         return _onboard_check(project)
+    portable = bool(getattr(args, "portable", False))
     done: list[str] = []
 
     # 1. Hooks (write path)
-    settings_path = _install_hooks_into(project)
+    combined = _combined_hooks(project, ".claude", "settings.json")
+    settings_path = _install_hooks_into(project, portable)
     if settings_path is None:
         print("Refusing to overwrite unparseable .claude/settings.json",
               file=sys.stderr)
@@ -3174,7 +3292,10 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
                       file=sys.stderr)
                 return 1
     servers = mcp_config.setdefault("mcpServers", {})
-    canonical = dict(_MCP_SERVER_ENTRY)
+    canonical: dict[str, Any] = dict(_MCP_SERVER_ENTRY)
+    if portable:
+        canonical = {"command": _PORTABLE_PYTHON,
+                     "args": list(_PORTABLE_MCP_ARGS)}
     if servers.get("ctxpack") != canonical:
         # install OR refresh: a legacy entry (e.g. a non-`-P` resolver that
         # could run a vendored/shadowed ctxpack) is updated to the ONE
@@ -3186,7 +3307,7 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
             f.write("\n")
         # Honest claim: the resolver is only shadow-proof when it carries -P
         # (Python >= 3.11). On 3.10 it is plain `python -m` and cwd-shadowable.
-        note = ("shadow-proof resolver" if _SAFE_PATH_ARGS
+        note = ("shadow-proof resolver" if _SAFE_PATH_ARGS or portable
                 else "resolver — NOT shadow-proof (Python < 3.11 has no -P)")
         done.append(f"mcp server  -> {mcp_path} ({was}: {note})")
     else:
@@ -3242,8 +3363,20 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     print("ctxpack onboard — session memory wired into this repo:")
     for line in done:
         print(f"  {line}")
+    _print_hook_notes(settings_path, combined)
     print()
-    if not _SAFE_PATH_ARGS:
+    if portable:
+        print("Portable form: no path from this machine is written. The hooks "
+              "need `sh` and look")
+        print("for ctxpack in python3, .venv, venv and on PATH. The MCP entry "
+              "needs a python3")
+        print("(3.11 or newer) that can import ctxpack. Neither has been "
+              "tried on Windows.")
+        print("Re-run with --portable after an upgrade: without it, onboard "
+              "writes this")
+        print("machine's own path again.")
+        print()
+    elif not _SAFE_PATH_ARGS:
         print("NOTE: this Python is < 3.11, so hook/MCP commands are plain "
               "`python -m` (no -P) and are NOT shadow-proof — a vendored "
               "ctxpack/ in the repo root can hijack them. Onboard under "
