@@ -312,6 +312,23 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+def numbered(get: Callable[[str], str], key: str) -> list[str]:
+    """Key suffixes of the values that a row holds for ``key``: "" for the
+    first one, then "-2", "-3". A reader that knows only ``key`` sees the
+    first."""
+    found: list[str] = []
+    while get(key + (suffix := f"-{len(found) + 1}" if found else "")):
+        found.append(suffix)
+    return found
+
+
+def named_targets(row: Mapping[str, Any]) -> list[str]:
+    """The ids that the withdrawals of a record name."""
+    return [_clean(target).lower() for target in (
+        row.get("supersedes"), row.get("retracts"),
+        *(more[0] for more in row.get("more") or ())) if target]
+
+
 def said_at(get: Callable[[str], str]) -> dict[str, Any]:
     """The turns that a record needs beside ``turn``. ``get`` reads a field.
 
@@ -320,6 +337,7 @@ def said_at(get: Callable[[str], str]) -> dict[str, Any]:
     of its last Retracted line, where that is not the row's own turn.
     ``mentions`` are the turns that repeat the fact, a quote included.
     ``undated`` when the row does not give the turn of its Supersedes line.
+    ``more`` are the targets after the first: id, reason, and turn or "".
     """
     mentions = [int(turn) for turn in ROLE_TURN_RE.findall(get("SOURCE-ROLES"))]
     turns = list(mentions) if get("RETRACTS-FACT-ID") else []
@@ -328,7 +346,15 @@ def said_at(get: Callable[[str], str]) -> dict[str, Any]:
     return {"restated": _as_int(get("RESTATED-TURN")),
             "retired_at": max(turns) if turns else None,
             "mentions": mentions,
-            "undated": bool(get("SUPERSEDES-FACT-ID")) and not declared}
+            "undated": bool(get("SUPERSEDES-FACT-ID")) and not declared,
+            "more": tuple(
+                (get(f"SUPERSEDES-FACT-ID{suffix}").lower(),
+                 get(f"SUPERSEDES-REASON{suffix}"),
+                 get(f"SUPERSEDES-TURN{suffix}"))
+                for suffix in numbered(get, "SUPERSEDES-FACT-ID")[1:]),
+            "more_ambiguous": tuple(
+                get(f"ID-AMBIGUOUS{suffix}")
+                for suffix in numbered(get, "ID-AMBIGUOUS")[1:])}
 
 
 def _cyclic(edges: Iterable[tuple[str, str]]) -> set[str]:
@@ -613,17 +639,26 @@ def live_set_from_records(
         base = _clean(row.get("supersedes")).lower()
         mentions = row.get("mentions") or ()
         may_be = 0
-        if base and row.get("undated"):
-            meant = _meant(base)
-            holders = {stem: at for name, _ in meant
-                       for stem, at in first.get(name, {}).items()}
-            retired_at, last = order.overrides(
-                session, base, fid, turn, mentions,
-                holders[session] if [*holders] == [session] else 0)
-            until.update((((name, fid), (session, named)), last)
-                         for name, named in meant)
-            # The line follows a statement of its own fact.
-            said, may_be = max(said, retired_at), last
+        for target, reason, dated in [
+                *([(base, row.get("supersedes_reason"),
+                    None if row.get("undated") else retired_at)] if base else ()),
+                *((target, reason, _as_int(at) if at else None)
+                  for target, reason, at in row.get("more") or ())]:
+            meant = _meant(target)
+            if dated is None:
+                holders = {stem: at for name, _ in meant
+                           for stem, at in first.get(name, {}).items()}
+                dated, last = order.overrides(
+                    session, target, fid, turn, mentions,
+                    holders[session] if [*holders] == [session] else 0)
+                until.update((((name, fid), (session, named)), last)
+                             for name, named in meant)
+                # The line follows a statement of its own fact.
+                said, may_be = max(said, dated), max(may_be, last)
+            edges.extend(SupersessionEdge(
+                base=name, head=fid, turn=dated, reason=_clean(reason),
+                session=session, named=named,
+            ) for name, named in meant if fid and name != fid)
         copy = row.get("copy") or (
             Copy(session, said, max(mentions, default=0), may_be) if text else None)
         if fid and kind != "RETRACT" and copy:
@@ -643,25 +678,13 @@ def live_set_from_records(
                 linked_fact_id=_clean(row.get("linked")).lower(),
                 unmarked=is_unmarked(kind, _clean(row.get("basis")), text),
             ))
-        for name, named in _meant(base) if base and fid else ():
-            if name == fid:
-                continue
-            edges.append(SupersessionEdge(
-                base=name,
-                head=fid,
-                turn=retired_at,
-                reason=_clean(row.get("supersedes_reason")),
-                session=session,
-                named=named,
-            ))
         target = _clean(row.get("retracts")).lower()
         for name, named in _meant(target) if target else ():
             retractions.append(Retraction(
                 name, _clean(row.get("retract_reason")), session, retired_at,
                 named))
-        amb = _clean(row.get("ambiguous"))
-        if amb:
-            token, _, rest = amb.partition("\t")
+        for amb in (row.get("ambiguous"), *(row.get("more_ambiguous") or ())):
+            token, _, rest = _clean(amb).partition("\t")
             matches = tuple(part for part in rest.split(",") if part)
             if token:
                 ambiguous.append(AmbiguousRef(token.lower(), matches))
@@ -748,8 +771,8 @@ def ledger_live_set(
         done_milestones=done_milestones, order=order)
     # Facts that only events.jsonl names decide what is current, but there is
     # nothing to say about them.
-    named = {row.get(key) for row in records
-             for key in ("fact_id", "supersedes", "retracts")}
+    named = {fid for row in records
+             for fid in (row.get("fact_id"), *named_targets(row))}
     named |= {fid for target in named if target for fid in order.renamed(target)[0]}
     return replace(
         live,
@@ -896,7 +919,9 @@ __all__ = [
     "iter_fact_ids",
     "ledger_live_set",
     "live_set_from_records",
+    "named_targets",
     "normalize_milestone",
+    "numbered",
     "open_forks",
     "records_from_entities",
     "render_live_preamble",

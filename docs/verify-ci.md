@@ -505,6 +505,15 @@ retraction.
 - Until a newer version has checkpointed every session that states a decision, a
   line with the new id does not reach a copy still stored under the old one.
 
+A decision can name several `Supersedes:` targets. The first is stored as
+`SUPERSEDES-FACT-ID` with its reason. Each further one has its own numbered
+fields (`SUPERSEDES-FACT-ID-2`, `SUPERSEDES-REASON-2`), and then every target
+has its turn (`SUPERSEDES-TURN`, `SUPERSEDES-TURN-2`), so each is judged by
+itself. Session files with one target are written as before. Version 1.4.0 reads
+the first target from a session file and all of them from `events.jsonl`.
+Its brief uses the session file only, so it can still list a second replaced
+choice as current.
+
 The same rule decides whether a `Supersedes:` line applies, and every reader of
 the ledger uses it: the brief, both gists, `session resume`, `session why`,
 `session recall` and `ctxpack verify`. The conflict lint is stricter: it needs

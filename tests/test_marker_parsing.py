@@ -1045,18 +1045,23 @@ def test_unmarked_decision_does_not_take_the_edge(tmp_path):
 
 
 def test_dropped_supersedes_is_counted_and_shown(tmp_path):
+    """A line with nothing before it to bind to. A second target is recorded."""
+    other = "ab" * 8
     new = "Decision: use Memcached for the cache."
     path = _write(tmp_path, [
         _user("go now"), _said(f"{REDIS}\n{TTL}"),
         _said(f"{new}\nSupersedes: {REDIS_ID}\n"
-              f"Supersedes: {TTL_ID} — new ttl"),
+              f"Supersedes: {other} — new ttl"),
         # another text block: nothing in it to bind to
         _said("Decision: use Kafka for the queue.",
               f"Supersedes: {TTL_ID} — new ttl")])
     parsed = parse_transcript(path)
     assert _targets(parsed) == {new: REDIS_ID}
     # the second target's reason must not be filed under the first
-    assert "SUPERSEDES-REASON" not in _facts(parsed, "DECISION")[new]
+    fields = _facts(parsed, "DECISION")[new]
+    assert "SUPERSEDES-REASON" not in fields
+    assert (fields["SUPERSEDES-FACT-ID-2"], fields["SUPERSEDES-REASON-2"]) == (
+        other, "new ttl")
     assert parsed.stats.to_dict()["supersedes_dropped"] == [TTL_ID]
     result = run_checkpoint(path, str(tmp_path / "led"))
     with open(result.gist_path, encoding="utf-8") as f:

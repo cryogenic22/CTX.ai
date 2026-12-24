@@ -1614,7 +1614,7 @@ def test_random_histories_end_with_the_last_word(tmp_path, monkeypatch, seed):
             history.append((f"s{sid}", f"> {line}"))
         elif move == "replace" and known:
             old = rng.choice(known)
-            # A row holds one target, so a second one is not recorded.
+            # Several targets are in test_several_supersedes_targets.py.
             if any(text.startswith(f"{line}\nSupersedes") for _, text in history):
                 continue
             history.append((f"s{sid}", _over(line, old)))
