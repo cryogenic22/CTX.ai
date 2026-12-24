@@ -16,11 +16,16 @@ still committed unchanged. Nothing reads the old `latest-gist.md` or
 `project-gist.md`, which the seed run rewrites. Every file the run writes
 must match the sha256 committed with the seed.
 
-One field may differ. The journal row's `redaction` field is a receipt of
-which scanner ran, so a later scanner stamps its own version there. The
-rebuilt row must carry the current version, and with the recorded version
-put back in that one place the journal must match its sha256 like every
-other file. The scanner's effect on this seed is not excused: any other
+Only version receipts may differ: the journal row's `redaction` field says
+which scanner ran, and its `extractor` field and each fact's `EXTRACTOR:`
+line say which extractor did. The rebuilt files must carry the current
+versions, in exactly the places the seed run stamped, and with the recorded
+versions put back there each file must match its sha256 like every other
+file. An `EXTRACTOR:` line is part of the ledger's own bytes, so two fields
+derived from those bytes follow it: the journal's `sha256` and the
+`checkpoint` prefix on the seed's event rows. Each must equal the hash of
+the ledger file the run wrote before the recorded one is put back. What a
+new scanner or extractor does to this seed is not excused: any other
 changed byte still fails.
 
 If a change to pack output is deliberate, repack the seed in the same pull
@@ -36,6 +41,7 @@ import subprocess
 import pytest
 
 from ctxpack.cli.main import main
+from ctxpack.core.factid import EXTRACTOR_VERSION
 from ctxpack.core.redaction import REDACTION_VERSION
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +82,11 @@ AFTER = {
 AFTER_ROWS = {"checkpoints.jsonl": 47, "events.jsonl": 212}
 # the scanner version stamped in the seed's own journal row
 SEED_REDACTION = "redact/v2"
+# the extractor version stamped by the seed run, and how many facts of its
+# ledger file carry it: one `EXTRACTOR:` line each
+SEED_LEDGER = "session-ledger-seed-2026-12-06.ctx"
+SEED_EXTRACTOR = "tp/1.6"
+SEED_FACTS = 34
 
 
 def _sha(data: bytes) -> str:
@@ -118,6 +129,59 @@ def _with_seed_receipt(journal: bytes) -> bytes:
         _receipt(REDACTION_VERSION), _receipt(SEED_REDACTION))
 
 
+def _swap(row: bytes, key: str, now: str, then: str) -> bytes:
+    """``row`` with its one JSON string field ``key`` set from exactly
+    ``now`` to ``then``."""
+    field = b'"' + key.encode() + b'": '
+    assert row.count(field) == 1, f"one {key} per row"
+    stamp = field + b'"' + now.encode() + b'"'
+    assert row.count(stamp) == 1, f"the row must carry the current {key}"
+    return row.replace(stamp, field + b'"' + then.encode() + b'"')
+
+
+def _with_seed_extractor(ledger: bytes, facts: int = SEED_FACTS) -> bytes:
+    """``ledger`` with the extractor version put back to the seed's on its
+    ``EXTRACTOR:`` field lines. Every such line must hold the current stamp
+    and nothing else, and there must be ``facts`` of them, one per fact.
+    The same text inside another line is content and is left alone."""
+    lines = ledger.split(b"\n")
+    stamps = [i for i, line in enumerate(lines)
+              if line.startswith(b"EXTRACTOR:")]
+    assert len(stamps) == facts, "one extractor stamp per fact"
+    for i in stamps:
+        assert lines[i] == b"EXTRACTOR:" + EXTRACTOR_VERSION.encode(), (
+            "the fact must carry the current extractor version")
+        lines[i] = b"EXTRACTOR:" + SEED_EXTRACTOR.encode()
+    return b"\n".join(lines)
+
+
+def _with_seed_extractor_receipt(journal: bytes, ledger: bytes,
+                                 facts: int = SEED_FACTS) -> bytes:
+    """``journal`` with the ``extractor`` of its last row put back, and the
+    ``sha256`` there, which must be the hash of ``ledger`` as written."""
+    assert journal.endswith(b"\n")
+    at = journal.rfind(b"\n", 0, -1) + 1
+    row = _swap(journal[at:], "extractor", EXTRACTOR_VERSION, SEED_EXTRACTOR)
+    return journal[:at] + _swap(row, "sha256", _sha(ledger),
+                                _sha(_with_seed_extractor(ledger, facts)))
+
+
+def _with_seed_checkpoint(events: bytes, ledger: bytes,
+                          facts: int = SEED_FACTS, *,
+                          first: int = BEFORE["events.jsonl"][0],
+                          total: int = AFTER_ROWS["events.jsonl"]) -> bytes:
+    """``events`` with the ``checkpoint`` of each row the run added, those
+    after the ``first`` rows, put back. It must be the hash prefix of
+    ``ledger`` as written."""
+    before = _rows(events, first)
+    rows = events[len(before):].splitlines(keepends=True)
+    assert len(rows) == total - first, "every row of the run, no other"
+    now = _sha(ledger)[:12]
+    then = _sha(_with_seed_extractor(ledger, facts))[:12]
+    return before + b"".join(_swap(row, "checkpoint", now, then)
+                             for row in rows)
+
+
 def test_the_pins_are_the_committed_seed():
     """Regression pin: the pinned bytes are still what is committed. Later
     checkpoints may append rows and rewrite the two rollup gists, so only
@@ -148,10 +212,16 @@ def test_the_seed_reproduces_byte_for_byte(tmp_path):
 
     written = sorted(os.listdir(out))
     assert written == sorted(AFTER)
+    ledger = (out / SEED_LEDGER).read_bytes()
     for name in written:
         data = (out / name).read_bytes()
         if name == "checkpoints.jsonl":
-            data = _with_seed_receipt(data)
+            data = _with_seed_extractor_receipt(
+                _with_seed_receipt(data), ledger)
+        elif name == "events.jsonl":
+            data = _with_seed_checkpoint(data, ledger)
+        elif name == SEED_LEDGER:
+            data = _with_seed_extractor(data)
         assert _sha(data) == AFTER[name], name
 
 
@@ -178,3 +248,136 @@ def test_only_the_redaction_receipt_may_differ():
     if REDACTION_VERSION != SEED_REDACTION:
         with pytest.raises(AssertionError, match="current redaction"):
             _with_seed_receipt(committed)
+
+
+NOW = b"EXTRACTOR:" + EXTRACTOR_VERSION.encode()
+THEN = b"EXTRACTOR:" + SEED_EXTRACTOR.encode()
+
+
+def _rebuilt_ledger() -> bytes:
+    """The committed seed ledger as the current extractor would stamp it."""
+    committed = _ledger(SEED_LEDGER)
+    assert committed.count(THEN) == committed.count(
+        b"\n" + THEN + b"\n") == SEED_FACTS
+    return committed.replace(THEN, NOW)
+
+
+def _rejected(restore, *files: bytes, pin: str) -> bool:
+    """True when ``restore`` refuses the files, or leaves bytes that do not
+    match the pin."""
+    try:
+        return _sha(restore(*files)) != pin
+    except AssertionError:
+        return True
+
+
+def test_only_the_extractor_stamps_may_differ():
+    """Can-fail check on ``_with_seed_extractor`` (new with tp/1.7): the
+    current stamp on every fact is accepted. A stale, missing, extra, moved
+    or altered stamp, a stamp in prose, and any other change are not."""
+    pin = AFTER[SEED_LEDGER]
+    rebuilt = _rebuilt_ledger()
+    assert not _rejected(_with_seed_extractor, rebuilt, pin=pin)
+
+    line = b"\n" + NOW + b"\n"
+    first = rebuilt.index(line)
+    after = first + len(line)
+    rule = rebuilt.index(b"\nRULE:") + 1
+    changes = {
+        "every stamp stale": rebuilt.replace(NOW, THEN),
+        "one stamp stale": rebuilt.replace(NOW, THEN, 1),
+        "missing": rebuilt.replace(line, b"\n", 1),
+        "extra": rebuilt.replace(line, line + NOW + b"\n", 1),
+        "moved up a line": (
+            rebuilt[:rebuilt.rindex(b"\n", 0, first)] + line.rstrip(b"\n")
+            + rebuilt[rebuilt.rindex(b"\n", 0, first):first]
+            + rebuilt[after - 1:]),
+        "longer version": rebuilt.replace(NOW, NOW + b"0", 1),
+        "trailing space": rebuilt.replace(NOW, NOW + b" ", 1),
+        "indented": rebuilt.replace(NOW, b" " + NOW, 1),
+        "other key": rebuilt.replace(NOW, b"X" + NOW, 1),
+        "carriage return": rebuilt.replace(line, line[:-1] + b"\r\n", 1),
+        "stamp in prose": rebuilt.replace(b"\nRULE:", b"\nRULE:" + NOW, 1),
+        "stamp in prose for a missing one": rebuilt.replace(
+            line, b"\n", 1).replace(b"\nRULE:", b"\nRULE:" + NOW, 1),
+        "one letter of a fact": (
+            rebuilt[:rule + 6] + b"~" + rebuilt[rule + 7:]),
+        "one byte at the end": rebuilt + b"\n",
+        "one byte at the start": b" " + rebuilt,
+    }
+    for what, changed in changes.items():
+        assert changed != rebuilt, what
+        assert _rejected(_with_seed_extractor, changed, pin=pin), what
+    # a fact that names the seed's version in its text must keep naming it
+    prose = rebuilt.replace(b"\nRULE:", b"\nRULE:" + THEN, 1)
+    assert prose.count(THEN) == 1
+    assert _rejected(_with_seed_extractor, prose, pin=pin)
+    own = _sha(prose.replace(NOW, THEN))
+    assert not _rejected(_with_seed_extractor, prose, pin=own)
+    assert _rejected(_with_seed_extractor, prose.replace(THEN, NOW), pin=own)
+    with pytest.raises(AssertionError, match="current extractor"):
+        _with_seed_extractor(_ledger(SEED_LEDGER))
+    with pytest.raises(AssertionError, match="one extractor stamp per fact"):
+        _with_seed_extractor(changes["missing"])
+
+
+def test_only_the_extractor_receipts_may_differ():
+    """Can-fail check on ``_with_seed_extractor_receipt`` and
+    ``_with_seed_checkpoint`` (new with tp/1.7): the journal and event log
+    may differ only by the stamp and the hash of the ledger as written."""
+    ledger = _rebuilt_ledger()
+    old, new = AFTER[SEED_LEDGER].encode(), _sha(ledger).encode()
+    was = b'"extractor": "' + SEED_EXTRACTOR.encode() + b'"'
+    now = b'"extractor": "' + EXTRACTOR_VERSION.encode() + b'"'
+
+    pin = AFTER["checkpoints.jsonl"]
+    committed = _rows(_ledger("checkpoints.jsonl"), 47)
+    at = committed.rindex(b"\n", 0, -1) + 1
+    earlier, row = committed[:at], committed[at:]
+    assert row.count(was) == row.count(old) == 1
+    row = row.replace(was, now).replace(old, new)
+    restore = _with_seed_extractor_receipt
+    assert not _rejected(restore, earlier + row, ledger, pin=pin)
+    for what, changed in {
+        "stale extractor": row.replace(now, was),
+        "missing extractor": row.replace(now + b", ", b""),
+        "extractor twice": row.replace(now, now + b", " + now),
+        "extractor in prose": row.replace(
+            now + b", ", b"").replace(b'"cwd": ""', b'"cwd": ' + now),
+        "stale ledger hash": row.replace(new, old),
+        "another ledger hash": row.replace(new, b"0" * 64),
+        "missing ledger hash": row.replace(
+            b'"sha256": "' + new + b'", ', b""),
+        "another count": row.replace(b'"decisions": 24', b'"decisions": 23'),
+        "another gist hash": row.replace(
+            b'"gist_sha256": "1', b'"gist_sha256": "2'),
+    }.items():
+        assert changed != row, what
+        assert _rejected(restore, earlier + changed, ledger, pin=pin), what
+    assert _rejected(restore, b" " + earlier + row, ledger, pin=pin)
+    # the 46 rows before the seed are older than the field: none may gain it
+    assert b'"extractor"' not in earlier
+    restamped = earlier.replace(b"{", b"{" + now + b", ", 1)
+    assert _rejected(restore, restamped + row, ledger, pin=pin)
+
+    pin = AFTER["events.jsonl"]
+    committed = _rows(_ledger("events.jsonl"), AFTER_ROWS["events.jsonl"])
+    old, new = old[:12], new[:12]
+    assert committed.count(old) == 35
+    events = committed.replace(old, new)
+    restore = _with_seed_checkpoint
+    assert not _rejected(restore, events, ledger, pin=pin)
+    for what, changed in {
+        "every hash stale": committed,
+        "one hash stale": events.replace(new, old, 1),
+        "another hash": events.replace(new, b"0" * 12, 1),
+        "missing hash": events.replace(
+            b'"checkpoint": "' + new + b'", ', b"", 1),
+        "another fact id": events.replace(
+            b'"2d9a37042d0e9458"', b'"2d9a37042d0e9459"'),
+        "row dropped": _rows(events, 211),
+        "row added": events + events[events.rindex(b"\n", 0, -1) + 1:],
+        "earlier row": b" " + events,
+    }.items():
+        assert changed != events, what
+        assert _rejected(restore, changed, ledger, pin=pin), what

@@ -44,7 +44,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Any, Iterator, Optional, Union
 
 
 class TranscriptFormatError(RuntimeError):
@@ -67,22 +67,88 @@ class NormalizedTranscript:
     session_start_records: "Optional[list[list[str]]]" = None
     session_start_unparsed: int = 0
     last_assistant_ts: str = ""
+    damaged_lines: int = 0  # lines skipped or repaired
+
+
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+_SURROGATE_ESCAPE_RE = re.compile(r"(?i)\\ud[89a-f]")
+
+
+def _scrub(value: Any) -> Any:
+    """``value`` with every lone surrogate replaced by U+FFFD. One left in
+    a banked value cannot be written as UTF-8, so the whole checkpoint
+    would fail, and fail again on every retry."""
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [_scrub(item) for item in value]
+    if isinstance(value, dict):
+        return {_scrub(key): _scrub(item) for key, item in value.items()}
+    return value
+
+
+def iter_jsonl(path: str, damaged: "Optional[list[int]]" = None
+               ) -> Iterator[dict]:
+    """Yield each JSON object row. A line that is not one is skipped; a bad
+    byte or a lone surrogate is replaced. Both append the line number to
+    ``damaged``. An unparseable last line with no newline is a write in
+    progress, not damage."""
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        for number, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line:
+                continue
+            clean = True
+            try:
+                d = json.loads(line)
+            except (ValueError, RecursionError):
+                d = None
+                clean = not raw.endswith("\n")
+            if isinstance(d, dict):
+                if (_SURROGATE_RE.search(line)
+                        or _SURROGATE_ESCAPE_RE.search(line)):
+                    scrubbed = _scrub(d)
+                    clean = scrubbed == d
+                    d = scrubbed
+                yield d
+            elif d is not None or line == "null":
+                clean = False
+            if not clean and damaged is not None:
+                damaged.append(number)
 
 
 def read_jsonl(path: str) -> "list[dict]":
-    rows: list[dict] = []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(d, dict):
-                rows.append(d)
-    return rows
+    return list(iter_jsonl(path))
+
+
+def _repair_entry(entry: dict) -> bool:
+    """Empty the parts of one canonical entry that have the wrong type, so
+    one malformed row cannot stop the session banking. True if any did."""
+    msg = entry.get("message")
+    if not isinstance(msg, dict):
+        if "message" in entry:
+            entry["message"] = {}
+        return msg is not None
+    bad = False
+    content = msg.get("content")
+    for blk in content if isinstance(content, list) else []:
+        if not isinstance(blk, dict):
+            continue
+        if blk.get("type") == "text" and not isinstance(
+                blk.get("text", ""), str):
+            blk["text"] = ""
+            bad = True
+        if blk.get("type") == "tool_use":
+            tool_input = blk.get("input") or {}
+            if not isinstance(tool_input, dict):
+                blk["input"] = {}
+                bad = True
+            elif isinstance(todos := tool_input.get("todos"), list):
+                kept = [item for item in todos if isinstance(item, dict)]
+                if len(kept) != len(todos):
+                    tool_input["todos"] = kept
+                    bad = True
+    return bad
 
 
 # ── Claude Code (passthrough — must stay byte-identical) ────────────
@@ -168,7 +234,7 @@ def _session_start_record(d: dict) -> "Optional[tuple[str, str, str]]":
         context = None
     if not isinstance(context, str) or not ts:
         return ts, "", sid
-    return ts, hashlib.sha256(context.encode("utf-8")).hexdigest(), sid
+    return ts, hashlib.sha256(_scrub(context).encode("utf-8")).hexdigest(), sid
 
 
 # ── Codex CLI rollout ────────────────────────────────────────────────
@@ -231,9 +297,9 @@ class CodexAdapter:
             elif ptype in ("function_call", "custom_tool_call"):
                 raw_args = payload.get("arguments", payload.get("input", ""))
                 try:
-                    tool_input = json.loads(raw_args) if isinstance(
+                    tool_input = _scrub(json.loads(raw_args)) if isinstance(
                         raw_args, str) else raw_args
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     tool_input = None
                 if not isinstance(tool_input, dict):
                     tool_input = {"input": str(raw_args)[:400]}
@@ -561,13 +627,16 @@ def load_transcript(path: str, *,
                     ) -> NormalizedTranscript:
     """Read + normalize a transcript of ANY supported format into
     canonical Claude-Code-shaped entries (the single parser input)."""
-    rows = read_jsonl(path)
+    damaged: list[int] = []
+    rows = list(iter_jsonl(path, damaged))
     if format_spec:
         adapter = load_format_spec(format_spec)
     else:
         adapter = detect_adapter(rows, path=path)
     out = (adapter.normalize(rows, unmarked=unmarked)
            if isinstance(adapter, CodexAdapter) else adapter.normalize(rows))
+    out.damaged_lines = len(damaged) + sum(
+        _repair_entry(entry) for entry in out.entries + out.sidechain_entries)
     if unmarked:
         from .unmarked import event_inputs
         out.capture_inputs = [item for row in rows for item in event_inputs(row)]

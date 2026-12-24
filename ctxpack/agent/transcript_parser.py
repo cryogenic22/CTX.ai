@@ -46,7 +46,8 @@ from .capture_config import (
     strip_blocks,
 )
 from .marker_bind import (
-    PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN, paths_tokens, scope_token,
+    MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN,
+    paths_tokens, scope_token,
 )
 from .transcript_adapters import load_transcript
 from .unmarked import RedactCapture, capture_lines, event_inputs, merge_rows, receipt
@@ -64,15 +65,15 @@ _CONSTRAINT_RE = re.compile(
 # path is the explicit "Decision:" convention (the dogfood CLAUDE.md asks
 # sessions to state decisions that way); the verb patterns are best-effort.
 #
-# The marker is anchored to the sentence START (optionally behind a bullet
-# or bold prefix): dogfood showed the unanchored form fires on backticked
+# The marker is anchored to the sentence START (optionally behind a bullet,
+# list number, heading or bold prefix): dogfood showed the unanchored form fires on backticked
 # *mentions* of the convention and on list-introducer lines that merely
 # end in "verdict:". A leading ``>`` is a markdown blockquote, quoted
 # material, not a bullet — ``> Decision:`` / ``> Constraint:`` must not
 # mint a live fact. Matching runs against backtick-stripped prose (see
 # _prose_of) so quoted code spans can't trigger any extractor.
 _DECISION_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"(?:decision|conclusion|verdict|confirmed)(?:\*{1,2}|_{1,2})?"
     + SCOPE_PAREN + r"\s*:"
 )
@@ -101,21 +102,21 @@ def decision_marker(text: str) -> str:
 # purpose: no verb heuristics — over-extraction of "rules" from ordinary
 # prose is worse than asking sessions to mark them.
 _CONSTRAINT_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"(?:constraint|invariant)(?:\*{1,2}|_{1,2})?"
     + SCOPE_PAREN + r"\s*:"
 )
 
 # Deterministic decision-override path (conflict lint, ratified
 # non-negotiable): `Supersedes: <fact_id> — <reason>` on its own line
-# directly after a Decision: line binds to that decision. The goal is
+# after a Decision: or Constraint: line binds to that fact. The goal is
 # "never change decisions silently", not "never change decisions" — a
 # declared supersession resolves the lint row and emits a fact-level
 # fact_superseded event. Same anchoring and use-vs-mention guard as the
 # other markers; a malformed payload is IGNORED (fail-closed: the
 # conflict stays visible rather than being silently waved through).
 _SUPERSEDES_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"supersedes(?:\*{1,2}|_{1,2})?\s*:\s*"
 )
 # A fact_id target is a legacy 16-hex id OR an exact 64-hex id. 64 is
@@ -135,7 +136,7 @@ _SUPERSEDES_PAYLOAD_RE = re.compile(
 # (parse_ok=false, verbatim RAW kept) — a lost incident is itself the
 # event this exists to record.
 _INCIDENT_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"ctx-incident(?:\*{1,2}|_{1,2})?\s*:\s*"
 )
 _INCIDENT_TYPES = frozenset((
@@ -194,17 +195,31 @@ _PASTED_CONTENT_THRESHOLD = 3000
 
 # Sentences riddled with video/log timestamps are quoted material
 _TIMESTAMP_NOISE_RE = re.compile(r"\b\d+:\d{2}\b")
+# ... but a sentence that opens with an instruction and names one time
+# window ("Never deploy between 09:00 and 17:00") is a rule, not a log.
+_IMPERATIVE_START_RE = re.compile(
+    r"(?i)^(?:(?:constraint|invariant)\s*:\s*)?(?:please\s+)?"
+    r"(?:do not|don['’]?t|never|always|must)\b")
+
+
+def _is_timestamp_noise(sentence: str) -> bool:
+    """Judged between full stops, so "9:00 a.m. to 5:00 p.m." is no log."""
+    def noisy(piece: str) -> bool:
+        stamps = len(_TIMESTAMP_NOISE_RE.findall(piece))
+        return stamps > 2 or (stamps == 2 and not _IMPERATIVE_START_RE.match(
+            strip_leading_list_marker(piece)))
+    return all(map(noisy, _SENTENCE_SPLIT_RE.split(sentence)))
 
 # Sentence-start dead-end markers. Same anchoring and use-versus-mention
 # guard as Decision: (match runs on backtick-stripped prose). These bank
 # FAILED-APPROACH with basis marker_stated. The verb pattern below stays
 # the inferred path for unmarked "didn't work" / "failed because" lines.
 _FAILED_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"(?:rejected|dead end)(?:\*{1,2}|_{1,2})?\s*:"
 )
 _RETRACT_MARKER_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"retracted(?:\*{1,2}|_{1,2})?\s*:\s*"
 )
 _FAILED_RE = re.compile(
@@ -221,6 +236,19 @@ _LEADING_LIST_RE = re.compile(r"^(?:(?:[-*•>]|\d{1,3}[.)])\s+)+")
 def strip_leading_list_marker(text: str) -> str:
     """Drop leading markdown bullets or list numbers. Negations stay."""
     return _LEADING_LIST_RE.sub("", text or "").strip()
+
+
+_HEADING_PREFIX_RE = re.compile(
+    r"^((?:(?:[-*•]|\d{1,3}[.)])\s+)*)\#{1,6}\s+")
+
+
+def _strip_marker_prefix(sentence: str) -> str:
+    """The banked form of an assistant sentence. A marker-led heading
+    loses its hashes too, so ``### Decision: x`` and ``Decision: x`` are
+    one fact. Any other heading keeps them."""
+    if _is_marker_start(sentence):
+        sentence = _HEADING_PREFIX_RE.sub(r"\1", sentence)
+    return strip_leading_list_marker(sentence)
 
 
 def strip_ack_lines(text: str) -> str:
@@ -246,8 +274,54 @@ _TAGGED_META_RE = re.compile(
 _HARNESS_BLOCK_RE = re.compile(
     r"<(task-notification|task-reminder)>.*?(?:</\1>|\Z)", re.DOTALL,
 )
+# Assistant prose names these tags ("strips `<task-notification>` blocks").
+# There an unclosed tag is a mention, so only a closed block goes.
+_CLOSED_HARNESS_BLOCK_RE = re.compile(
+    r"<(task-notification|task-reminder)>.*?</\1>", re.DOTALL,
+)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# A full stop that ends an abbreviation does not end the sentence. Cutting
+# there banks a different rule ("never call internal APIs (e.g."). The
+# "open" group cannot close a sentence, so it always carries on. The others
+# can ("... pages, etc. we measured it"), and a finished statement must keep
+# its text, so they carry on only where the next words cannot start one.
+_ABBREV_RE = re.compile(
+    r"(?i)(?<![\w.])(?:(?P<open>e\.g|i\.e|vs|approx|incl|cf)"
+    r"|(?P<count>(?<!\d )(?:max|min))|(?P<number>no)"
+    r"|etc|max|min|(?:[a-z]\.)+[a-z])\.$")
+_ABBREV_WINDOW = 16
+_CARRIES_ON_RE = re.compile(
+    r"\(?(?:(?:without|unless|except|excluding|into|between|than|per|"
+    r"until(?!\s+then\b)|to(?!\s+(?:be|do)\b))\b(?!:)"
+    r"|(?:and|or)(?= \d)|on (?=(?:[A-Z][a-z]+days?|weekends?)\b))"
+    r"|\((?:and|or)\b")
+# "max. 5" and "no. 7" are one number, but "effort to max. 3 tests cover it"
+# is two statements. The words after the number tell them apart. A line end
+# tells nothing when a plain line follows ("max. 3 files\nchanged").
+# Nor does "2. " or "2) ", which may open the next item of a list.
+_NUMBER = r"\d+(?:[.,:]\d+)*\w*%?"
+_NUMBER_ENDS = (r"[.!?]?\s*\Z|\n(?:\n|[-*•\#>|]|\d+[.)]\s|[A-Z][a-z]+: )"
+                r"| (?:without|unless|except|per|or)\b"
+                r"| and (?:never|always|not|no|do|must)\b")
+_NUMBER_RE = re.compile(rf"{_NUMBER}(?=[,;]|{_NUMBER_ENDS})")
+_COUNT_RE = re.compile(rf"{_NUMBER} [a-z][\w-]*(?=[.!?]\s|{_NUMBER_ENDS})")
+
+
+def _ends_in_abbreviation(text: str, start: int, stop: "re.Match[str]") -> bool:
+    """True when the sentence from ``start`` reaches ``stop`` (a split
+    point) at an abbreviation that the words after it carry on from."""
+    m = _ABBREV_RE.search(
+        text[max(start, stop.start() - _ABBREV_WINDOW):stop.start()])
+    after = stop.end()
+    if not m or after >= len(text):
+        return False
+    if m.group("open") or _CARRIES_ON_RE.match(text, after):
+        return True
+    return bool(
+        ((m.group("count") or m.group("number"))
+         and _NUMBER_RE.match(text, after))
+        or (m.group("count") and _COUNT_RE.match(text, after)))
 
 # C2 (remediated R2) — Markdown/paragraph-aware soft-wrap folding. A message
 # wrapped mid-sentence yields a row severed at the wrap (dogfood: a user
@@ -387,6 +461,10 @@ class TranscriptStats:
     # pattern-based with documented limitations (core/redaction.py).
     redactions: int = 0
     redaction_types: dict = field(default_factory=dict)
+    # Damage the parse worked around, and declared overrides it could not
+    # record. Reported only when non-zero (see to_dict).
+    damaged_lines: int = 0
+    supersedes_dropped: "list[str]" = field(default_factory=list)
     # Workspace the session ran in (first cwd seen in the transcript).
     # Stamped onto event rows so rank folds can exclude eval-harness
     # workspaces deterministically — transcript-derived, so re-deriving
@@ -394,7 +472,11 @@ class TranscriptStats:
     cwd: str = ""
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        row = dict(self.__dict__)
+        for key in ("damaged_lines", "supersedes_dropped"):
+            if not row[key]:
+                del row[key]
+        return row
 
 
 @dataclass
@@ -432,7 +514,8 @@ def _clean(text: str, limit: int = 300) -> str:
     return text[:limit]
 
 
-def _clean_multiline(text: str, limit: int = 100_000) -> str:
+def _clean_multiline(text: str, limit: int = 100_000, *,
+                     harness_re: "re.Pattern[str]" = _HARNESS_BLOCK_RE) -> str:
     """Like _clean but preserves line STRUCTURE — used before sentence
     splitting. Collapses whitespace WITHIN a line but keeps two signals the
     soft-wrap fold needs (Codex 2026-09-03 F2): blank lines (paragraph
@@ -443,7 +526,7 @@ def _clean_multiline(text: str, limit: int = 100_000) -> str:
     dropped."""
     text = _SYS_REMINDER_RE.sub("", text)
     text = _TAGGED_META_RE.sub("", text)
-    text = _HARNESS_BLOCK_RE.sub("", text)
+    text = harness_re.sub("", text)
     out: "list[str]" = []
     prev_blank = False
     for raw in text.splitlines():
@@ -462,6 +545,7 @@ def _clean_multiline(text: str, limit: int = 100_000) -> str:
 
 
 _FENCE_MARK = re.compile(r"(`{3,}|~{3,})(.*)$")
+_FENCE_LIST_PREFIX = re.compile(r"(?:(?:[-*+•]|\d{1,3}[.)])\s+)+")
 
 
 class _FenceTracker:
@@ -472,33 +556,52 @@ class _FenceTracker:
 
     Rules honored: a fence opens with 3+ backticks or 3+ tildes and
     closes ONLY on the same marker character, at least as long as the
-    opener, with nothing but whitespace after it; a backtick opener
+    opener, with nothing but whitespace after it; an opener (never a
+    closer) may sit on a list item's own line, and that fence also ends
+    with the item, at a line back at the item's margin after a blank one
+    (unless its content already sat at that margin); a backtick opener
     whose info string contains a backtick is inline code, not a fence;
     an unterminated fence quotes everything to the end — fail-closed,
     same stance as the truncated private-key redaction."""
 
-    __slots__ = ("_char", "_len")
+    __slots__ = ("_char", "_len", "_margin", "_after_blank")
 
     def __init__(self) -> None:
         self._char = ""
         self._len = 0
+        self._margin = -1       # of the list item, -1 when there is none
+        self._after_blank = False
 
     def quoted(self, line: str) -> bool:
         """Feed one line; True when it is quoted material — a fence
         marker line (open or close) or any line inside a fence."""
-        m = _FENCE_MARK.match(line.lstrip())
+        indent = len(line) - len(line.lstrip())
+        line = line.lstrip()
+        if self._len:
+            m = _FENCE_MARK.match(line)
+            if (m and m.group(1)[0] == self._char
+                    and len(m.group(1)) >= self._len
+                    and not m.group(2).strip()):
+                self._char = ""
+                self._len = 0
+                return True
+            if not line or indent > self._margin:
+                self._after_blank = not line
+                return True
+            if not self._after_blank:
+                self._margin = -1
+                return True
+            self._len = 0       # the list item, and its fence, ended here
+        item = _FENCE_LIST_PREFIX.match(line)
+        m = _FENCE_MARK.match(line[item.end():] if item else line)
         if m is None:
-            return self._len > 0
+            return False
         marker, info = m.group(1), m.group(2)
-        if self._len == 0:
-            if marker[0] == "`" and "`" in info:
-                return False
-            self._char, self._len = marker[0], len(marker)
-            return True
-        if (marker[0] == self._char and len(marker) >= self._len
-                and not info.strip()):
-            self._char = ""
-            self._len = 0
+        if marker[0] == "`" and "`" in info:
+            return False
+        self._char, self._len = marker[0], len(marker)
+        self._margin = indent if item else -1
+        self._after_blank = False
         return True
 
 
@@ -548,30 +651,84 @@ def _file_entity_name(path: str) -> str:
 # exactly the facts the convention exists to bank (found live 2026-07-06:
 # a 430-char turn-final Decision: vanished). Bounded, not unbounded.
 _MARKER_SENTENCE_CAP = 900
+_MIN_SENTENCE = 15
 
 
-def _sentences(text: str) -> list[str]:
-    out: list[str] = []
-    for raw in _SENTENCE_SPLIT_RE.split(_join_soft_wraps(text)):   # C2
-        s = raw.strip()
-        if len(s) < 15:
-            # ``Scope: M3`` is a binding line, not a sentence. Keep it.
-            if s and (SCOPE_LINE_RE.match(_prose_of(s))
-                      or PATHS_LINE_RE.match(_prose_of(s))):
-                out.append(s)
+def _paren_mask(text: str) -> bytearray:
+    """1 at every index inside a bracketed aside that closes on its own
+    line. An aside long enough to hold a statement of its own between two
+    full stops is not masked."""
+    mask = bytearray(len(text))
+    opened: list[int] = []
+    for i, ch in enumerate(text):
+        if ch == "\n":
+            opened.clear()
+        elif ch == "(":
+            opened.append(i)
+        elif ch == ")" and opened:
+            begin = opened.pop()
+            # The cap only bounds the work: a longer sentence is cut anyway.
+            if i - begin <= _MARKER_SENTENCE_CAP and all(
+                    len(piece) < _MIN_SENTENCE for piece in
+                    _SENTENCE_SPLIT_RE.split(text[begin:i])[1:-1]):
+                mask[begin:i] = b"\x01" * (i - begin)
+    return mask
+
+
+def _split_sentences(text: str) -> "list[str]":
+    """Split on _SENTENCE_SPLIT_RE, except after an abbreviation and, on a
+    marker-led line, inside a bracketed aside: "never deploy (see sec. 4)
+    without approval" is one rule. A line break always splits, so a rule
+    wrapped at "e.g." is still cut there, and so does a marker."""
+    out: "list[str]" = []
+    mask = _paren_mask(text)
+    start = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(text):
+        if "\n" not in m.group(0) and (
+                _ends_in_abbreviation(text, start, m)
+                or (mask[m.start()] and _is_marker_start(
+                    text[start:min(m.start(), start + 200)]))
+                ) and not _is_marker_start(text[m.end():m.end() + 200]):
             continue
-        if len(s) <= 300:
+        out.append(text[start:m.start()])
+        start = m.end()
+    out.append(text[start:])
+    return out
+
+
+def _keeps(s: str, long_overrides: bool) -> bool:
+    prose = _prose_of(s)
+    if len(s) < _MIN_SENTENCE:
+        # ``Scope: M3`` is a binding line, not a sentence. Keep it.
+        return bool(SCOPE_LINE_RE.match(prose) or PATHS_LINE_RE.match(prose))
+    if len(s) <= 300:
+        return True
+    if long_overrides and _SUPERSEDES_MARKER_RE.match(prose):
+        return True
+    return len(s) <= _MARKER_SENTENCE_CAP and bool(
+        _DECISION_MARKER_RE.match(prose)
+        or _CONSTRAINT_MARKER_RE.match(prose)
+        or _FAILED_MARKER_RE.match(prose)
+        or _RETRACT_MARKER_RE.match(prose)
+        or RATIONALE_RE.match(prose)
+        or SCOPE_LINE_RE.match(prose)
+        or PATHS_LINE_RE.match(prose))
+
+
+def _sentences(text: str, *, long_overrides: bool = False) -> list[str]:
+    """``long_overrides`` keeps a `Supersedes:` line of any length: only its
+    id and the start of its reason are used. Off for user text, where a kept
+    line could be banked as a rule. A sentence over its length cap is split
+    at every full stop, abbreviations included, so it is not lost whole."""
+    out: list[str] = []
+    for raw in _split_sentences(_join_soft_wraps(text)):   # C2
+        s = raw.strip()
+        if _keeps(s, long_overrides):
             out.append(s)
-        elif len(s) <= _MARKER_SENTENCE_CAP:
-            prose = _prose_of(s)
-            if (_DECISION_MARKER_RE.match(prose)
-                    or _CONSTRAINT_MARKER_RE.match(prose)
-                    or _FAILED_MARKER_RE.match(prose)
-                    or _RETRACT_MARKER_RE.match(prose)
-                    or RATIONALE_RE.match(prose)
-                    or SCOPE_LINE_RE.match(prose)
-                    or PATHS_LINE_RE.match(prose)):
-                out.append(s)
+        elif len(s) > 300:
+            out.extend(piece for piece in
+                       map(str.strip, _SENTENCE_SPLIT_RE.split(s))
+                       if _keeps(piece, long_overrides))
     return out
 
 
@@ -701,7 +858,7 @@ def _text_of(content: Any) -> str:
         return content
     if isinstance(content, list):
         return "\n".join(
-            blk.get("text", "") for blk in content
+            str(blk.get("text") or "") for blk in content
             if isinstance(blk, dict) and blk.get("type") == "text"
         )
     return ""
@@ -867,6 +1024,7 @@ def parse_transcript(
     stats = TranscriptStats()
     stats.redactions = sum(_red_counts.values())
     stats.redaction_types = dict(sorted(_red_counts.items()))
+    stats.damaged_lines = normalized.damaged_lines
     stats.cwd = next(
         (str(e["cwd"]) for e in entries if e.get("cwd")), "")
     src_file = f"session:{sid}"
@@ -1106,7 +1264,7 @@ def parse_transcript(
             # quoted prose: imperative sentences there aren't instructions.
             if len(text) <= _PASTED_CONTENT_THRESHOLD:
                 for sentence in _sentences(text):
-                    if len(_TIMESTAMP_NOISE_RE.findall(sentence)) >= 2:
+                    if _is_timestamp_noise(sentence):
                         continue
                     if _CONSTRAINT_RE.search(_prose_of(sentence)):
                         banked = strip_leading_list_marker(sentence)
@@ -1143,8 +1301,11 @@ def parse_transcript(
                 if btype == "text":
                     if not mine_text:
                         continue
-                    atext = _clean_multiline(blk.get("text", ""))
-                    atext, _blocked = strip_blocks(atext, capture.ignore_blocks)
+                    atext = _clean_multiline(
+                        blk.get("text", ""),
+                        harness_re=_CLOSED_HARNESS_BLOCK_RE)
+                    atext, _blocked = strip_blocks(
+                        atext, capture.ignore_blocks, keep_mentions=True)
                     atext = strip_ack_lines(atext)
                     if not atext.strip():
                         continue
@@ -1152,7 +1313,11 @@ def parse_transcript(
                         atext, turn=turn, ts=ts,
                         role=factid.SourceRole.ASSISTANT.value)
                     atext = _drop_fenced(atext)  # TM-8: quoted ≠ stated
-                    last_decision_name = ""
+                    # The Supersedes: target. Unlike anchor_name it never
+                    # crosses blocks. An unmarked, verb-inferred decision
+                    # does not displace a marker stated before it.
+                    override_name = ""
+                    override_marked = False
 
                     def _marker_payload(sentence: str, marker_re):
                         raw_m = marker_re.match(sentence)
@@ -1164,28 +1329,32 @@ def parse_transcript(
                         reason = pm.group(2).strip(" —–-:,.")[:200]
                         return pm.group(1).lower(), reason
 
-                    for sentence in _sentences(atext):
+                    for sentence in _sentences(atext, long_overrides=True):
                         prose = _prose_of(sentence)
                         if _SUPERSEDES_MARKER_RE.match(prose):
-                            # binds to the decision it follows in the SAME
-                            # text block; malformed payload or no preceding
-                            # decision → ignored (fail-closed: the conflict
-                            # stays visible). 16-hex and 64-hex only.
+                            # binds to the decision or constraint it
+                            # follows in the SAME text block; a malformed
+                            # payload is ignored (fail-closed). 16-hex and
+                            # 64-hex only. One target per fact: a second
+                            # target, or an id with nothing to bind to, is
+                            # kept so the gist can say it was dropped.
                             parsed_id = _marker_payload(
                                 sentence, _SUPERSEDES_MARKER_RE)
-                            if parsed_id and last_decision_name:
+                            if parsed_id:
                                 token, reason = parsed_id
-                                _attach(last_decision_name,
+                                _attach(override_name,
                                         "supersedes_fact_id", token,
                                         turn=turn, ts=ts)
+                                bound = entities_by_name.get(override_name)
+                                if bound is None or not any(
+                                        f.key == "SUPERSEDES-FACT-ID"
+                                        and f.value == token
+                                        for f in bound.fields):
+                                    stats.supersedes_dropped.append(token)
                                 # The first id wins, so a reason given
                                 # for another id must not be stored.
-                                if reason and any(
-                                        f.key == "SUPERSEDES-FACT-ID"
-                                        and f.value == token for f in
-                                        entities_by_name[
-                                            last_decision_name].fields):
-                                    _attach(last_decision_name,
+                                elif reason:
+                                    _attach(override_name,
                                             "supersedes_reason", reason,
                                             turn=turn, ts=ts)
                             continue
@@ -1218,7 +1387,7 @@ def parse_transcript(
                                         turn=turn, ts=ts)
                             continue
                         if RATIONALE_RE.match(prose):
-                            noted = strip_leading_list_marker(sentence)
+                            noted = _strip_marker_prefix(sentence)
                             if len(noted) < 15:
                                 continue
                             stats.rationales += 1
@@ -1233,7 +1402,7 @@ def parse_transcript(
                                 _attach(rname, "linked_fact_id", anchor_id,
                                         turn=turn, ts=ts)
                             continue
-                        banked = strip_leading_list_marker(sentence)
+                        banked = _strip_marker_prefix(sentence)
                         if len(banked) < 15:
                             continue
                         if _CONSTRAINT_MARKER_RE.match(prose):
@@ -1248,6 +1417,7 @@ def parse_transcript(
                                  basis=factid.FactBasis.MARKER_STATED.value,
                                  source_role=(
                                      factid.SourceRole.ASSISTANT.value))
+                            override_name, override_marked = cname, True
                             anchor_name = cname
                             anchor_id = factid.fact_id("CONSTRAINT", banked)
                         elif _FAILED_MARKER_RE.match(prose):
@@ -1289,7 +1459,11 @@ def parse_transcript(
                                  basis=d_basis,
                                  source_role=(
                                      factid.SourceRole.ASSISTANT.value))
-                            last_decision_name = dname
+                            marked = (d_basis ==
+                                      factid.FactBasis.MARKER_STATED.value)
+                            if marked or not override_marked:
+                                override_name = dname
+                                override_marked = marked
                             anchor_name = dname
                             anchor_id = factid.fact_id("DECISION", banked)
                     # Verbatim identifiers stated in the assistant's reasoning
@@ -1366,6 +1540,13 @@ def parse_transcript(
                                       str(tool_input.get("command", "")), 160),
                                   "turn": str(turn)},
                                  turn=turn, ts=ts, salience=1.0)
+
+    # An override restated where it could bind is no longer lost.
+    recorded = {f.value[:16] for e in corpus.entities
+                for f in e.fields if f.key == "SUPERSEDES-FACT-ID"}
+    stats.supersedes_dropped = [
+        token for token in dict.fromkeys(stats.supersedes_dropped)
+        if token[:16] not in recorded]
 
     # One entity per touched file, edit counts aggregated
     for fpath, rec in sorted(file_edits.items()):

@@ -18,6 +18,7 @@ from ctxpack.agent.capture_config import CaptureConfig
 from ctxpack.agent.checkpoint import run_checkpoint
 from ctxpack.agent.marker_bind import normalize_path, paths_match, paths_tokens
 from ctxpack.core.tokens import count_budget
+from tests.test_seed_reproduction import _with_seed_extractor
 
 FIXTURES = Path(__file__).parent / "fixtures" / "step_brief"
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,5 +171,8 @@ def test_pre_change_ledger_and_brief_bytes(tmp_path):
         "Constraint: The printer must remain idle.\nScope: M3\nDecision: Use plain paper.",
     ], session="legacy-step")
     original = next(FIXTURES.glob("session-*.ctx"))
-    assert (ledger / original.name).read_bytes() == original.read_bytes()
+    # the fixture was written under tp/1.6: only the stamp on each of its
+    # two facts may differ, and it must be the current one
+    assert _with_seed_extractor((ledger / original.name).read_bytes(),
+                                facts=2) == original.read_bytes()
     assert brief(str(ledger)).encode("utf-8") == old_brief

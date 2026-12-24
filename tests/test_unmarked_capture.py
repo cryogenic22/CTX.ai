@@ -16,7 +16,10 @@ import pytest
 from ctxpack.agent.brief import brief, brief_result
 from ctxpack.agent.capture_config import CaptureConfig
 from ctxpack.agent.checkpoint import run_checkpoint
-from tests.test_seed_reproduction import _with_seed_receipt
+from tests.test_seed_reproduction import (
+    _with_seed_checkpoint, _with_seed_extractor, _with_seed_extractor_receipt,
+    _with_seed_receipt,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "unmarked"
 NOTE = "Ops note 2: The lab printer queue is named west-3 and stays paused on weekends."
@@ -162,6 +165,10 @@ def test_network_and_model_clients_are_unused(tmp_path, monkeypatch):
     assert not forbidden.mock_calls
 
 
+# extractor stamps and event rows each fixture run writes
+STAMPED = {"on": (2, 11), "off": (3, 4)}
+
+
 def _render_fixture(transcript, out, mode):
     # Use the public checkpoint path and on-disk TOML, as a harness does.
     os.chdir(out)
@@ -178,13 +185,22 @@ def _render_fixture(transcript, out, mode):
              "--unit", "tokens", "--no-code-map"])
         assert cli_bytes == Path("brief.md").read_bytes()
         files.append("ledger/checkpoints.jsonl")
+    ledger = Path(result.ctx_path).read_bytes()
+    facts, events = STAMPED[mode]
     for file in files:
         name = Path(file).name
         contents = Path(file).read_bytes()
         if name == "checkpoints.jsonl":
-            # goldens.json, like the seed, was written under redact/v2: only
-            # the scanner version in the row may differ, and it must be current
-            contents = _with_seed_receipt(contents)
+            # goldens.json, like the seed, was written under redact/v2 and
+            # tp/1.6: only those versions and the ledger hashes that follow
+            # may differ, and each must be right for this run
+            contents = _with_seed_extractor_receipt(
+                _with_seed_receipt(contents), ledger, facts)
+        elif name == "events.jsonl":
+            contents = _with_seed_checkpoint(
+                contents, ledger, facts, first=0, total=events)
+        elif file == result.ctx_path:
+            contents = _with_seed_extractor(contents, facts)
         print(name, hashlib.sha256(contents).hexdigest())
 
 

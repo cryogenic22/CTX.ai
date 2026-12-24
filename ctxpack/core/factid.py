@@ -45,7 +45,14 @@ _EDGE_PUNCT = " \t\r\n.,:;!?\"'`*_-—"
 # store LINKED-FACT-ID of the nearest preceding Decision or Constraint
 # in the same turn. A Scope: line stores SCOPE on that anchor. Identities
 # of previously extracted sentences are unchanged.
-EXTRACTOR_VERSION = "tp/1.6"
+# tp/1.7: a marked line is no longer cut at an abbreviation or inside a
+# bracketed aside, numbered and heading markers bank, Supersedes: binds to
+# the nearest marked Decision or Constraint, a named gist heading or a
+# fence on a list item no longer hides the rest of a reply, and a user rule
+# naming one time window is banked. Stored text, and so identity, changes
+# for sentences that were cut and for heading markers, which lose their
+# hashes. Whole sentences extracted before keep their ids.
+EXTRACTOR_VERSION = "tp/1.7"
 
 # rank = fold(events, policy); v0 is today's behavior — static
 # extraction-time priors, no updates. Recorded in every checkpoint

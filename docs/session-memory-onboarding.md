@@ -150,8 +150,17 @@ or a withdrawal. It does not restate the old fact as the current decision.
   `Constraint: ...` in an assistant reply banks as a CONSTRAINT with turn
   provenance — use it for operating rules the agent sets for itself
   (review gates, immutability rules, "do not merge until X").
+- **Keep a marked rule on one line.** Known limit: the rule is cut at a line
+  break when it is a list item or heading and the next line is not indented
+  (under a heading, any next line), or when the line ends on a full stop,
+  "e.g." included. An indented line under a list item is joined.
+- **Do not begin a list item with a bare fence mark.** Known limit: an item
+  such as `- ~~~ approx value` opens a code fence, as it does in Markdown. The
+  lines after it are taken as quoted code and bank nothing until the fence
+  closes, or until an unindented line follows a blank one. Put a word
+  before the mark.
 - **Revising a prior decision? Declare it with `Supersedes:`.** When a new
-  `Decision:` knowingly changes a banked fact, follow it with a
+  `Decision:` or `Constraint:` knowingly changes a banked fact, follow it with a
   sentence-leading `Supersedes: <fact_id> — <reason>` line (recover the id
   via `ctxpack session why "<value>"`). `session why` then reports that
   fact's supersession state — current vs superseded, what it supersedes or
@@ -159,7 +168,7 @@ or a withdrawal. It does not restate the old fact as the current decision.
   independently replaced the same fact. Operational status today: the
   supersession DAG is **dormant until this convention is used** (a fresh
   repo has zero edges); the producer records **one superseded target per
-  decision**, so parallel-session **forks** are real but **diamonds** (one
+  fact** (a target it cannot record is named at the top of the gist until restated), so parallel-session **forks** are real but **diamonds** (one
   decision reconciling two) are synthetic-test-only; gist surfacing and
   top-of-gist conflict warnings stay gated until real ledgers produce edges.
 - **Commit `.claude/ctx/`.** A committed ledger is what other clones of
