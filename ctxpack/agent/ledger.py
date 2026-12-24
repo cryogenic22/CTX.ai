@@ -23,9 +23,9 @@ import tempfile
 import time
 from typing import Callable, Collection, Iterable, Iterator, Optional
 
-from ..core.errors import ParseError, classify_exception
+from ..core.errors import IO_ERROR, ParseError, classify_exception
 from ..core.model import CTXDocument, KeyValue, Section
-from ..core.rank import load_events
+from ..core.rank import INVALID_ROWS, load_events
 from ..core.serializer import serialize_section
 
 SESSION_PREFIX = "session-"
@@ -244,18 +244,28 @@ class _Commits:
                 or (session, str(checkpoint)) in self.known)
 
 
-def committed_events(ledger_dir: str, own: Optional[dict] = None) -> list[dict]:
+def committed_events(ledger_dir: str, own: Optional[dict] = None,
+                     diagnostics: Optional[list] = None) -> list[dict]:
     """The events.jsonl rows that count, in file order.
 
     The one answer every reader uses. A row counts when the journal has a row
     for its session and checkpoint. Staged rows whose checkpoint is committed
     replace the session's older rows. ``own`` is a journal row that is about
-    to be written. Nothing is written here.
+    to be written. Nothing is written here. A line that is not a JSON object
+    is left out and named on stderr and in ``diagnostics``.
     """
     # Events first: a checkpoint that lands between the two reads can then
     # only add the journal row that the events just read need.
-    rows = [row for row in load_events(os.path.join(ledger_dir, "events.jsonl"))
-            if isinstance(row, dict)]
+    path = os.path.join(ledger_dir, "events.jsonl")
+    bad: list[str] = []
+    loaded = load_events(path, bad)
+    rows = [row for row in loaded if isinstance(row, dict)]
+    count = len(bad) + len(loaded) - len(rows)
+    if count:
+        worse = sorted(set(bad) - {INVALID_ROWS})
+        note = note_skipped(path, worse[0] if worse else INVALID_ROWS, count)
+        if diagnostics is not None:
+            diagnostics.append(note)
     commits = _Commits(_trusted_rows(ledger_dir) + ([own] if own else []))
     rows = [row for row in rows if commits.has(row)]
     renewed = {_session_of(row) for row in rows if STAGED in row}
@@ -549,6 +559,27 @@ def journal_session_order(ledger_dir: str) -> list[str]:
     return order
 
 
+def recency_session_order(ledger_dir: str) -> list[str]:
+    """On-disk stems, oldest first, by each session's last live journal row.
+
+    For the brief, where the session that spoke last is the newest. Archive
+    (backfill) rows do not count, so a session that has no other row is older
+    than every live one. Ties keep :func:`journal_session_order`, which the
+    lint and the committed files use and which this does not change.
+    """
+    last: dict[str, int] = {}
+    for index, row in enumerate(iter_checkpoint_rows(ledger_dir)):
+        if not row.get("archive"):
+            last[_session_of(row)] = index
+    known = list_session_stems(ledger_dir)
+    rank: dict[str, int] = {}
+    for full, index in last.items():
+        stem = stem_on_disk(ledger_dir, full, known)
+        rank[stem] = max(index, rank.get(stem, -1))
+    return sorted(journal_session_order(ledger_dir),
+                  key=lambda stem: rank.get(stem, -1))
+
+
 def atomic_write_text(path: str, text: str) -> None:
     """Write ``text`` via a temp file in the same directory, then replace.
 
@@ -693,6 +724,28 @@ def note_corrupt_ledger(path: str, exc: BaseException) -> dict[str, str]:
         file=sys.stderr,
     )
     return {"kind": "corrupt_ledger", "path": name, "reason": reason}
+
+
+def note_skipped(path: str, reason: str, rows: int = 0) -> dict[str, object]:
+    """Record rows, or a whole optional file, that a reader left out.
+
+    ``rows`` is 0 for the whole file. Names the basename only.
+    """
+    name = os.path.basename(path) or path
+    what = f"{rows} row{'s' if rows != 1 else ''} of {name}" if rows else name
+    print(f"ctxpack: skipped {what} ({reason}); the rest of the ledger "
+          f"remains readable", file=sys.stderr)
+    return {"kind": "skipped", "path": name, "reason": reason, "rows": rows}
+
+
+def is_unreadable(note: dict) -> bool:
+    """Whether a check must refuse what ``note`` says a reader skipped.
+
+    Bytes that cannot be decoded, or a value the JSON reader gives up on. A
+    torn or odd row was always passed over, by checks too.
+    """
+    return (note["kind"] == "skipped"
+            and note["reason"] not in (INVALID_ROWS, IO_ERROR))
 
 
 def read_session_document(path: str) -> tuple[Optional[CTXDocument], Optional[dict]]:

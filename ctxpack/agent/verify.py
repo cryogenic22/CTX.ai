@@ -52,7 +52,7 @@ from .journal_integrity import (
 )
 from .ledger import (
     _kind_of, _sections, _turn_of, committed_events, committed_paths, journal_session_order,
-    read_ledger_text, session_ctx_name, stem_on_disk, uncommitted_rows,
+    is_unreadable, read_ledger_text, session_ctx_name, stem_on_disk, uncommitted_rows,
 )
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
 from .milestone import compile_milestone, milestone_shas, unfenced
@@ -1563,15 +1563,23 @@ def _withdrawn_ids(
 
 
 def _ledger_events(ledger: Path) -> list[dict[str, Any]]:
-    """Event rows of committed checkpoints. An unreadable file is an error."""
+    """Event rows of committed checkpoints. An unreadable file is an error.
+
+    So is one bad byte, or a value the JSON reader gives up on. The brief
+    skips such a line; a check must not pass without it.
+    """
     path = ledger / "events.jsonl"
     if not path.is_file():
         return []
     try:
-        with path.open("rb"):
-            return committed_events(os.fspath(ledger))
+        path.read_bytes().decode("utf-8")
+        notes: list[dict] = []
+        rows = committed_events(os.fspath(ledger), diagnostics=notes)
     except OSError as exc:
         raise VerifyError("cannot read ledger events") from exc
+    if any(map(is_unreadable, notes)):
+        raise VerifyError("cannot read ledger events")
+    return rows
 
 
 def _event_records(ledger: Path) -> list[dict[str, Any]]:

@@ -579,7 +579,10 @@ def _run(argv: list[str]) -> int:
                          choices=["md", "json"], default="md",
                          help="md text, or json with the same text field")
     p_brief.add_argument("--strict", action="store_true",
-                         help="Exit 1 without a brief if the ledger fails integrity checks")
+                         help="Exit 1 without a brief if the ledger fails integrity "
+                              "checks, or if events.jsonl or the plan file has "
+                              "bytes that are not UTF-8. A torn row is only "
+                              "named on stderr")
     p_brief.add_argument("--ack", action="store_true",
                          help="Append a CTX-Ack token and a one-line echo "
                               "instruction (output is then not deterministic)")
@@ -1516,6 +1519,7 @@ def _cmd_brief(args: argparse.Namespace) -> int:
     """Print the budgeted briefing. md bytes match ``ctxpack.brief``."""
     from ..agent.brief import brief_result
     from ..agent.journal_integrity import verify_journal_integrity
+    from ..agent.ledger import is_unreadable
 
     try:
         ledger_dir = _read_ledger_dir(args.ledger)
@@ -1536,6 +1540,11 @@ def _cmd_brief(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    refused = [note["path"] for note in result.diagnostics if is_unreadable(note)]
+    if getattr(args, "strict", False) and refused:
+        print(f"ctxpack brief: --strict refused the brief, because "
+              f"{', '.join(refused)} cannot be read", file=sys.stderr)
+        return 1
     output = result.to_json() if args.brief_format == "json" else result.text
     if result.has_verbatim_context and hasattr(sys.stdout, "buffer"):
         sys.stdout.buffer.write(output.encode("utf-8"))

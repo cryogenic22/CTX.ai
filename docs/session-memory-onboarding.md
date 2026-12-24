@@ -215,7 +215,12 @@ or a withdrawal. It does not restate the old fact as the current decision.
   not fit is omitted whole. The last lines name how many of each kind
   were omitted, list the dropped fact ids in sorted order (recall one
   with `ctxpack session why <id>`), and name each open constraint that
-  did not fit instead of counting it. `ctxpack brief --no-code-map` leaves the map out.
+  did not fit instead of counting it. When there is no room for every
+  name beside the first conflicts and changed choices, those come first,
+  and the last line says how many more facts there are and which command
+  prints them. A row of `events.jsonl`, or a `plan.md` or `plan.json`,
+  that cannot be read is skipped with a note on stderr.
+  `ctxpack brief --no-code-map` leaves the map out.
   Set `[brief]` `budget`, `unit` (`chars` or `tokens`), `priority`,
   `code_map`, `code_map_share`, and `code_map_floor` in `ctxpack.toml`.
   `ctxpack brief --ack` adds a `CTX-Ack:` line to echo back;

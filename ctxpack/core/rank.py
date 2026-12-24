@@ -52,6 +52,7 @@ import os
 from typing import Iterable, Mapping, Optional
 
 from . import factid
+from .errors import classify_exception
 
 RANK_POLICY_V0 = factid.RANK_POLICY          # "rank/v0-static-priors"
 RANK_POLICY_V1 = "rank/v1-event-fold"
@@ -119,23 +120,35 @@ def resolve_policy(env: Optional[Mapping[str, str]] = None) -> str:
     return value if value in _KNOWN_POLICIES else DEFAULT_RANK_POLICY
 
 
-def load_events(path: str) -> list:
+INVALID_ROWS = "invalid_rows"
+
+
+def skip_reason(exc: BaseException) -> str:
+    """Why a reader left a row or an optional file out. Never free text."""
+    if isinstance(exc, json.JSONDecodeError):
+        return INVALID_ROWS
+    return classify_exception(exc)
+
+
+def load_events(path: str, skipped: Optional[list] = None) -> list:
     """Parse events.jsonl rows in file order; malformed lines are
     skipped (the fold's input contract is best-effort, its output is
-    deterministic for a given file)."""
+    deterministic for a given file). A line that is not UTF-8 costs that
+    line only. ``skipped`` collects a reason for every line left out."""
     rows: list = []
     try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+        with open(path, "rb") as f:
+            lines = f.read().splitlines()
     except OSError:
         return []
+    for raw in lines:
+        try:
+            line = raw.decode("utf-8").strip()
+            if line:
+                rows.append(json.loads(line))
+        except (ValueError, RecursionError) as exc:
+            if skipped is not None:
+                skipped.append(skip_reason(exc))
     return rows
 
 

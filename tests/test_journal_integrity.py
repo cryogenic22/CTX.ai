@@ -230,8 +230,11 @@ def test_3c_clean_main_ledger_and_3h_brief_bytes(repo):
     brief = _cmd(repo, "brief", "--ledger", LEDGER)
     assert brief.returncode == 0 and brief.stderr == b""
     # Repinned when unmarked rows left the binding sections: this ledger
-    # holds 13 of them. The Windows value is the same text with CRLF.
-    expected = "ce6619e980b39351f235fbce80ffadd9db511a6deaaf3dfc1b581144913ceae0" if sys.platform == "win32" else "e57d6a47413fb4db29ac3799fe072fda340e264cdfb9fa6df6e5f91d9d10b3d7"
+    # holds 13 of them. Repinned again when sessions were ordered by their
+    # last live checkpoint: one session that was resumed after another began
+    # now lists its files first. No line was added, lost or reworded.
+    # The Windows value is the same text with CRLF.
+    expected = "bf8d27ef5af138aecbc041b15afb27a13a43f0902e09920bc9ee244418e35a4b" if sys.platform == "win32" else "cbe02b6cda57a704a57df1feff8e5f7f8fe669a7b85a346b41b9e38eee103c73"
     assert _digest(brief.stdout) == expected
 
 

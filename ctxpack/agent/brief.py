@@ -23,16 +23,24 @@ lowest-priority fact sections. Open constraints and decisions are
 never dropped to fund it. The map drops whole files, lowest priority
 first, and never cuts a line. ``code_map=False`` omits it.
 
-Inside a kind, newest first. Ties break by record id ascending.
+Inside a kind, newest first: the session with the last live checkpoint,
+then the turn. Ties break by record id ascending.
 Plan steps stay in file order.
-Near-duplicates (whitespace, case, punctuation) collapse before the
-budget runs; a collapsed duplicate is not a live fact and is not a
-budget drop. A fact that does not fit is omitted whole. The omission
-tail names that count per kind, except open constraints, which are
-named one line each. Dropped fact ids are listed, sorted, in a fixed
-480-character room. ``ctxpack session why <id>`` recalls one. A
-``Rationale:`` or ``Rejected:`` line that links to a shown decision
-or constraint is indented under that anchor when it fits.
+Near-duplicates (whitespace, case, cosmetic punctuation) collapse before
+the budget runs; a collapsed duplicate is not a live fact and is not a
+budget drop. Texts that differ in any other mark, such as an operator, a
+sign, a decimal point or a path separator, are different facts. Every
+mark in a code span or in square brackets counts. A fact that does not
+fit is omitted whole. The omission tail names that count per kind, except
+open constraints, which are named one line each. Dropped fact ids are
+listed, sorted, in a fixed 480-character room. ``ctxpack session why
+<id>`` recalls one. When that tail does not fit, or would push out one of the
+first conflicts, a bounded one follows those conflicts. It names the
+constraints it has room for, and ends with how many more there are and
+the command that prints them. Only captured context and the ack lines
+come after it. A ``Rationale:`` or ``Rejected:`` line that
+links to a shown decision or constraint is indented under that anchor
+when it fits.
 
 ``chars`` counts code points after ``\\n`` normalization. ``tokens``
 is the offline estimate in :func:`ctxpack.core.tokens.count_budget`.
@@ -53,10 +61,12 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
+from ..core.rank import INVALID_ROWS, skip_reason
 from ..core.tokens import count_budget, normalize_newlines
 from .brief_links import place_linked, render_brief
 from .brief_omit import (
-    MANIFEST_HOLD_CHARS, count_clause, dropped_facts, render_tail,
+    MANIFEST_HOLD_CHARS, bounded_tail, count_clause, dropped_facts, is_bounded,
+    render_tail,
 )
 from .code_map import (
     DEFAULT_CODE_MAP_FLOOR,
@@ -75,7 +85,9 @@ from .ledger import (
     committed_events,
     committed_paths,
     journal_session_order,
+    note_skipped,
     read_session_document,
+    recency_session_order,
 )
 from .live_set import (
     UNMARKED_TITLE, choice_was, live_set_from_records, unmarked_note,
@@ -129,8 +141,40 @@ _CONFLICT_SUBS = (
     ("stale", ""),
 )
 _SUB_RANK = {name: i for i, (name, _) in enumerate(_CONFLICT_SUBS)}
+#: Room for the conflicts shown with the bounded omission notice.
+LEAD_CONFLICT_CHARS = 2000
 _CONFIG_NAMES = ("ctxpack.toml", ".ctxpack.toml")
-_DUP_RE = re.compile(r"[^\w]+", re.UNICODE)
+# In a code span or in square brackets every mark counts. Those that the steps
+# below could drop are swapped for lone surrogates, which no UTF-8 text holds,
+# and swapped back in the key, so `a.b` in and out of a code span is one text.
+_DUP_LITERAL_RE = re.compile(
+    r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
+_DUP_DROPPABLE = ".,;:!?\u2026()*-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\"'" \
+    "\u2018\u2019\u201c\u201d\u00ab\u00bb"
+_DUP_HIDE = {ord(mark): 0xD800 + i for i, mark in enumerate(_DUP_DROPPABLE)}
+_DUP_SHOW = {hidden: mark for mark, hidden in _DUP_HIDE.items()}
+# How a text is spelled, not what it says. Removed before marks are read, so
+# that a sign or an operator is seen next to its operand.
+_DUP_SPELLING = tuple((re.compile(pattern), new) for pattern, new in (
+    (r"(?<![^\s\"'`(\[{])\*\*(?=[^\s*/.])(.+?)(?<=[^\s*/])\*\*(?![\w*/])", r"\1"),  # bold
+    ("(?<=\\w)[\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb](?=\\w)", " "),     # don't
+    ("[\"'`\u2018\u2019\u201c\u201d\u00ab\u00bb]", ""),
+    (r"[\u2010-\u2013\u2212]", "-"),
+    (r"[\u2014\u2015]", " - "),
+    # A dash is a minus, unless the word after it opens a clause.
+    (r"(?<=\s)-+(?=\s+(?:not|and|or|but|because)\b)", " "),
+))
+# Every other mark is part of the fact, except a sentence mark in its usual
+# place: after a word, before a space. A comma or colon inside a number stays.
+_DUP_TOKEN_RE = re.compile(r"""
+    (?P<cosmetic> (?<![\s.,;:!?\u2026])[.,;:!?\u2026]+(?=[\s)\]}]|\Z)
+      | (?<=[^\W\d])[,;:](?=\w) | (?<=\w)[,;:](?=[^\W\d]) )
+  | \w+ | (?P<mark>[^\w\s])(?P=mark)*
+""", re.VERBOSE)
+# Round brackets are an aside, unless there is arithmetic or logic to group.
+_DUP_GROUPED_RE = re.compile(
+    r"[+*%^&|!~\u00d7\u00f7]|[-/] \(|\) [-/]"
+    r"|\b(?:not|and|or) \(|\) (?:not|and|or)\b")
 _NOISE_SEGMENTS = frozenset({
     "tmp", "temp", "scratch", "filler", "node_modules", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".git",
@@ -292,7 +336,7 @@ def brief_result(
             ack_token=ack_token, priority=priority, code_map=code_map,
             code_map_share=code_map_share, code_map_floor=code_map_floor))
     collected, diagnostics = _collect_items(
-        ledger_dir, done_milestones=done_milestones)
+        ledger_dir, done_milestones=done_milestones, by_last_checkpoint=True)
     unmarked = unmarked_kinds(collected)
     collected, extra = split_unmarked(collected)
     context = [item for item in collected if item.verbatim]
@@ -401,6 +445,9 @@ def _add_unmarked(
     def assemble(rows: Sequence[_Item], note: str) -> str:
         body = insert_map(
             _render([*chosen, *rows], tail, priority=priority), block)
+        if is_bounded(tail):  # its last line stays last
+            head = body.removesuffix(tail + "\n")
+            return normalize_newlines(f"{head}{note}\n{tail}\n{ack}") + context
         return normalize_newlines(f"{body}{note}\n{ack}") + context
 
     notes = (unmarked_note(unmarked, "across all sessions"),
@@ -602,15 +649,16 @@ def _resolve_priority(raw: object) -> tuple[str, ...]:
     return tuple(ordered)
 
 
-def _session_order(ledger_dir: str) -> list[str]:
-    return journal_session_order(ledger_dir)
-
-
 def _collect_items(ledger_dir: str, *,
                    done_milestones: Iterable[str],
-                   verbatim: bool = False) -> tuple[list[_Item], list[dict]]:
+                   verbatim: bool = False,
+                   by_last_checkpoint: bool = False,
+                   ) -> tuple[list[_Item], list[dict]]:
+    """Every item, and what could not be read. Sessions are numbered in
+    first-checkpoint order, or by their last live checkpoint."""
     records, files, diagnostics = _load_ledger(ledger_dir)
-    order = _session_order(ledger_dir)
+    order = (recency_session_order if by_last_checkpoint
+             else journal_session_order)(ledger_dir)
     index = {sid: i for i, sid in enumerate(order)}
     for sid in sorted({str(row.get("session") or "") for row in records} - set(index)):
         if sid:
@@ -715,7 +763,8 @@ def _collect_items(ledger_dir: str, *,
             link_role=role,
         ))
     context = merge_rows(
-        row["detail"] for row in committed_events(ledger_dir)
+        row["detail"] for row in committed_events(
+            ledger_dir, diagnostics=diagnostics)
         if row.get("event") == EVENT
         and isinstance(row.get("detail"), dict)
     )
@@ -731,7 +780,7 @@ def _collect_items(ledger_dir: str, *,
             label=row["label"],
         ))
     items.extend(_rationale_items(records, _ord, verbatim=verbatim))
-    items.extend(_plan_items(ledger_dir))
+    items.extend(_plan_items(ledger_dir, diagnostics))
     for row in files:
         path = str(row.get("text") or "").strip()
         if not path or _is_noise_path(path):
@@ -805,7 +854,9 @@ def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
     return records, files, diagnostics
 
 
-def _plan_items(ledger_dir: str) -> list[_Item]:
+def _plan_items(ledger_dir: str, diagnostics: list[dict]) -> list[_Item]:
+    """Plan steps. A plan that cannot be read costs the plan, not the brief,
+    and an entry of plan.json that is not a step costs that entry."""
     md_path = os.path.join(ledger_dir, "plan.md")
     json_path = os.path.join(ledger_dir, "plan.json")
     rows: list[tuple[int, str]] = []
@@ -813,7 +864,8 @@ def _plan_items(ledger_dir: str) -> list[_Item]:
         try:
             with open(md_path, encoding="utf-8") as handle:
                 raw = normalize_newlines(handle.read())
-        except OSError:
+        except (OSError, UnicodeDecodeError) as exc:
+            diagnostics.append(note_skipped(md_path, skip_reason(exc)))
             return []
         for i, line in enumerate(raw.split("\n")):
             text = line.strip()
@@ -824,10 +876,16 @@ def _plan_items(ledger_dir: str) -> list[_Item]:
         try:
             with open(json_path, encoding="utf-8") as handle:
                 payload = json.load(handle)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError) as exc:
+            diagnostics.append(note_skipped(json_path, skip_reason(exc)))
             return []
-        entries = payload.get("items") if isinstance(payload, dict) else payload
-        if isinstance(entries, list):
+        entries = payload.get("items", []) if isinstance(payload, dict) else payload
+        if not isinstance(entries, list):
+            diagnostics.append(note_skipped(json_path, INVALID_ROWS))
+        else:
+            bad = sum(not isinstance(entry, (str, dict)) for entry in entries)
+            if bad:
+                diagnostics.append(note_skipped(json_path, INVALID_ROWS, bad))
             for i, entry in enumerate(entries):
                 if isinstance(entry, str):
                     text = entry.strip()
@@ -891,9 +949,23 @@ def _is_noise_path(path: str) -> bool:
     return False
 
 
-def _dup_key(text: str) -> str:
-    flat = _DUP_RE.sub(" ", normalize_newlines(text).casefold())
-    return " ".join(flat.split())
+def _dup_key(item: _Item) -> str:
+    """What the item says, without case, spacing and cosmetic punctuation.
+
+    A mark that is not known to be cosmetic is kept: a duplicate shown twice
+    costs a line, and a fact taken for a duplicate is lost without a word.
+    """
+    text = normalize_newlines(item.text).casefold()
+    if item.kind == "files":  # one path, however the tool call spelled it
+        return " ".join(text.replace("\\", "/").removeprefix("./").split())
+    text = _DUP_LITERAL_RE.sub(lambda found: found[0].translate(_DUP_HIDE), text)
+    for pattern, new in _DUP_SPELLING:
+        text = pattern.sub(new, text)
+    key = " ".join(found[0] for found in _DUP_TOKEN_RE.finditer(text)
+                   if not found["cosmetic"])
+    if not _DUP_GROUPED_RE.search(key.translate(_DUP_SHOW)):
+        key = " ".join(re.sub(r"[()]", " ", key).split())
+    return key.translate(_DUP_SHOW)
 
 
 def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
@@ -911,7 +983,7 @@ def _collapse(items: list[_Item], priority: Sequence[str]) -> list[_Item]:
     seen: set[tuple[str, str]] = set()
     out: list[_Item] = []
     for item in ordered:
-        key = (item.kind, _dup_key(item.text) or item.record_id)
+        key = (item.kind, _dup_key(item) or item.record_id)
         if key in seen:
             continue
         seen.add(key)
@@ -1136,9 +1208,11 @@ def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
          reserve: int = 0) -> tuple[str, list[_Item], str]:
     """Keep whole facts. The omission tail is part of the measured text.
 
-    One oversized fact does not hide a smaller fact behind it. When even
-    the tail does not fit, the result is empty. The code-map reserve is
-    freed after the tail. Returns the text, the rows kept, and the tail.
+    One oversized fact does not hide a smaller fact behind it. When the
+    full tail does not fit, :func:`bounded_tail` replaces it, after the first
+    conflicts, so the result is empty only when that tail's first and last
+    line do not fit either. The code-map reserve is freed after the tail.
+    Returns the text, the rows kept, and the tail.
     """
     ack = _ack_block(ack_token) if ack_token else ""
     items = place_linked(items)
@@ -1154,8 +1228,78 @@ def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
     chosen, tail = _stabilize(
         items, select, budget, unit, priority, live)
     for piece in (tail, ""):
-        text, _, _ = _assemble(
+        text, _, dropped = _assemble(
             chosen, piece, live=live, priority=priority, ack=ack)
         if count_budget(text, unit) <= budget:
-            return text, chosen, piece
-    return "", [], ""
+            break
+    else:
+        text, chosen, piece, dropped = "", [], "", live
+    if not any(dropped.values()):
+        return text, chosen, piece
+
+    command = _all_facts_command(items, live, unit, priority)
+
+    def bounded(rows: Sequence[_Item], room: int) -> str:
+        return bounded_tail(
+            _diff(live, _counts(rows, priority), priority),
+            *dropped_facts(items, {item.record_id for item in rows}),
+            priority, _KIND_NOUNS, room=room, command=command)
+
+    def size(rows: Sequence[_Item], piece: str) -> int:
+        return count_budget(_assemble(
+            rows, piece, live=live, priority=priority, ack=ack)[0], unit)
+
+    # No more conflicts than fit just before the full tail does.
+    notice = bounded([], 0)
+    room = min(budget, size([], _tail_for(
+        items, [], budget, unit, priority, live, MANIFEST_HOLD_CHARS)))
+    lead = _lead_conflicts(
+        items, priority, lambda rows: size(rows, notice) <= room)
+    if text and piece and {id(item) for item in lead} <= {
+            id(item) for item in chosen}:
+        return text, chosen, piece
+
+    # Rows were dropped and nothing says so, or the full tail takes the place
+    # of a conflict that the shorter one leaves room for. Refit the rows with
+    # room for the shortest notice, then let the notice use what is left. When
+    # not one row fitted beside the full tail, only the first conflicts are
+    # shown: the first budget that holds that tail would take others away.
+    rows = select(notice) if chosen and not piece else lead
+    unit_chars = 4 if unit == "tokens" else 1
+    bare, _, _ = _assemble(rows, "x", live=live, priority=priority, ack=ack)
+    short = bounded(rows, (budget - reserve) * unit_chars - len(bare) + 1)
+    fitted, _, _ = _assemble(
+        rows, short, live=live, priority=priority, ack=ack)
+    if count_budget(fitted, unit) <= budget:
+        return fitted, rows, short
+    return text, chosen, piece
+
+
+def _lead_conflicts(items: Sequence[_Item], priority: Sequence[str],
+                    fits) -> list[_Item]:
+    """The first conflicts, when they rank first, that ``fits`` accepts.
+
+    At most :data:`LEAD_CONFLICT_CHARS`, and no row is passed over for a
+    shorter one, so a budget that much larger has them beside the full tail.
+    """
+    lead: list[_Item] = []
+    if priority[0] != "conflicts":
+        return lead
+    for item in items:
+        if item.kind != "conflicts":
+            continue
+        rows = [*lead, item]
+        if (len(_render(rows, "", priority=priority)) > LEAD_CONFLICT_CHARS
+                or not fits(rows)):
+            break
+        lead = rows
+    return lead
+
+
+def _all_facts_command(items: Sequence[_Item], live: dict[str, int],
+                       unit: str, priority: Sequence[str]) -> str:
+    """The ``ctxpack brief`` call whose budget holds every fact."""
+    text, _, _ = _assemble(items, "", live=live, priority=priority, ack="")
+    # Room for a section title that moves while rows are added.
+    size = (count_budget(text, unit) + 200) // 1000 * 1000 + 1000
+    return f"ctxpack brief --budget {size} --unit {unit} --no-code-map"
