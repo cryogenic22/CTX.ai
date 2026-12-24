@@ -433,6 +433,12 @@ key blocks (incl. truncated); `Bearer` tokens; URL credentials
 GCP `AIza...`; npm `_authToken=`; `.env`-style lines and prefixed
 assignment names matching `*_(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|
 CREDENTIALS?)\s*[:=]`, quoted values with whitespace included.
+Added with `redact/v3` (2026-12-23): quoted JSON and dict keys, escaped
+quotes included; names ending in password/passwd/secret (`PGPASSWORD`);
+short values holding a digit after password/passwd/pwd/secret;
+`Authorization: Basic`; `curl -u user:pass`; `--password VALUE`; URLs with
+a password and no user (`redis://:pass@`); Stripe `sk_live_/rk_live_`;
+bare `npm_...`; Hugging Face `hf_...`; Slack webhook URLs.
 Documented limitations remain: novel formats, multi-line splits,
 undecoded encodings, prose about secrets.
 

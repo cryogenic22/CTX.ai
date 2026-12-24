@@ -16,6 +16,13 @@ still committed unchanged. Nothing reads the old `latest-gist.md` or
 `project-gist.md`, which the seed run rewrites. Every file the run writes
 must match the sha256 committed with the seed.
 
+One field may differ. The journal row's `redaction` field is a receipt of
+which scanner ran, so a later scanner stamps its own version there. The
+rebuilt row must carry the current version, and with the recorded version
+put back in that one place the journal must match its sha256 like every
+other file. The scanner's effect on this seed is not excused: any other
+changed byte still fails.
+
 If a change to pack output is deliberate, repack the seed in the same pull
 request, say so there, and update the pins below from the new files.
 """
@@ -26,7 +33,10 @@ import hashlib
 import os
 import subprocess
 
+import pytest
+
 from ctxpack.cli.main import main
+from ctxpack.core.redaction import REDACTION_VERSION
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEDGER = ".claude/ctx"
@@ -64,6 +74,8 @@ AFTER = {
 }
 # rows of the committed journal and event log that the seed run leaves
 AFTER_ROWS = {"checkpoints.jsonl": 47, "events.jsonl": 212}
+# the scanner version stamped in the seed's own journal row
+SEED_REDACTION = "redact/v2"
 
 
 def _sha(data: bytes) -> str:
@@ -87,6 +99,23 @@ def _committed(path: str) -> bytes:
 
 def _ledger(name: str) -> bytes:
     return _committed(f"{LEDGER}/{name}")
+
+
+def _receipt(version: str) -> bytes:
+    return b'"redaction": "' + version.encode() + b'"'
+
+
+def _with_seed_receipt(journal: bytes) -> bytes:
+    """``journal`` with the current scanner version in its last row, and
+    nowhere else, set back to the version the seed was written under."""
+    assert journal.endswith(b"\n")
+    at = journal.rfind(b"\n", 0, -1) + 1
+    row = journal[at:]
+    assert row.count(b'"redaction": ') == 1, "one receipt per row"
+    assert row.count(_receipt(REDACTION_VERSION)) == 1, (
+        "the row must carry the current redaction version")
+    return journal[:at] + row.replace(
+        _receipt(REDACTION_VERSION), _receipt(SEED_REDACTION))
 
 
 def test_the_pins_are_the_committed_seed():
@@ -120,4 +149,32 @@ def test_the_seed_reproduces_byte_for_byte(tmp_path):
     written = sorted(os.listdir(out))
     assert written == sorted(AFTER)
     for name in written:
-        assert _sha((out / name).read_bytes()) == AFTER[name], name
+        data = (out / name).read_bytes()
+        if name == "checkpoints.jsonl":
+            data = _with_seed_receipt(data)
+        assert _sha(data) == AFTER[name], name
+
+
+def test_only_the_redaction_receipt_may_differ():
+    """Can-fail check on ``_with_seed_receipt`` (new with redact/v3): from
+    the committed journal, the current receipt is accepted, and any other
+    changed field, a change to an earlier row, or a stale receipt is not."""
+    pin = AFTER["checkpoints.jsonl"]
+    committed = _rows(_ledger("checkpoints.jsonl"), 47)
+    old, new = _receipt(SEED_REDACTION), _receipt(REDACTION_VERSION)
+    assert committed.count(old) == 1
+    rebuilt = committed.replace(old, new)
+    assert _sha(_with_seed_receipt(rebuilt)) == pin
+
+    for was, now in ((b'"redactions": 0', b'"redactions": 1'),
+                     (b'"extractor": "tp/', b'"extractor": "tq/'),
+                     (b'"decisions": 24', b'"decisions": 23'),
+                     (b'"lint_status": "ok"', b'"lint_status": "OK"')):
+        at = rebuilt.rindex(was)
+        assert at > rebuilt[:-1].rindex(b"\n"), was    # in the seed's row
+        changed = rebuilt[:at] + now + rebuilt[at + len(was):]
+        assert _sha(_with_seed_receipt(changed)) != pin, was
+    assert _sha(_with_seed_receipt(b" " + rebuilt)) != pin
+    if REDACTION_VERSION != SEED_REDACTION:
+        with pytest.raises(AssertionError, match="current redaction"):
+            _with_seed_receipt(committed)

@@ -5,6 +5,7 @@ Fail-closed: a scanner crash aborts the checkpoint — an unscanned
 transcript is never persisted."""
 
 import json
+import time
 
 import pytest
 
@@ -146,6 +147,8 @@ def test_tc1_no_corpus_secret_survives_checkpoint_end_to_end(tmp_path):
 
 # ── TC-1 (re-review P1-4): full §6 corpus × content-position matrix ──
 
+_FAKE = "Xk9qT4" + "wZ7bN2mP5rL8"
+
 # Every entry of the PF-11 §6 normative corpus: (label, planted text,
 # the secret bytes that must never survive).
 _SIX_CORPUS = [
@@ -227,6 +230,95 @@ _SIX_CORPUS = [
      "cS6dH4gA0xWv7Tn5"),
     ("env-credentials", "SVC_CREDENTIALS=dH4gA0xWv7Tn5Yb3",
      "dH4gA0xWv7Tn5Yb3"),
+    # redact/v3 (W1): quoted keys, run-together names, flags and headers.
+    # Synthetic values, joined here so no scanner reads a real token.
+    ("json-quoted-field", '{"password": "' + _FAKE + '"}', _FAKE),
+    ("json-escaped-field", '{\\"client_secret\\": \\"' + _FAKE + '\\"}',
+     _FAKE),
+    ("dict-quoted-field", "{'secret': '" + _FAKE + "'}", _FAKE),
+    ("json-quote-in-value", '{"password": "ab\\"' + _FAKE + '"}', _FAKE),
+    ("env-quote-in-value", 'TOKEN="a\\"' + _FAKE + '"', _FAKE),
+    ("env-short-value", "DB_PASSWORD=hunt" + "er2", "hunt" + "er2"),
+    ("env-run-together-pg", "PGPASSWORD=" + _FAKE, _FAKE),
+    ("env-run-together-db", "dbpassword=" + _FAKE, _FAKE),
+    ("header-basic", "Authorization: Basic " + _FAKE, _FAKE),
+    ("json-header-basic", '{"Authorization": "Basic ' + _FAKE + '="}', _FAKE),
+    ("curl-user", "curl -u admin:" + _FAKE + " https://api.example.com",
+     _FAKE),
+    ("flag-long", "mysql --password " + _FAKE + " -h db", _FAKE),
+    ("url-no-user", "redis://:" + _FAKE + "@cache:6379", _FAKE),
+    ("stripe-sk", "charge sk_" + "live_" + _FAKE, _FAKE),
+    ("stripe-rk", "charge rk_" + "live_" + _FAKE, _FAKE),
+    ("npm-bare", "publish npm" + "_" + _FAKE * 2, _FAKE),
+    ("hf-bare", "download hf" + "_" + _FAKE * 2, _FAKE),
+    ("slack-hook", "https://hooks.slack" + ".com/services/T000/B000/" + _FAKE,
+     _FAKE),
+    ("slack-workflow-hook",
+     "https://hooks.slack" + ".com/workflows/T000/A000/" + _FAKE, _FAKE),
+    ("slack-trigger-hook",
+     "https://hooks.slack" + ".com/triggers/T000/1000/" + _FAKE, _FAKE),
+    # one entry per name, flag and quoting form
+    ("env-short-pwd", "MYSQL_PWD=ab" + "c1 mysql", "ab" + "c1"),
+    ("env-run-together-passwd", "dbpasswd=" + _FAKE, _FAKE),
+    ("flag-token", "deploy --token " + _FAKE + " now", _FAKE),
+    ("flag-api-key", "deploy --api-key " + _FAKE + " now", _FAKE),
+    ("flag-apikey", "deploy --apikey " + _FAKE + " now", _FAKE),
+    ("flag-pwd", "deploy --pwd " + _FAKE + " now", _FAKE),
+    ("flag-escaped-quotes",
+     'bash -c "mysql --password \\"' + _FAKE + '\\" -h db"', _FAKE),
+    ("flag-other-quote", 'mysql --password "it\'s' + _FAKE + '"', _FAKE),
+    ("flag-other-quote-single", "mysql --password 'a\"" + _FAKE + "'", _FAKE),
+    ("env-escaped-quotes",
+     'bash -c "PGPASSWORD=\\"' + _FAKE + '\\" psql"', _FAKE),
+    ("env-long-name-quote-in-value", 'DB_PASSWORD="ab\\"' + _FAKE + '"',
+     _FAKE),
+    ("env-single-quote-in-value", "PASSWORD='ab\\'" + _FAKE + "'", _FAKE),
+    ("curl-other-quote", "curl -u 'admin:ab\"" + _FAKE + "' https://x.test",
+     _FAKE),
+    ("curl-other-quote-double",
+     'curl -u "admin:it\'s' + _FAKE + '" https://x.test', _FAKE),
+    ("curl-quoted-password", 'curl -u admin:"' + _FAKE + '" https://x.test',
+     _FAKE),
+    ("curl-joined-flags", "curl -su admin:" + _FAKE + " https://x.test",
+     _FAKE),
+    ("curl-joined-value", "curl -uadmin:" + _FAKE + " https://x.test", _FAKE),
+    ("curl-proxy-user",
+     "curl -u a:$PASS --proxy-user b:" + _FAKE + " https://x.test", _FAKE),
+    ("curl-quoted-separators",
+     'curl -H "Accept: a;q=1" "https://x.test?a=1&b=2" -u admin:' + _FAKE,
+     _FAKE),
+    ("curl-dollar-literal", "curl --user 'admin:$" + _FAKE + "' https://x.test",
+     _FAKE),
+    ("json-percent-literal", '{"password": "%' + _FAKE + '"}', _FAKE),
+    # the value itself ends like a secret's name (see the pin below)
+    ("env-value-ends-like-a-name",
+     "DB_PASSWORD=" + _FAKE + "Token: used by CI", _FAKE),
+    # a known format at the start of a value must not hide the rest of it
+    ("env-stripe-then-more",
+     "STRIPE_SECRET=sk_" + "live_abcdefgh1234,whsec_" + _FAKE, _FAKE),
+    ("env-npm-then-more", "API_TOKEN=npm" + "_" + "a1b2" * 5 + ":" + _FAKE,
+     _FAKE),
+    ("env-hf-then-more", "HF_TOKEN=hf" + "_" + "a1b2" * 8 + ":" + _FAKE,
+     _FAKE),
+    ("env-github-then-more",
+     "API_TOKEN=ghp" + "_" + "a1b2" * 6 + "," + _FAKE, _FAKE),
+    # a nested label with punctuation before the inner name
+    ("nested-label-paren", "Decision: credentials: (password: " + _FAKE + ")",
+     _FAKE),
+    ("nested-label-backtick",
+     "Decision: db_credentials: `password: " + _FAKE + "`", _FAKE),
+    ("nested-label-bold", "credentials: **password: " + _FAKE + "**", _FAKE),
+    ("quoted-bracket-word", 'password="[prod] ' + _FAKE + '"', _FAKE),
+    ("json-placeholder-then-more", '{"password": "<prod> ' + _FAKE + '"}',
+     _FAKE),
+    ("curl-escaped-body",
+     'curl -d "{\\"a\\": \\"b; c\\"}" -u admin:' + _FAKE + " https://x.test",
+     _FAKE),
+    ("curl-in-json-command",
+     '{"command": "curl -H \\"A: b; c\\" -u admin:' + _FAKE + ' x.test"}',
+     _FAKE),
+    ("curl-user-named-token", 'curl -u "token:Xk9qLm27 ' + _FAKE + '" x.test',
+     _FAKE),
 ]
 
 _POSITIONS = ("user", "assistant", "tool_result", "tool_use")
@@ -372,6 +464,132 @@ def test_tc3_uppercase_key_fix_keeps_the_benign_bound():
         assert c == {}
 
 
+@pytest.mark.parametrize("text,redacted", [
+    # quotes and escaping stay, so JSON stays JSON
+    ('{"password": "@", "user": "a"}',
+     '{"password": "[REDACTED:secret-assignment]", "user": "a"}'),
+    ('{\\"password\\": \\"@\\", \\"user\\": \\"a\\"}',
+     '{\\"password\\": \\"[REDACTED:secret-assignment]\\", '
+     '\\"user\\": \\"a\\"}'),
+    ("{'password' => '@'}", "{'password' => '[REDACTED:secret-assignment]'}"),
+    ('{"password": 12345678}',
+     '{"password": [REDACTED:secret-assignment]}'),
+    # cut short, as a truncated tool result is
+    ('{"password": "@', '{"password": "[REDACTED:secret-assignment]'),
+    ('{"note": "see", "dbPassword": "correct horse battery"}',
+     '{"note": "see", "dbPassword": "[REDACTED:secret-assignment]"}'),
+    # the outer label must not consume the inner name
+    ("Decision: password: @", "Decision: password=[REDACTED:secret-assignment]"),
+    ("PASSWORD=S3cr" + "3t!", "PASSWORD=[REDACTED:secret-assignment]"),
+    ("curl -s \\\n  --user 'admin:a b @' https://api.example.com",
+     "curl -s \\\n  --user 'admin:[REDACTED:curl-credentials]' "
+     "https://api.example.com"),
+    ('login --password "@"',
+     'login --password "[REDACTED:secret-assignment]"'),
+    ('bash -c "mysql --password \\"@\\" -h db"',
+     'bash -c "mysql --password \\"[REDACTED:secret-assignment]\\" -h db"'),
+    ('curl -u \\"admin:@\\" https://x.test',
+     'curl -u \\"admin:[REDACTED:curl-credentials]\\" https://x.test'),
+    # an escaped backslash does not escape the quote after it
+    ('{"password": "@\\\\", "user": "bob"}',
+     '{"password": "[REDACTED:secret-assignment]", "user": "bob"}'),
+    ('{"password": "ab\\\\\\"@", "user": "bob"}',
+     '{"password": "[REDACTED:secret-assignment]", "user": "bob"}'),
+    ('{\\"password\\": \\"@\\\\\\\\\\", \\"user\\": \\"bob\\"}',
+     '{\\"password\\": \\"[REDACTED:secret-assignment]\\", '
+     '\\"user\\": \\"bob\\"}'),
+    ("https://hooks.slack" + ".com/services/T000/B000/@",
+     "https://hooks.slack" + ".com/services[REDACTED:slack-webhook]"),
+])
+def test_v3_shapes_redact_only_the_value(text, redacted):
+    """W1. RED on 08c84fd: every shape left its value in place."""
+    out, counts = redact(text.replace("@", _FAKE))
+    assert out == redacted
+    assert sum(counts.values()) == 1
+    assert redact(out) == (out, {})
+
+
+@pytest.mark.parametrize("benign", [
+    # RED on 08c84fd: these four were redacted
+    "Decision: auth: cookie-based, not JWT",
+    "password=get_password()",
+    "password: SecretStr, user: str",
+    "the password: required.",
+    # forward guards on the v3 shapes
+    "the password: field is required",
+    "token budget: 9000",
+    "secret: none",
+    "def login(user: str, password: str, pwd: bool)",
+    "password: 8-64 characters",
+    "password_ttl=3600 and pwd=/tmp1",
+    "pass the --password flag, or --password-file /run/x1",
+    "--password VALUE and --password DB_PASSWORD",
+    "docker build --secret id=npm1,src=a1",
+    "docker run -u 1000:1000 app",
+    "curl https://api.example.com | docker run -u 1000:1000 app",
+    'curl -u "$API_USER:$API_PASS" https://api.example.com',
+    "authorization: basic authentication is off",
+    '{"password": null, "token": 123456, "max_tokens": 4096}',
+    '{"password": get_password(), "token": token}',
+    '{"password": "string", "secret": "<unset>", "pwd": "$DB_PASS1"}',
+    '{"auth": "OAuth2", "token": "the session token"}',
+    '{"secret_env": "JWT_SECRET_KEY", "token_gate": "8 passed"}',
+    "format: sk_" + "live_" + "X" * 20,
+    '{"password": "a\\\\", "user": "bob"}',
+    '{"pwd": "/srv/app1/data", "token_url": "https://example.com/oauth2/token"}',
+    '{"secret_name": "my-app-prod-db", "auth_method": "client_secret_basic"}',
+    '{"password": "${DB_PASS1}", "token": "{{ secrets.T1 }}", "secret": "%s"}',
+    "curl https://x.test | docker run -u app:staff1 img",
+    "curl https://x.test; docker run -u app:staff1 img",
+    "curl https://x.test && docker run -u app:staff1 img",
+    "curl -u admin:<your password1> or --password <your password1>",
+    "cmd = 'mysql --password ' + pw + ' -h db1'",
+])
+def test_v3_benign_shapes_stay_readable(benign):
+    assert redact(benign) == (benign, {})
+
+
+@pytest.mark.parametrize("text,redacted", [
+    ("DB_PASSWORD=Pr0d" + "Secret: rotate it", "DB_PASSWORD=@ rotate it"),
+    ("password=S3cret" + "Token: rotate", "password=@ rotate"),
+    ("MY_SECRET=ab12" + "Password= next", "MY_SECRET=@ next"),
+    ("API_KEY=Zz83hd" + "k2key= # padded", "API_KEY=@ # padded"),
+])
+def test_value_that_ends_like_a_secret_name_is_still_redacted(text, redacted):
+    """Regression pin: redact/v2 caught these. The rule that lets a label
+    yield to an inner name ("Decision: password: x") must not skip the value
+    of a name that is itself secret-like."""
+    assert redact(text) == (
+        redacted.replace("@", "[REDACTED:secret-assignment]"),
+        {"secret-assignment": 1})
+
+
+@pytest.mark.parametrize("text,redacted", [
+    ("API_TOKEN=ghp" + "_" + "a1b2" * 6 + ", then",
+     "API_TOKEN=[REDACTED:github-token], then"),
+    # Stripe's own form: the key is the user name and the password is empty
+    ("curl -u sk_" + "live_abcdefgh1234: https://x.test",
+     "curl -u [REDACTED:stripe-key]: https://x.test"),
+])
+def test_a_marker_is_not_redacted_again(text, redacted):
+    """Forward guard for the rule that text joined to a marker is judged.
+    The curl case is RED on 08c84fd, which had no Stripe format."""
+    once, counts = redact(text)
+    assert (once, sum(counts.values())) == (redacted, 1)
+    assert redact(once) == (once, {})
+
+
+@pytest.mark.parametrize("opening", [
+    '"password": "', "--password \"", 'curl -u "a:', 'PASSWORD="'])
+def test_unclosed_quote_and_backslashes_stay_fast(opening):
+    """The first three took about 8 seconds each when the value reader
+    rescanned the run from every backslash; now each takes milliseconds.
+    PASSWORD= is a forward guard."""
+    start = time.perf_counter()
+    redact(opening + "\\" * 40_000)
+    assert time.perf_counter() - start < 2
+
+
 def test_redact_is_idempotent_and_scan_matches():
     text = "key AKIAIOSFODNN7EXAMPLE and ghp_AbCdEfGhIjKlMnOpQrStUvWxYz012345"
     once, _ = redact(text)
@@ -467,7 +685,7 @@ def test_checkpoint_receipt_stamps_extractor_and_redaction_versions(
     row = json.loads((out / "checkpoints.jsonl").read_text(
         encoding="utf-8").splitlines()[-1])
     assert factid.EXTRACTOR_VERSION == "tp/1.6"
-    assert REDACTION_VERSION == "redact/v2"
+    assert REDACTION_VERSION == "redact/v3"
     assert row["extractor"] == factid.EXTRACTOR_VERSION
     assert row["redaction"] == REDACTION_VERSION
 
