@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -366,10 +367,10 @@ def test_onboard_block_drops_unconditional_trust(tmp_path):
     assert "Standing vs superseded or retracted" in md
 
 
-def test_onboard_block_marker_bumped_to_v6(tmp_path):
-    # the wording change bumps the marker so re-onboard refreshes v5 blocks
+def test_onboard_block_marker_bumped_to_v7(tmp_path):
+    # the wording change bumps the marker so re-onboard refreshes v6 blocks
     from ctxpack.cli.main import _CLAUDE_MD_MARKER_PREFIX
-    assert _CLAUDE_MD_MARKER.startswith(_CLAUDE_MD_MARKER_PREFIX + "v6.")
+    assert _CLAUDE_MD_MARKER.startswith(_CLAUDE_MD_MARKER_PREFIX + "v7.")
 
 
 def test_onboard_refreshes_v5_trust_block_to_verify_live(tmp_path):
@@ -389,6 +390,101 @@ def test_onboard_refreshes_v5_trust_block_to_verify_live(tmp_path):
     assert _CLAUDE_MD_MARKER in md
     assert "prior state, not verified truth" in md
     assert md.count("## Session memory") == 1, "block duplicated"
+
+
+# What a v6 block said about dead ends. A `Decision:` line about a failure is
+# a decision, so this kept an abandoned approach off the do-not-retry list.
+_V6_CONVENTION = (
+    "**Decision convention (load-bearing):** state every nontrivial decision\n"
+    "(design choice, root cause, chosen fix, abandoned approach) in your "
+    "reply\non its own sentence starting with `Decision:`.\n")
+
+
+def _v6_repo(tmp_path):
+    """A repo wired by this ctxpack whose CLAUDE.md block is the older one."""
+    assert _onboard(tmp_path) == 0
+    path = tmp_path / "CLAUDE.md"
+    path.write_text(
+        "# Repo\n\nKeep this.\n\n<!-- ctxpack:session-memory:v6.L1 -->\n"
+        f"{_V6_CONVENTION}<!-- /ctxpack:session-memory -->\n\nAnd this.\n",
+        encoding="utf-8")
+    return path
+
+
+def test_block_sends_an_approach_not_to_retry_to_the_dead_end_list(tmp_path):
+    """The example in the block is run through the parser, so the text
+    cannot promise a marker that does not work."""
+    from ctxpack.agent.transcript_parser import parse_transcript
+    from ctxpack.cli.main import _CLAUDE_MD_BLOCK
+    assert "abandoned approach" not in _CLAUDE_MD_BLOCK
+    assert "`Dead end:` or `Rejected:`, not `Decision:`" in _CLAUDE_MD_BLOCK
+    example, = re.findall(r"`(Dead end: [^`]+)`", _CLAUDE_MD_BLOCK)
+    lines = [example, example.replace("Dead end:", "Rejected:"),
+             example.replace("Dead end:", "Decision:")]
+    path = tmp_path / "t.jsonl"
+    path.write_text(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "\n".join(lines)}]}}) + "\n",
+        encoding="utf-8")
+    banked = {f.value: e.name.rsplit("-", 1)[0]
+              for e in parse_transcript(str(path)).corpus.entities
+              for f in e.fields if f.key in ("NOTE", "DECISION")}
+    assert banked == dict(zip(lines, (
+        "FAILED-APPROACH", "FAILED-APPROACH", "DECISION")))
+
+
+def test_text_does_not_promise_that_an_unmarked_failure_is_listed(tmp_path):
+    """After a `Decision:` sentence, "didn't work because" is listed and other
+    ways to tell a failure are not, so block and guide promise neither."""
+    from ctxpack.agent.transcript_parser import parse_transcript
+    from ctxpack.cli.main import _CLAUDE_MD_BLOCK
+    first = "Decision: remove the poller."
+    path = tmp_path / "t.jsonl"
+    for second, listed in (
+            ("The approach didn't work because it deadlocked.", True),
+            ("The polling approach failed under load.", False),
+            ("It deadlocked whenever two workers started.", False)):
+        path.write_text(json.dumps({"type": "assistant", "message": {
+            "content": [{"type": "text", "text": f"{first} {second}"}]}})
+            + "\n", encoding="utf-8")
+        kinds = {f.value: e.name.rsplit("-", 1)[0]
+                 for e in parse_transcript(str(path)).corpus.entities
+                 for f in e.fields if f.key in ("NOTE", "DECISION")}
+        assert kinds.pop(first) == "DECISION"
+        assert kinds == ({second: "FAILED-APPROACH"} if listed else {})
+    with open(os.path.join(os.path.dirname(__file__), os.pardir, "docs",
+                           "session-memory-onboarding.md"),
+              encoding="utf-8") as f:
+        guide = f.read()
+    for text in (_CLAUDE_MD_BLOCK, guide):
+        flat = " ".join(text.split())
+        assert re.search(r"`Decision:` sentence (?:does|is) not\b", flat)
+        assert "a sentence after it" not in flat
+        assert not re.search(r"`Decision:` line (?:never|is never)", flat)
+
+
+def test_onboard_refreshes_v6_block_and_check_names_it(tmp_path, capsys):
+    """--check calls the older text stale and says what to run. The refresh
+    replaces the block and nothing around it."""
+    from ctxpack.cli.main import _CLAUDE_MD_BLOCK, _onboard_check
+    path = _v6_repo(tmp_path)
+    capsys.readouterr()
+    assert _onboard_check(str(tmp_path), probe=_approving_probe()) == 1
+    assert "conventions block is STALE" in capsys.readouterr().err
+    assert _onboard(tmp_path) == 0
+    assert path.read_text(encoding="utf-8") == (
+        f"# Repo\n\nKeep this.\n\n{_CLAUDE_MD_BLOCK.strip()}\n\nAnd this.\n")
+    _onboard_check(str(tmp_path), probe=_approving_probe())
+    assert "CLAUDE.md" not in capsys.readouterr().err
+
+
+def test_uninstall_leaves_the_older_block_alone(tmp_path):
+    """Regression pin: --uninstall takes out the hooks only. The guide says
+    to delete the marked block by hand, whatever its version."""
+    path = _v6_repo(tmp_path)
+    before = path.read_bytes()
+    assert main(["install-hooks", "--uninstall",
+                 "--project-dir", str(tmp_path)]) == 0
+    assert path.read_bytes() == before
 
 
 # ── rc1 combined-review correction (Finding 2): the generated block must

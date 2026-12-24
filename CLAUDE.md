@@ -4,7 +4,7 @@ Deterministic knowledge packer + progressive hydration, evolving into a
 session-memory substrate for long-running agents ("CtxPack Checkpoint").
 Current program: `paper/agentic-context-plan-v1.md`.
 
-<!-- ctxpack:session-memory:v6.L1 -->
+<!-- ctxpack:session-memory:v7.L1 -->
 ## Session memory (ctxpack ledger)
 
 This repo uses CtxPack Checkpoint: hooks pack every compaction and
@@ -56,7 +56,7 @@ FIRST**; fall back to grepping the raw transcript only if it fails
   transcript)
 
 **Decision convention (load-bearing):** state every nontrivial decision
-(design choice, root cause, chosen fix, abandoned approach) in your reply
+(design choice, root cause, chosen fix) in your reply
 on its own sentence starting with `Decision:` — e.g. `Decision: use
 exponential backoff with base 750ms because the vendor limit is 40
 req/min.` The deterministic parser extracts these; unmarked decisions in
@@ -64,8 +64,11 @@ free prose are often missed. State marker lines in the turn-FINAL
 message (the reply that ends your turn): Claude Code 2.1.x does not
 reliably persist mid-turn assistant text to the transcript, and what
 never reaches the transcript can never reach the ledger — restate
-mid-work decisions in your closing summary. Dead ends the same way:
-"The X approach didn't work because ...". Operating rules you set
+mid-work decisions in your closing summary. State an approach not to retry
+on its own line starting with `Dead end:` or `Rejected:`, not `Decision:`,
+e.g. `Dead end: the polling approach didn't work because it deadlocked.`
+Those lines go on the do-not-retry list; a `Decision:` sentence does not.
+Operating rules you set
 yourself the same way, sentence-leading: `Constraint: eval results are
 immutable — write new versioned files, never overwrite.`
 

@@ -37,8 +37,8 @@ def test_distributed_text_carries_no_owner_identity():
 
 def test_onboard_block_embeds_lessons_and_versioned_marker():
     # the onboard block is what cohort repos (KP_SDLC) actually receive
-    # (marker bumped v5 -> v6 with the honest prior-state/verify-live wording)
-    assert f"v6.L{L.LESSONS_VERSION} -->" in _CLAUDE_MD_MARKER
+    # (marker bumped v6 -> v7 with the Dead end:/Rejected: wording)
+    assert f"v7.L{L.LESSONS_VERSION} -->" in _CLAUDE_MD_MARKER
     assert _CLAUDE_MD_MARKER in _CLAUDE_MD_BLOCK
     for row in L.active_lessons():
         assert row["id"] in _CLAUDE_MD_BLOCK
@@ -81,7 +81,7 @@ def test_cli_listing_and_json(capsys):
 
 def test_lessons_footer_advertises_current_marker_version(capsys):
     from ctxpack.cli.main import _CLAUDE_MD_VERSION
-    assert _CLAUDE_MD_VERSION.startswith("v6."), "marker version must be v6.x"
+    assert _CLAUDE_MD_VERSION.startswith("v7."), "marker version must be v7.x"
     assert main(["lessons"]) == 0
     out = capsys.readouterr().out
     assert _CLAUDE_MD_VERSION in out, (
