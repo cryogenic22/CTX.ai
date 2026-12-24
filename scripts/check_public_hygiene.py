@@ -14,9 +14,18 @@ range ``base...head``:
   * the bytes of every added or changed file: a file holding NUL bytes is
     a finding unless its type is on ``BINARY_ALLOWLIST`` (UTF-16 text holds
     NUL bytes, so it fails rather than passing unread);
-  * the path of every added, copied or renamed file;
+  * the path of every added, copied or renamed file, empty ones included;
   * the message of every commit in ``base..head`` (a squash merge can
     carry them onto ``main``);
+  * the lines and paths each of those commits adds, and NUL bytes in them,
+    because text that a later commit removes stays in published history.
+    Such a finding names the commit. Text the diff above already covers is
+    not reported twice, and neither is a line that ``base``, or a commit
+    the branch forked from or merged, already holds: a file moved or
+    restored over several commits adds nothing. (Text that ``main`` deleted
+    before the fork, restored and removed again, is still reported.) A
+    merge commit counts only for lines that none of its parents has, so
+    merging ``main`` brings nothing into scope;
   * the pull request title and description, when ``--pr-title`` and
     ``--pr-body`` are given (the title becomes the squash commit subject).
 
@@ -49,6 +58,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -69,11 +79,28 @@ _ENTRY = re.compile(re.escape(NAME_HASH_PREFIX) + r"[0-9a-f]{64}")
 # rest of the gate, so a pull request cannot extend it for itself.
 BINARY_ALLOWLIST = (".gif", ".ico", ".jpeg", ".jpg", ".pdf", ".png", ".webp")
 BINARY_NOT_ALLOWED = "binary content (NUL bytes) in a file type not on the allowlist"
+NUL_IN_COMMIT = "NUL byte in the commit object, which hides the text after it"
+PR_TITLE, PR_BODY = "PR title", "PR description"
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# --ignore-submodules=none: a .gitmodules entry must not hide a change.
+_RAW = ("--raw", "--no-abbrev", "-M", "-C", "--ignore-submodules=none")
+_PATCH = ("-a", "-p", "--no-textconv", "--no-ext-diff", "--no-color",
+          "--unified=0", "--submodule=short", "--src-prefix=a/",
+          "--dst-prefix=b/", *_RAW)
+# Git writes a path holding a quote, a backslash or a control character as
+# a C string.
+_ESCAPE = re.compile(rb"\\([0-3][0-7]{2}|.)", re.DOTALL)
+_ESCAPED = dict(zip(b'abtnvfr"\\', b'\a\b\t\n\v\f\r"\\'))
 
 
 class GateError(Exception):
     """The gate could not read its input."""
+
+
+def printable(text: str) -> str:
+    """``text`` on one line: a file name may hold newlines."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode()
+                   for c in text)
 
 
 @dataclass(frozen=True)
@@ -84,7 +111,7 @@ class Finding:
     category: str
 
     def render(self) -> str:
-        return f"{self.where}:{self.line}:{self.column}: {self.category}"
+        return f"{printable(self.where)}:{self.line}:{self.column}: {self.category}"
 
 
 @dataclass
@@ -172,63 +199,86 @@ def _scan(text: str, where: str, line: int, names: Names) -> "list[Finding]":
             for category, column in scan_public_line(text, names.hashes, names.key)]
 
 
-def scan_diff(repo: str, base: str, head: str,
-              names: Names, scope: Scope) -> "list[Finding]":
-    diff = _git(repo, "diff", "-a", "--no-textconv", "--no-ext-diff", "--no-color",
-                "--unified=0", "-M", "-C", "--src-prefix=a/", "--dst-prefix=b/",
-                f"{base}...{head}")
-    findings: "list[Finding]" = []
+def _unquote(name: str) -> str:
+    """The path git wrote as ``name``, C-quoted or not."""
+    if not name.startswith('"'):
+        return name
+
+    def plain(match: "re.Match[bytes]") -> bytes:
+        code = match.group(1)
+        if len(code) == 3:
+            return bytes([int(code, 8)])
+        if code[0] not in _ESCAPED:
+            raise GateError("cannot read a quoted path in git's output")
+        return bytes([_ESCAPED[code[0]]])
+
+    if len(name) < 2 or not name.endswith('"'):
+        raise GateError("cannot read a quoted path in git's output")
+    return _ESCAPE.sub(plain, name[1:-1].encode("utf-8")).decode("utf-8", "replace")
+
+
+def parse_patch(lines: "Iterable[str]") -> "Iterator[tuple[str, int, str]]":
+    """``(path, line number, text)`` for each line a ``_PATCH`` output adds,
+    and ``(path, 0, path)`` for each path it adds, copies or renames to."""
     path = ""
     number = 0
     in_header = False
-    new_file = False
-    # Split on newlines only: str.splitlines() also breaks on form feeds and
-    # other separators, which would shift every later line number.
-    for raw in diff.split("\n"):
+    for raw in lines:
         if raw.startswith("diff --git "):
-            path, number, in_header, new_file = "", 0, True, False
+            path, number, in_header = "", 0, True
             continue
+        hunk = _HUNK.match(raw)
         if in_header:
             # Header lines are read only before a file's first hunk, so an
             # added line whose content starts "++ b/" is still content.
-            if raw.startswith("new file mode "):
-                new_file = True
-            elif raw.startswith(("rename to ", "copy to ")):
-                target = raw.split(" to ", 1)[1]
-                findings.extend(_scan(target, target, 0, names))
-            elif raw.startswith("Binary files ") and raw.endswith(" differ"):
+            if raw.startswith("Binary files ") and raw.endswith(" differ"):
                 # -a means git never summarises a file as binary. If it
                 # does, the file went unread: fail rather than pass.
                 raise GateError("git summarised a file as binary despite -a")
-            elif raw.startswith("+++ "):
-                path = raw[6:] if raw.startswith("+++ b/") else ""
-                if path:
-                    scope.files += 1
-                    if new_file:
-                        findings.extend(_scan(path, path, 0, names))
-            else:
-                hunk = _HUNK.match(raw)
-                if hunk:
-                    in_header = False
-                    number = int(hunk.group(1))
-            continue
-        hunk = _HUNK.match(raw)
-        if hunk:
+            if raw.startswith("+++ "):
+                # Git ends a path that holds a space with a tab.
+                target = _unquote(raw[4:].removesuffix("\t"))
+                path = target[2:] if target.startswith("b/") else ""
+            elif hunk:
+                in_header, number = False, int(hunk.group(1))
+        elif hunk:
             number = int(hunk.group(1))
-            continue
-        if raw.startswith("+") and path:
-            scope.added_lines += 1
-            findings.extend(_scan(raw[1:], path, number, names))
+        elif raw.startswith(":"):
+            # ":<modes> <blobs> <status>\t<path>[\t<new path>]", before the
+            # patches. An empty file has this line and no "+++" header.
+            meta, *paths = raw.split("\t")
+            if meta.rsplit(" ", 1)[-1][:1] in ("A", "C", "R"):
+                new = _unquote(paths[-1])
+                yield new, 0, new
+        elif raw.startswith("+"):
+            if not path:
+                raise GateError("an added line without a path in git's output")
+            yield path, number, raw[1:]
             number += 1
-    return findings
+
+
+def added_lines(repo: str, base: str, head: str) -> "list[tuple[str, int, str]]":
+    """What the three-dot diff ``base...head`` adds; see parse_patch."""
+    # Split on newlines only: str.splitlines() also breaks on form feeds and
+    # other separators, which would shift every later line number.
+    return list(parse_patch(
+        _git(repo, "diff", *_PATCH, f"{base}...{head}", "--").split("\n")))
+
+
+def scan_diff(added: "list[tuple[str, int, str]]",
+              names: Names, scope: Scope) -> "list[Finding]":
+    scope.added_lines = sum(1 for _, number, _ in added if number)
+    scope.files = len({path for path, number, _ in added if number})
+    return [finding for path, number, text in added
+            for finding in _scan(text, path, number, names)]
 
 
 def scan_binary(repo: str, base: str, head: str, scope: Scope) -> "list[Finding]":
     """A finding for each added or changed file holding NUL bytes whose type
     is not on BINARY_ALLOWLIST. Allowlisted ones are listed in the report;
     their bytes were still scanned as text by scan_diff."""
-    raw = _git_bytes(repo, "diff", "--raw", "-z", "--no-abbrev", "-M", "-C",
-                     "--diff-filter=ACMRT", f"{base}...{head}")
+    raw = _git_bytes(repo, "diff", *_RAW, "-z", "--diff-filter=ACMRT",
+                     f"{base}...{head}", "--")
     fields = raw.split(b"\0")
     findings: "list[Finding]" = []
     allowed: "list[str]" = []
@@ -262,7 +312,65 @@ def scan_commits(repo: str, base: str, head: str,
         message = _git(repo, "log", "-1", "--format=%B", sha)
         for number, text in enumerate(message.splitlines(), 1):
             findings.extend(_scan(text, f"commit {sha[:12]}", number, names))
+        # git log stops at a NUL byte; no ordinary commit holds one.
+        if b"\0" in _git_bytes(repo, "cat-file", "commit", sha):
+            findings.append(Finding(f"commit {sha[:12]}", 0, 0, NUL_IN_COMMIT))
     return findings
+
+
+def published_lines(repo: str, base: str, head: str) -> "set[str]":
+    """Every line and path of ``base`` and of the commits outside the range
+    that the range builds on (fork points and merged commits)."""
+    outside = [line[1:] for line in _git(
+        repo, "rev-list", "--boundary", f"{base}..{head}").split()
+        if line.startswith("-")]
+    previous = _git(repo, "hash-object", "-t", "tree", os.devnull).strip()
+    lines: "set[str]" = set()
+    # Tree to tree, so only the first diff is as large as the repository.
+    for tree in [*outside, base]:
+        patch = _git(repo, "diff", *_PATCH, previous, tree, "--")
+        lines.update(text for _, _, text in parse_patch(patch.split("\n")))
+        previous = tree
+    return lines
+
+
+def scan_history(repo: str, base: str, head: str, names: Names,
+                 added: "list[tuple[str, int, str]]") -> "list[Finding]":
+    """What each commit in the range adds that neither the three-dot diff
+    nor published_lines holds: text a later commit removed, which stays in
+    the published history."""
+    log = _git(repo, "log", "--format=commit %H %P", "--root",
+               "--diff-merges=separate", *_PATCH, f"{base}..{head}", "--")
+    # One patch per parent: a commit's own additions are in all of them.
+    patches: "dict[str, list[list[str]]]" = {}
+    for raw in log.split("\n"):
+        # Every line of a patch starts with something else.
+        if raw.startswith("commit "):
+            patch: "list[str]" = []
+            patches.setdefault(raw, []).append(patch)
+        elif patches:
+            patch.append(raw)
+    seen = {(path, text) for path, _, text in added}
+    seen_texts = {text for _, _, text in added}
+    found: "list[tuple[str, Finding]]" = []
+    for commit, parts in patches.items():
+        _, sha, *parents = commit.split()
+        if len(parts) < len(parents):  # the same tree as one of its parents
+            continue
+        for path, number, text in set.intersection(
+                *(set(parse_patch(part)) for part in parts)):
+            if (path, text) in seen:
+                continue
+            where = f"commit {sha[:12]} {path}"
+            if text not in seen_texts:  # else reported under its final path
+                found += [(text, f) for f in _scan(text, where, number, names)]
+            # This one depends on the path's type, so the text is not enough.
+            if "\0" in text and not path.lower().endswith(BINARY_ALLOWLIST):
+                found.append((text, Finding(where, 0, 0, BINARY_NOT_ALLOWED)))
+    if not found:
+        return []
+    published = published_lines(repo, base, head)
+    return [finding for text, finding in found if text not in published]
 
 
 def scan_text(path: str, where: str, names: Names) -> "list[Finding]":
@@ -298,14 +406,16 @@ def run(repo: str, base: str, head: str, names_path: "str | Path",
         name_key: "bytes | None" = None) -> "tuple[list[Finding], Scope]":
     scope = Scope()
     names = resolve_names(names_path, name_key, scope)
-    findings = scan_diff(repo, base, head, names, scope)
+    added = added_lines(repo, base, head)
+    findings = scan_diff(added, names, scope)
     findings += scan_binary(repo, base, head, scope)
     findings += scan_commits(repo, base, head, names, scope)
+    findings += scan_history(repo, base, head, names, added)
     if pr_title is not None:
-        findings += scan_text(pr_title, "PR title", names)
+        findings += scan_text(pr_title, PR_TITLE, names)
         scope.title = True
     if pr_body is not None:
-        findings += scan_text(pr_body, "PR description", names)
+        findings += scan_text(pr_body, PR_BODY, names)
         scope.body = True
     unique = sorted(set(findings),
                     key=lambda f: (f.where, f.line, f.column, f.category))
@@ -354,7 +464,7 @@ def main(argv: "list[str] | None" = None) -> int:
     for finding in findings:
         print(finding.render())
     for entry in scope.binary:
-        print(f"binary file on the allowlist, scanned as text: {entry}")
+        print(f"binary file on the allowlist, scanned as text: {printable(entry)}")
     if scope.names.startswith("unavailable") and os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::warning::public hygiene: private-name check {scope.names}; "
               "the path and session checks ran.")
@@ -364,8 +474,13 @@ def main(argv: "list[str] | None" = None) -> int:
         f"PR title {'scanned' if scope.title else 'not given'}, "
         f"PR description {'scanned' if scope.body else 'not given'}; "
         f"private-name check {scope.names}; {len(findings)} finding(s)")
-    if findings:
-        print("Remove the flagged text. For a synthetic home path in a test, use an "
+    if any(f.where in (PR_TITLE, PR_BODY) for f in findings):
+        print("Edit the pull request title or description to remove the flagged text.")
+    if any(f.where not in (PR_TITLE, PR_BODY) for f in findings):
+        print("Remove the flagged text from the commit that added it and rewrite the "
+              "branch's history (amend or rebase): a later commit that deletes the "
+              "text leaves it in the published history, and every commit is "
+              "scanned. For a synthetic home path in a test, use an "
               "allowlisted fictional user such as 'dev'. A binary file needs a type "
               "on the allowlist in scripts/check_public_hygiene.py.")
     return 1 if findings else 0

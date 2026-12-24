@@ -29,11 +29,13 @@ import check_public_hygiene as gate_module  # noqa: E402
 from check_public_hygiene import (  # noqa: E402
     BINARY_NOT_ALLOWED,
     KEY_ENV,
+    NUL_IN_COMMIT,
     GateError,
     key_check_line,
     load_names,
     main as gate_main,
     name_key_from_env,
+    parse_patch,
     run,
 )
 
@@ -99,6 +101,24 @@ def _commit(root: Path, files: "dict[str, str | bytes]", message: str = "change"
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", message)
     return _git(root, "rev-parse", "HEAD")
+
+
+def _commit_tree(root: Path, onto: str, files: "dict[str, str | bytes]") -> str:
+    """Commit the tree of ``onto`` plus ``files`` on top of HEAD, without
+    the working directory: Windows cannot create a file with a quote, a
+    tab or a newline in its name, but a repository there can hold one."""
+    def git(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], input=data,
+                              capture_output=True, check=True).stdout
+    rows = git("ls-tree", "-z", onto)
+    for name, content in files.items():
+        data = content if isinstance(content, bytes) else content.encode("utf-8")
+        blob = git("hash-object", "-w", "--stdin", data=data).strip()
+        rows += b"100644 blob " + blob + b"\t" + name.encode("utf-8") + b"\0"
+    tree = git("mktree", "-z", data=rows).decode("ascii").strip()
+    head = _git(root, "commit-tree", tree, "-p", "HEAD", "-m", "change")
+    _git(root, "update-ref", "HEAD", head)
+    return head
 
 
 def _names_file(path: Path, key: bytes = TEST_KEY) -> Path:
@@ -485,6 +505,312 @@ def test_output_is_deterministic(repo, capsys):
     keys = [(m.group(1), int(m.group(2)), int(m.group(3)))
             for m in re.finditer(r"(?m)^([ab]\.md):(\d+):(\d+): ", first)]
     assert keys == sorted(keys) and len(keys) == 4
+
+
+# ── file names git quotes (INST-2) ──
+
+ODD_NAMES = ['my "quoted" notes.md', "back" + B + "slash.md", "a\tb c.md",
+             "two\nlines.md", "bell\x01 é.md"]
+
+
+@pytest.mark.parametrize("name", ODD_NAMES)
+def test_a_file_name_git_quotes_does_not_hide_the_file(repo, name):
+    """Red on 1313147: git quotes these names, and every added line of the
+    file was dropped."""
+    root, base, names = repo
+    head = _commit_tree(root, base, {name: "ok\nsee " + HOME + "\n"})
+    findings, scope = run(str(root), base, head, names, name_key=TEST_KEY)
+    assert [(f.where, f.line, f.column) for f in findings] == [(name, 2, 5)]
+    assert (scope.added_lines, scope.files) == (2, 1)
+
+
+def test_a_quoted_file_name_is_itself_scanned_and_shown_on_one_line(repo, capsys):
+    """Red on 1313147. A raw newline in the report could start a line that
+    GitHub Actions reads as a command."""
+    root, base, names = repo
+    head = _commit_tree(root, base, {FAKE_NAME + '\n"x".md': "clean\n"})
+    assert _gate(root, base, head, names) == 1
+    assert (FAKE_NAME + B + 'n"x".md:0:1: ' + PUBLIC_PRIVATE_NAME) in (
+        capsys.readouterr().out.splitlines())
+
+
+def test_a_name_with_a_space_is_reported_without_gits_tab(repo, capsys):
+    """Red on 1313147, which printed the tab git appends to such a name."""
+    root, base, names = repo
+    head = _commit(root, {"sp ace.md": HOME + "\n"})
+    assert _gate(root, base, head, names) == 1
+    assert "sp ace.md:1:1: " + PUBLIC_HOME_PATH in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("header", [
+    '+++ "b/x' + B + 'q.md"', '+++ "b/x.md', "+++ c/x.md", "+++ x.md"])
+def test_a_file_header_the_gate_cannot_read_fails_closed(header):
+    """Red on 1313147, which skipped the file."""
+    with pytest.raises(GateError):
+        list(parse_patch(["diff --git a/x b/x", header, "@@ -0,0 +1 @@", "+text"]))
+
+
+def test_an_added_line_without_a_file_header_fails_closed():
+    """Red on 1313147, which dropped the line."""
+    with pytest.raises(GateError):
+        list(parse_patch(["diff --git a/x b/x", "@@ -0,0 +1 @@", "+text"]))
+
+
+# ── other entries whose content or name could go unread ──
+
+def test_the_name_of_an_empty_file_is_scanned(repo):
+    """Red on 1313147: git prints no "+++" header for an empty file."""
+    root, base, names = repo
+    head = _commit(root, {FAKE_NAME + ".md": ""})
+    assert (FAKE_NAME + ".md", PUBLIC_PRIVATE_NAME) in _categories(
+        root, base, head, names)
+
+
+def test_gitmodules_cannot_hide_a_submodule_path(repo):
+    """Red on 1313147: git reads "ignore = all" from the checked-out
+    .gitmodules and left the entry out of the diff."""
+    root, base, names = repo
+    (root / ".gitmodules").write_text(
+        '[submodule "x"]\n\tpath = ' + FAKE_NAME + "\n\turl = ./x\n\tignore = all\n",
+        encoding="utf-8")
+    _git(root, "add", ".gitmodules")
+    _git(root, "update-index", "--add", "--cacheinfo", f"160000,{base},{FAKE_NAME}")
+    _git(root, "commit", "-q", "-m", "submodule")
+    head = _git(root, "rev-parse", "HEAD")
+    assert (FAKE_NAME, PUBLIC_PRIVATE_NAME) in _categories(root, base, head, names)
+
+
+def test_a_private_name_late_in_a_long_word_is_caught(repo):
+    """Red on 1313147, which compared only a word's first eight parts."""
+    root, base, names = repo
+    word = "2026-01-15-notes-on-the-very-old-" + FAKE_NAME + "-plan"
+    head = _commit(root, {"a.md": word + "\n"})
+    assert ("a.md", PUBLIC_PRIVATE_NAME) in _categories(root, base, head, names)
+
+
+def test_symlink_targets_long_lines_and_edited_renames_are_scanned(repo):
+    """Regression pin: 1313147 already read all three."""
+    root, _, names = repo
+    base = _commit(root, {"old.txt": "line\n" * 30})
+    _git(root, "mv", "old.txt", "new.txt")
+    blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+                          input=HOME, capture_output=True, text=True, check=True)
+    _git(root, "update-index", "--add", "--cacheinfo",
+         f"120000,{blob.stdout.strip()},link")
+    _git(root, "commit", "-q", "-m", "link")
+    _git(root, "reset", "-q", "--hard")
+    head = _commit(root, {"new.txt": "line\n" * 30 + HOME + "\n",
+                          "long.txt": "x " * 500_000 + HOME + "\n"})
+    found = _categories(root, base, head, names)
+    assert {("link", PUBLIC_HOME_PATH), ("new.txt", PUBLIC_HOME_PATH),
+            ("long.txt", PUBLIC_HOME_PATH)} <= found
+
+
+# ── what each commit adds (INST-4) ──
+
+def test_a_leak_a_later_commit_removes_is_reported_with_its_commit(repo, capsys):
+    """Red on 1313147, which read only the net diff and reported clean."""
+    root, base, names = repo
+    leak = _commit(root, {"l.md": "ok\nsee " + HOME + "\n"}, "leak")
+    head = _commit(root, {"l.md": "ok\n"}, "remove it")
+    assert _gate(root, base, head, names) == 1
+    out = capsys.readouterr().out
+    assert f"commit {leak[:12]} l.md:2:5: {PUBLIC_HOME_PATH}" in out
+    assert "1 added line(s) in 1 file(s), 2 commit message(s)" in out
+    assert "1 finding(s)" in out
+    assert "rewrite the branch's history" in out
+    assert FAKE_USER not in out
+
+
+def test_a_leak_still_in_the_diff_is_reported_once(repo):
+    """Forward guard: the per-commit scan must not repeat the diff scan,
+    wherever later commits move the line."""
+    root, base, names = repo
+    _commit(root, {"l.md": HOME + "\n"})
+    head = _commit(root, {"l.md": "above\n" + HOME + "\n"})
+    findings, scope = run(str(root), base, head, names, name_key=TEST_KEY)
+    assert [(f.where, f.line) for f in findings] == [("l.md", 2)]
+    assert (scope.added_lines, scope.files) == (2, 1)
+
+
+def test_a_leak_in_a_file_renamed_later_is_reported_once(repo):
+    """Forward guard: 1313147 read only the net diff. The per-commit scan
+    must not repeat the line under the file's old name."""
+    root, base, names = repo
+    _commit(root, {"l.md": HOME + "\n"})
+    _git(root, "mv", "l.md", "m.md")
+    head = _commit(root, {})
+    findings, _ = run(str(root), base, head, names, name_key=TEST_KEY)
+    assert [(f.where, f.line) for f in findings] == [("m.md", 1)]
+
+
+def test_nul_bytes_renamed_to_an_allowlisted_type_are_reported(repo):
+    """Red on 1313147. The final name is allowed; the first was not."""
+    root, base, names = repo
+    first = _commit(root, {"u.md": "text".encode("utf-16")})
+    _git(root, "mv", "u.md", "u.png")
+    head = _commit(root, {})
+    assert _categories(root, base, head, names) == {
+        (f"commit {first[:12]} u.md", BINARY_NOT_ALLOWED)}
+
+
+LEGACY = {"legacy.md": "ok\nsee " + HOME + "\r\n", "legacy.dat": b"a\0b\n",
+          FAKE_NAME + ".md": "x\n"}
+
+
+def test_a_move_split_over_two_commits_adds_nothing(repo):
+    """Forward guard: 1313147 read only the net diff, a pure rename. The
+    copy's lines are on the base branch already."""
+    root, _, names = repo
+    base = _commit(root, LEGACY)
+    _commit(root, {"new/legacy.md": LEGACY["legacy.md"]})
+    _git(root, "rm", "-q", "legacy.md")
+    head = _commit(root, {})
+    assert _categories(root, base, head, names) == set()
+
+
+def test_changing_and_restoring_a_file_adds_nothing(repo):
+    """Forward guard, as above, for an empty net diff: text, NUL bytes and
+    the file's own name. The last assertion is red on 1313147: a leak that
+    is new in between is still a finding."""
+    root, _, names = repo
+    base = _commit(root, LEGACY)
+    _git(root, "rm", "-q", *LEGACY)
+    _commit(root, {"ok.md": "ok\n"})
+    _git(root, "rm", "-q", "ok.md")
+    head = _commit(root, LEGACY)
+    assert _categories(root, base, head, names) == set()
+    leak = _commit(root, {"legacy.md": "now " + HOME + "\n"})
+    head = _commit(root, LEGACY)
+    assert _categories(root, base, head, names) == {
+        (f"commit {leak[:12]} legacy.md", PUBLIC_HOME_PATH)}
+
+
+def test_restoring_a_line_main_has_since_deleted_adds_nothing(repo):
+    """Forward guard: the line is in the commit the branch forked from, in
+    neither main's tip nor, once main is merged, the merge base."""
+    root, _, names = repo
+    fork = _commit(root, LEGACY)
+    _git(root, "checkout", "-q", "-b", "work")
+    _commit(root, {"legacy.md": "ok\n"})
+    _commit(root, LEGACY)
+    _git(root, "checkout", "-q", "main")
+    main = _commit(root, {"legacy.md": "ok\n"}, "delete it on main")
+    _git(root, "checkout", "-q", "work")
+    _git(root, "merge", "-q", "-m", "merge main", "main")
+    head = _git(root, "rev-parse", "HEAD")
+    assert _git(root, "merge-base", main, head) == main != fork
+    assert _categories(root, main, head, names) == set()
+
+
+def test_a_line_main_gained_after_the_fork_is_not_reported(repo):
+    """Forward guard: a commit picked from main, then dropped again."""
+    root, _, names = repo
+    main = _diverge(root)
+    _commit(root, {"legacy.md": HOME + "\n"})
+    _git(root, "rm", "-q", "legacy.md")
+    head = _commit(root, {"ok.md": "ok\n"})
+    assert _categories(root, main, head, names) == set()
+
+
+@pytest.mark.parametrize("in_file", [False, True])
+def test_the_hint_fits_where_the_finding_is(repo, tmp_path, capsys, in_file):
+    """Red on 1313147, whose one hint did not name the pull request text.
+    Rewriting history does not help when no commit holds the text."""
+    root, base, names = repo
+    head = _commit(root, {"a.md": (HOME if in_file else "ok") + "\n"})
+    title = tmp_path / "title.md"
+    title.write_text("see " + HOME + "\n", encoding="utf-8")
+    assert _gate(root, base, head, names, "--pr-title", str(title)) == 1
+    out = capsys.readouterr().out
+    assert "Edit the pull request title or description" in out
+    assert ("rewrite the branch's history" in out) == in_file
+
+
+def test_a_path_and_nul_bytes_a_later_commit_removes_are_reported(repo):
+    """Red on 1313147."""
+    root, base, names = repo
+    path = 'q" ' + FAKE_NAME + ".md"
+    first = _commit_tree(root, base, {path: "", "u.md": HOME.encode("utf-16"),
+                                      "fig.png": b"\x89PNG\x00\n"})
+    head = _commit_tree(root, base, {"ok.md": "ok\n"})
+    where = f"commit {first[:12]} "
+    assert _categories(root, base, head, names) == {
+        (where + path, PUBLIC_PRIVATE_NAME), (where + "u.md", BINARY_NOT_ALLOWED)}
+
+
+def test_a_root_commit_in_the_range_is_scanned(repo):
+    """Red on 1313147. Turning log.showRoot off must not hide it."""
+    root, base, names = repo
+    _git(root, "config", "log.showRoot", "false")
+    _git(root, "checkout", "-q", "--orphan", "other")
+    leak = _commit(root, {"l.md": HOME + "\n"})
+    _git(root, "rm", "-q", "l.md")
+    _commit(root, {"ok.md": "ok\n"})
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--allow-unrelated-histories", "-m", "join", "other")
+    head = _git(root, "rev-parse", "HEAD")
+    assert _categories(root, base, head, names) == {
+        (f"commit {leak[:12]} l.md", PUBLIC_HOME_PATH)}
+
+
+def test_a_nul_byte_cannot_hide_the_rest_of_a_commit_message(repo):
+    """Red on 1313147: git log prints a message only up to its NUL byte."""
+    root, base, names = repo
+    who = "Ctx Tester <tester@example.com> 1768435200 +0000"
+    raw = (f"tree {_git(root, 'rev-parse', 'HEAD^{tree}')}\nparent {base}\n"
+           f"author {who}\ncommitter {who}\n\nok\0 {HOME}\n")
+    head = subprocess.run(
+        ["git", "-C", str(root), "hash-object", "-t", "commit", "-w", "--literally",
+         "--stdin"], input=raw.encode(), capture_output=True, check=True,
+    ).stdout.decode().strip()
+    assert _categories(root, base, head, names) == {
+        (f"commit {head[:12]}", NUL_IN_COMMIT)}
+
+
+def _diverge(root: Path) -> str:
+    """main gains a leak after the branch "work" forked; returns main."""
+    _git(root, "checkout", "-q", "-b", "work")
+    _commit(root, {"work.md": "work\n"})
+    _git(root, "checkout", "-q", "main")
+    main = _commit(root, {"legacy.md": HOME + "\n", FAKE_NAME + ".md": "x\n"})
+    _git(root, "checkout", "-q", "work")
+    return main
+
+
+def test_merging_main_brings_nothing_into_scope(repo):
+    """Forward guard: content already on main is never rescanned, though a
+    merge commit differs from its first parent by all of it."""
+    root, _, names = repo
+    main = _diverge(root)
+    _git(root, "merge", "-q", "-m", "merge main", "main")
+    head = _git(root, "rev-parse", "HEAD")
+    findings, scope = run(str(root), main, head, names, name_key=TEST_KEY)
+    assert findings == []
+    assert (scope.added_lines, scope.commits) == (1, 2)
+
+
+def test_a_merge_that_only_takes_main_brings_nothing_into_scope(repo):
+    """Forward guard: this merge has the same tree as main, so git prints a
+    patch against one parent only, and that patch holds main's leak."""
+    root, base, names = repo
+    main = _commit(root, {"legacy.md": HOME + "\n"})
+    _git(root, "checkout", "-q", "-b", "work", base)
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    head = _git(root, "rev-parse", "HEAD")
+    assert _categories(root, main, head, names) == set()
+
+
+def test_a_line_only_the_merge_commit_adds_is_reported(repo):
+    """Red on 1313147: a leak typed while merging, then removed."""
+    root, _, names = repo
+    main = _diverge(root)
+    _git(root, "merge", "-q", "--no-commit", "main")
+    merge = _commit(root, {"work.md": "work\nsee " + HOME + "\n"}, "merge main")
+    assert len(_git(root, "rev-list", "--parents", "-1", merge).split()) == 3
+    head = _commit(root, {"work.md": "work\n"})
+    assert _categories(root, main, head, names) == {
+        (f"commit {merge[:12]} work.md", PUBLIC_HOME_PATH)}
 
 
 # ── failing closed ──

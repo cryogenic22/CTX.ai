@@ -61,7 +61,11 @@ contain:
 
 The `public-hygiene` check (`.github/workflows/public-hygiene.yml`, running
 `scripts/check_public_hygiene.py` from the base commit) scans only what a pull
-request adds and fails on these. It never echoes the matched text. It reads
+request adds and fails on these. It never echoes the matched text. It scans
+each commit as well as the final diff, because text that a later commit
+removes stays in published history: rewrite the branch (amend or rebase)
+instead of deleting the text in a follow-up commit. Lines `main` already
+holds are not reported when commits move or restore them. It reads
 every file as text whatever `.gitattributes` says, and fails on a file with
 NUL bytes (UTF-16 text included) unless its type is on the gate's binary
 allowlist (`.gif`, `.ico`, `.jpeg`, `.jpg`, `.pdf`, `.png`, `.webp`).
