@@ -51,7 +51,9 @@ _EDGE_PUNCT = " \t\r\n.,:;!?\"'`*_-—"
 # fence on a list item no longer hides the rest of a reply, and a user rule
 # naming one time window is banked. Stored text, and so identity, changes
 # for sentences that were cut and for heading markers, which lose their
-# hashes. Whole sentences extracted before keep their ids.
+# hashes. Whole sentences extracted before keep their ids. RESTATED-TURN and
+# SUPERSEDES-TURN are stored only when a session states a fact again after it
+# withdrew it, or declares an override on a turn other than the row's own.
 EXTRACTOR_VERSION = "tp/1.7"
 
 # rank = fold(events, policy); v0 is today's behavior — static

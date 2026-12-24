@@ -1081,12 +1081,37 @@ def test_a_withdrawn_decision_does_not_block_verify(
 def test_recorded_times_date_a_retraction_from_a_resumed_session(
         tmp_path, monkeypatch, capsys, pinned):
     """The session that withdraws was first checkpointed before the one that
-    decided. Clock times prove the order. With pinned dates only the order of
-    first checkpoints is known, so the decision counts as stated again."""
+    decided. The recorded message times prove the order. With pinned dates
+    this was open until the journal recorded them for every statement: that
+    case fails on the parent commit."""
     code = _verify_history(tmp_path, monkeypatch, [
         ("s1", "Decision: keep the notes."), ("s2", BOLD),
         ("s1", _withdraw(BOLD))], pinned)
-    assert code == (1 if pinned else 0), capsys.readouterr().out
+    assert code == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("last,code", [("Thanks.", 0), (BOLD, 1)])
+def test_sessions_packed_long_after_they_ended_keep_their_order(
+        tmp_path, last, code):
+    """As ``backfill`` packs them. The first case is a regression pin; the
+    other fails on the parent commit, which clears a decision stated again."""
+    repo, _span = _repo(tmp_path)
+    out = repo / ".claude" / "ctx"
+    said = [("s0", BAN), ("s1", BOLD), ("s2", _withdraw(BOLD)), ("s1", last)]
+    held = {}
+    for day, (sid, line) in enumerate(said, 1):
+        held.setdefault(sid, []).append(json.dumps({
+            **_entry("assistant", [{"type": "text", "text": line}], sid),
+            "timestamp": f"2026-10-0{day}T10:00:00Z"}))
+    for sid, lines in held.items():
+        path = tmp_path / f"{sid}.jsonl"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        run_checkpoint(str(path), str(out), archive=True)
+    git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", ".claude"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "ledger"], cwd=repo, check=True)
+    assert main(["verify", "--range", "HEAD~1..HEAD", "--repo", str(repo),
+                 "--block", "CONSTRAINT_CONFLICT"]) == code
 
 
 @pytest.mark.parametrize("kill,committed", [
@@ -1175,28 +1200,30 @@ def test_a_later_turn_of_one_session_needs_no_journal(tmp_path):
     ([("s1", f"{_withdraw(BOLD)}\n\n{BOLD}")], 0),
     # Two messages: the later one counts.
     ([("s1", BOLD), ("s2", _withdraw(BOLD)), ("s2", BOLD)], 1),
+    ([("s1", BOLD), ("s1", _withdraw(BOLD)), ("s1", BOLD)], 1),
     # A later session states it again.
     ([("s1", BOLD), ("s2", f"{_withdraw(BOLD)}\n\n{BOLD}"), ("s3", BOLD)], 1),
-    # One session keeps the turn of the first marked line.
-    ([("s1", BOLD), ("s1", _withdraw(BOLD)), ("s1", BOLD)], 0),
 ])
 def test_a_retraction_beside_the_decision_counts_as_later(
         tmp_path, monkeypatch, capsys, history, code, pinned):
     """The rules in docs/verify-ci.md. The cases that exit 0 are regression
-    pins. Those that exit 1 fail on 3ca1055."""
+    pins. Those that exit 1 fail on 3ca1055. The one in a single session was
+    pinned as cleared until the row recorded when it was stated again: it
+    fails on the parent commit, and the check is now stricter there."""
     assert _verify_history(tmp_path, monkeypatch, history, pinned) == code
     found = [f["code"] for f in json.loads(capsys.readouterr().out)["findings"]]
     assert found.count("CONSTRAINT_CONFLICT") == code
 
 
-def test_a_marker_said_later_in_an_older_session_does_not_reopen(
+def test_a_marker_said_later_in_an_older_session_reopens(
         tmp_path, monkeypatch, capsys):
-    """Regression pin for a documented limit: sessions are ordered by their
-    first checkpoint, not by when a line was said."""
+    """This pinned a documented limit as exit 0: sessions were ordered by their
+    first checkpoint only. The journal now records when the line was said, so
+    the limit is gone and the check is stricter. Fails on the parent commit."""
     code = _verify_history(tmp_path, monkeypatch, [
         ("s1", "Decision: keep the notes."), ("s2", _withdraw(BOLD)),
         ("s1", BOLD)], True)
-    assert code == 0, capsys.readouterr().out
+    assert code == 1, capsys.readouterr().out
 
 
 @pytest.mark.parametrize("line", [

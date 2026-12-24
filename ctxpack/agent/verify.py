@@ -37,13 +37,14 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..core.model import KeyValue
 from ..core.parser import parse
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
-from .conflict_lint import _ROLE_TURN_RE, lint_decisions, retired_ids
+from .conflict_lint import lint_decisions
 from .decided_removal import decided_removals
 from .diff_text import added_by_path
 from .journal_integrity import (
@@ -51,8 +52,8 @@ from .journal_integrity import (
     recover_pending, settle_views, verify_journal_integrity,
 )
 from .ledger import (
-    _kind_of, _sections, _turn_of, committed_events, committed_paths, journal_session_order,
-    is_unreadable, read_ledger_text, session_ctx_name, stem_on_disk, uncommitted_rows,
+    _kind_of, _sections, _turn_of, committed_events, committed_paths, is_unreadable,
+    read_ledger_text, session_ctx_name, uncommitted_rows,
 )
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
 from .milestone import compile_milestone, milestone_shas, unfenced
@@ -67,7 +68,7 @@ from .contract import (
     parse_contract,
 )
 from .filelock import SIDECAR_SUFFIX
-from .live_set import is_unmarked, live_set_from_records
+from .live_set import event_records, is_unmarked, ledger_live_set, said_at
 from .marker_bind import normalize_path, paths_match
 from .session_reader import _kv, ledger_facts
 from .transcript_parser import decision_marker
@@ -267,7 +268,7 @@ class _Fact:
     successor_text: str
     paths: str = ""
     unmarked: bool = False
-    # Retracted, and every marked copy is shown to come before that.
+    # Retracted, and no marked copy is left standing (docs/verify-ci.md).
     withdrawn: bool = False
 
 
@@ -1422,7 +1423,8 @@ def _session_files(ledger: Path) -> list[tuple[str, Path]]:
 
 
 def _load_facts(ledger: Path) -> list[_Fact]:
-    """Ledger facts, classified with the same live set the brief uses.
+    """Ledger facts, classified with the same live set the brief uses, so a
+    withdrawal applies here exactly when it does there.
 
     ``events.jsonl`` supersession and retraction rows are folded in as
     well, so a declared override counts whether it was written on the
@@ -1432,8 +1434,9 @@ def _load_facts(ledger: Path) -> list[_Fact]:
         return []
     pending: list[tuple[str, str, tuple[str, ...], str, str, str]] = []
     records: list[dict[str, Any]] = []
-    marked: list[tuple[str, str, int]] = []
-    retractions: list[tuple[str, str, int]] = []
+    # Every marked copy counts, not only a live one: retiring a quote must
+    # not make it look marked.
+    marked_ids: set[str] = set()
     for session, path in _session_files(ledger):
         try:
             doc = parse(read_ledger_text(os.fspath(path)), level=2,
@@ -1442,11 +1445,14 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             raise VerifyError(f"cannot parse ledger file {path.name}") from exc
         for section in _sections(doc):
             if _kind_of(section) == "RETRACT":
-                # A retraction made twice in a session is one row that
-                # lists both turns.
-                turns = map(int, _ROLE_TURN_RE.findall(_kv(section, "SOURCE-ROLES")))
-                retractions.append((_kv(section, "RETRACTS-FACT-ID").lower(), session,
-                                    max([_turn_of(section), *turns])))
+                records.append({
+                    "kind": "RETRACT",
+                    "session": session,
+                    "turn": _turn_of(section),
+                    "retracts": _kv(section, "RETRACTS-FACT-ID").lower(),
+                    "retract_reason": _kv(section, "REASON"),
+                    **said_at(partial(_kv, section)),
+                })
         for row in ledger_facts(doc):
             section = row["section"]
             text_list: list[str] = [str(row["text"])]
@@ -1461,7 +1467,7 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             pending.append((fact_id, kind, tuple(text_list), path.name, status,
                             _kv(section, "PATHS")))
             if not is_unmarked(kind, _kv(section, "BASIS"), str(row["text"])):
-                marked.append((fact_id.lower(), session, turn))
+                marked_ids.add(fact_id.lower())
             records.append({
                 "fact_id": fact_id.lower(),
                 "kind": kind,
@@ -1476,26 +1482,13 @@ def _load_facts(ledger: Path) -> list[_Fact]:
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
                 "scope": _kv(section, "SCOPE"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
+                **said_at(partial(_kv, section)),
             })
-    events = _event_records(ledger)
-    records.extend(events)
-    stems = committed_paths(os.fspath(ledger))
-    retractions.extend(
-        (row["retracts"], stem_on_disk(os.fspath(ledger), row["session"], stems), row["turn"])
-        for row in events if row.get("retracts"))
-    live = live_set_from_records(records)
-    superseded_ids = {item.old_id for item in live.replacements}
-    for row in records:
-        base = str(row.get("supersedes") or "")
-        head = str(row.get("fact_id") or "")
-        if base and head and base != head:
-            superseded_ids.add(base.lower())
+    _event_records(ledger)  # An events.jsonl that cannot be read is an error.
+    live = ledger_live_set(os.fspath(ledger), records)
+    superseded_ids = live.superseded
     retracted_ids = {fact_id for fact_id, _reason in live.retracted}
     stale_ids = {item.fact_id for item in live.stale}
-    # Every copy counts, not only a live one: retiring a quote must not make
-    # it look marked.
-    marked_ids = {fact_id for fact_id, _session, _turn in marked}
-    withdrawn_ids = _withdrawn_ids(ledger, retractions, marked)
     text_by_id: dict[str, str] = {}
     for fact_id, _kind, text_values, _source, _status, _paths in pending:
         if fact_id:
@@ -1524,42 +1517,10 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             paths=path_globs,
             unmarked=(bool(fid) and kind in ("CONSTRAINT", "DECISION")
                       and fid not in marked_ids),
-            withdrawn=fid in withdrawn_ids,
+            withdrawn=fid in retracted_ids,
         ))
     facts.sort(key=lambda fact: (fact.source, fact.fact_id, fact.kind, fact.texts))
     return facts
-
-
-def _withdrawn_ids(
-    ledger: Path,
-    retractions: Sequence[tuple[str, str, int]],
-    marked: Sequence[tuple[str, str, int]],
-) -> set[str]:
-    """Retracted ids that no marked copy is left standing for.
-
-    Rows are (fact id, session, turn). A retraction clears a marked copy that
-    it is shown to follow: a later turn of the same session, or a session
-    first checkpointed later, which works with pinned dates too. Recorded
-    clock times that prove the retraction came last also clear the id. In one
-    message the two have the same turn, and the retraction counts as later. A
-    copy whose order is otherwise not known stays open.
-    """
-    order = {stem: index for index, stem in enumerate(
-        journal_session_order(os.fspath(ledger)))} if retractions else {}
-
-    def follows(at: tuple[str, int], copy: tuple[str, int]) -> bool:
-        if at[0] == copy[0]:
-            return at[1] >= copy[1]
-        return (at[0] in order and copy[0] in order
-                and order[at[0]] > order[copy[0]])
-
-    made: dict[str, list[tuple[str, int]]] = {}
-    for fact_id, session, turn in retractions:
-        if fact_id:
-            made.setdefault(fact_id, []).append((session, turn))
-    standing = {fact_id for fact_id, session, turn in marked if fact_id in made
-                and not any(follows(at, (session, turn)) for at in made[fact_id])}
-    return (set(made) - standing) | retired_ids(os.fspath(ledger), standing)
 
 
 def _ledger_events(ledger: Path) -> list[dict[str, Any]]:
@@ -1583,35 +1544,7 @@ def _ledger_events(ledger: Path) -> list[dict[str, Any]]:
 
 
 def _event_records(ledger: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for row in _ledger_events(ledger):
-        detail = _detail_map(row.get("detail"))
-        event = row.get("event")
-        if event == "fact_superseded":
-            base = str(row.get("fact_id") or "").lower()
-            head = str(detail.get("by") or "").lower()
-            if base and head and base != head:
-                records.append({
-                    "fact_id": head,
-                    "kind": "DECISION",
-                    "text": "",
-                    "turn": row.get("turn") or 0,
-                    "session": str(row.get("session") or ""),
-                    "supersedes": base,
-                    "supersedes_reason": str(detail.get("reason") or ""),
-                })
-        elif event == "fact_retracted":
-            target = str(row.get("fact_id") or "").lower()
-            if target:
-                records.append({
-                    "fact_id": "",
-                    "kind": "",
-                    "retracts": target,
-                    "retract_reason": str(detail.get("reason") or ""),
-                    "session": str(row.get("session") or ""),
-                    "turn": row["turn"] if isinstance(row.get("turn"), int) else 0,
-                })
-    return records
+    return event_records(_ledger_events(ledger))
 
 
 def _detail_map(value: Any) -> dict[str, Any]:
