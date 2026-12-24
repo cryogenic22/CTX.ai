@@ -1099,7 +1099,8 @@ def handle_session_decisions(arguments: dict[str, Any]) -> str:
             return json.dumps({"error": {"code": "ledger_not_found",
                                          "message": str(e)}})
     return _with_session_doc(arguments, lambda doc, sid: session_decisions(
-        doc, sid, ledger_dir=arguments.get("ledger_dir") or ".claude/ctx"))
+        doc, sid, ledger_dir=arguments.get("ledger_dir") or ".claude/ctx",
+        current_only=not arguments.get("session")))
 
 
 def handle_session_why(arguments: dict[str, Any]) -> str:

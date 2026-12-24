@@ -1811,3 +1811,238 @@ def test_default_resume_lists_a_fact_that_another_session_restated(
     result = session_resume(str(out))
     assert result["session"] == "s1"
     assert [row["text"] for row in result["constraints"]] == [RULE]
+
+
+# ---------------------------------- a decision that another session withdrew
+
+
+def _decisions(out, capsys, *session):
+    """What ``session decisions`` gives, by the CLI and by MCP alike."""
+    from ctxpack.integrations.mcp_server import handle_session_decisions
+
+    assert main(["session", "decisions", "--ledger", str(out),
+                 *(("--session", *session) if session else ())]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown == json.loads(handle_session_decisions(
+        {"ledger_dir": str(out), **({"session": session[0]} if session else {})}))
+    assert {"session", "decisions", "constraints", "failed_approaches", "unmarked",
+            "counts", "changed_choices", "conflicts"} <= set(shown)
+    return shown
+
+
+def _withdrawn_elsewhere(tmp_path, monkeypatch, *after):
+    monkeypatch.chdir(tmp_path)  # The MCP tools log their use there.
+    return _bank(tmp_path, monkeypatch, [
+        ("s1", f"{RULE}\n\n{REDIS}\n\n{PORT}"),
+        ("s2", f"{_over(MEMCACHED, REDIS, 'faster')}\n\n{_retract(RULE, 'team grew')}"),
+        *after])
+
+
+BACK = ("s1", "Thanks, carrying on with the next item.")
+
+
+def test_session_decisions_agrees_with_resume_on_what_is_current(
+        tmp_path, monkeypatch, capsys):
+    """The older session was packed last, so both answer from it."""
+    out = _withdrawn_elsewhere(tmp_path, monkeypatch, BACK)
+    shown, resumed = _decisions(out, capsys), session_resume(str(out))
+    assert shown["session"] == resumed["session"] == "s1"
+    for key in ("decisions", "constraints"):
+        assert shown[key] == resumed[key]
+        assert shown["counts"][key] == resumed["counts"][key]
+    assert [row["text"] for row in shown["decisions"]] == [PORT]
+    assert shown["constraints"] == []
+    # What was left out is named, with the reason.
+    assert shown["changed_choices"] == [{
+        "old_id": _id(REDIS), "new_id": _id(MEMCACHED),
+        "was": REDIS.split(": ")[1], "now": MEMCACHED, "reason": "faster"}]
+    gone, = shown["retracted"]
+    assert (gone["fact_id"], gone["text"], gone["session"]) == (_id(RULE), RULE, "s2")
+    assert gone["reason"] == "team grew"
+
+
+@pytest.mark.parametrize("after", [(), (BACK,)])
+def test_a_named_session_marks_what_another_one_withdrew(
+        tmp_path, monkeypatch, capsys, after):
+    out = _withdrawn_elsewhere(tmp_path, monkeypatch, *after)
+    shown, resumed = _decisions(out, capsys, "s1"), session_resume(str(out), "s1")
+    for rows in (shown, resumed):
+        redis, port = rows["decisions"]
+        rule, = rows["constraints"]
+        assert (redis["text"], port["text"], rule["text"]) == (REDIS, PORT, RULE)
+        by, = redis["superseded_by"]
+        assert (by["fact_id"], by["reason"], by["session"]) == (
+            _id(MEMCACHED), "faster", "s2")
+        assert (rule["retracted"]["reason"], rule["retracted"]["session"]) == (
+            "team grew", "s2")
+        assert set(port) == {"turn", "text", "section", "fact_id"}
+    assert "retracted" not in shown  # Nothing was left out.
+    # The stored gist is older than the withdrawal, so the answer opens with it.
+    first = resumed["gist"].split("# Session memory")[0]
+    assert first.startswith("## No longer current")
+    assert f"- {REDIS} [superseded by `{_id(MEMCACHED)}` (faster)]" in first
+    assert f"- {RULE} [retracted (team grew)]" in first and PORT not in first
+
+
+def test_a_session_that_nobody_overruled_reads_as_before(
+        tmp_path, monkeypatch, capsys):
+    """Regression pin: no new key, no mark, and the stored gist as it is. The
+    changes of other sessions are not reported here."""
+    out = _withdrawn_elsewhere(tmp_path, monkeypatch, ("s3", QUEUE))
+    for shown in (_decisions(out, capsys), _decisions(out, capsys, "s3")):
+        assert [row["text"] for row in shown["decisions"]] == [QUEUE]
+        assert shown["changed_choices"] == [] == shown["conflicts"]
+        assert not {"retracted", "note"} & set(shown)
+    resumed = session_resume(str(out), "s3")
+    assert "note" not in resumed
+    assert resumed["gist"] == (out / "session-s3-gist.md").read_text(
+        encoding="utf-8").strip()
+
+
+def test_session_decisions_shows_a_fork_only_where_the_session_is_part_of_it(
+        tmp_path, monkeypatch, capsys):
+    """Two other sessions each replaced a choice of the first one."""
+    out = _bank(tmp_path, monkeypatch, [*FORK, ("s4", PORT), BACK])
+    for shown in (_decisions(out, capsys), _decisions(out, capsys, "s1")):
+        fork, = shown["conflicts"]
+        assert fork["roots"] == [_id(REDIS)]
+        assert {head["text"] for head in fork["heads"]} == {MEMCACHED, VALKEY}
+    assert _decisions(out, capsys, "s4")["conflicts"] == []
+
+
+def test_session_decisions_says_what_a_retraction_in_the_session_took(
+        tmp_path, monkeypatch, capsys):
+    out = _bank(tmp_path, monkeypatch, [("s1", PORT), ("s1", _retract(PORT))])
+    for shown in (_decisions(out, capsys), _decisions(out, capsys, "s1")):
+        assert shown["decisions"] == []
+        assert [row["fact_id"] for row in shown["retracted"]] == [_id(PORT)]
+
+
+def test_a_named_session_lists_a_fact_that_another_one_restated(
+        tmp_path, monkeypatch, capsys):
+    """This session withdrew it, but a later one brought it back."""
+    out = _bank(tmp_path, monkeypatch, [
+        ("s1", RULE), ("s1", _retract(RULE)), ("s2", RULE)])
+    shown = _decisions(out, capsys, "s1")
+    assert [row["text"] for row in shown["constraints"]] == [RULE]
+    assert "retracted" not in shown and "retracted" not in shown["constraints"][0]
+
+
+def test_session_decisions_says_when_an_order_is_not_proven(
+        tmp_path, monkeypatch, capsys):
+    out = _bank(tmp_path, monkeypatch, [
+        ("s1", PORT), ("s2", RULE, False), ("s2", "Thanks."),
+        ("s1", _retract(RULE))])
+    _forget_times(out)
+    shown = _decisions(out, capsys, "s2")
+    assert [row["text"] for row in shown["constraints"]] == [RULE]
+    assert shown["note"].count(UNPROVEN) == 1
+    assert session_resume(str(out), "s2")["note"] == shown["note"]
+
+
+def test_session_decisions_names_a_file_that_it_could_not_read(
+        tmp_path, monkeypatch, capsys):
+    out = _withdrawn_elsewhere(tmp_path, monkeypatch, BACK)
+    (out / "session-s2.ctx").write_bytes(b"\xff\xfe")
+    assert "session-s2.ctx" in _decisions(out, capsys)["note"]
+
+
+def test_a_milestone_that_is_done_stays_out_with_the_ledger_given(
+        tmp_path, monkeypatch):
+    """Forward guard: the rule of the whole ledger must not bring it back."""
+    only = "Decision: pin the parser (milestone 4 only)."
+    out = _bank(tmp_path, monkeypatch, [("s1", f"{only}\n\n{PORT}")])
+    rows = session_decisions(*load_session(str(out)), ledger_dir=str(out),
+                             done_milestones=("m4",))["decisions"]
+    assert [row["text"] for row in rows] == [PORT]
+
+
+DRAGONFLY = "Decision: use Dragonfly for the cache layer."
+KEYDB = "Decision: use KeyDB for the cache layer."
+CHAIN = [("s1", REDIS), ("s2", _over(MEMCACHED, REDIS, "faster"))]
+
+
+def test_changed_choices_follow_a_chain_through_other_sessions(
+        tmp_path, monkeypatch, capsys):
+    out = _bank(tmp_path, monkeypatch, [
+        *CHAIN, ("s3", _over(VALKEY, MEMCACHED, "licence")),
+        ("s4", _over(KEYDB, VALKEY, "threads")), BACK])
+    for shown in (_decisions(out, capsys), _decisions(out, capsys, "s1")):
+        first, second, third = sorted(
+            shown["changed_choices"],
+            key=lambda row: [MEMCACHED, VALKEY, KEYDB].index(row["now"]))
+        by, = first["superseded_by"]
+        assert (by["fact_id"], by["reason"], by["session"]) == (
+            _id(VALKEY), "licence", "s3")
+        assert second["old_id"] == _id(MEMCACHED)
+        assert second["superseded_by"][0]["fact_id"] == _id(KEYDB)
+        assert third["old_id"] == _id(VALKEY)
+        assert set(third) == {"old_id", "new_id", "was", "now", "reason"}
+    # The named session keeps the row, which says where the chain ends.
+    row, = shown["decisions"]
+    assert row["superseded_by"][0]["fact_id"] == _id(MEMCACHED)
+    assert row["leads_to"] == [{"fact_id": _id(KEYDB), "text": KEYDB}]
+    resumed = session_resume(str(out), "s1")
+    assert resumed["decisions"] == shown["decisions"]
+    assert (f"- {REDIS} [superseded by `{_id(MEMCACHED)}` (faster); "
+            f"now `{_id(KEYDB)}` ({KEYDB})]") in resumed["gist"]
+
+
+def test_changed_choices_say_that_the_new_choice_was_retracted_elsewhere(
+        tmp_path, monkeypatch, capsys):
+    out = _bank(tmp_path, monkeypatch, [
+        *CHAIN, ("s3", _retract(MEMCACHED, "no cache at all")), BACK])
+    for shown in (_decisions(out, capsys), _decisions(out, capsys, "s1")):
+        change, = shown["changed_choices"]
+        assert change["now"] == MEMCACHED
+        assert (change["retracted"]["reason"], change["retracted"]["session"]) == (
+            "no cache at all", "s3")
+    end, = shown["decisions"][0]["leads_to"]
+    assert end["fact_id"] == _id(MEMCACHED) and "retracted" in end
+    assert (f"then `{_id(MEMCACHED)}` retracted (no cache at all)]"
+            in session_resume(str(out), "s1")["gist"])
+
+
+def test_a_chain_goes_on_past_sessions_whose_files_are_gone(
+        tmp_path, monkeypatch, capsys):
+    """Only the journal still names the later choices."""
+    out = _bank(tmp_path, monkeypatch, [
+        *CHAIN, ("s3", _over(VALKEY, MEMCACHED, "licence")), BACK])
+    for sid in ("s2", "s3"):
+        (out / f"session-{sid}.ctx").unlink()
+    change, = _decisions(out, capsys)["changed_choices"]
+    assert change["new_id"] == _id(MEMCACHED)
+    assert change["superseded_by"][0]["fact_id"] == _id(VALKEY)
+
+
+DEEP = [*CHAIN, ("s3", _over(VALKEY, MEMCACHED)), ("s4", _over(DRAGONFLY, VALKEY)),
+        ("s5", _over(KEYDB, VALKEY))]
+
+
+@pytest.mark.parametrize("history,held,lost", [
+    (CHAIN, REDIS, ()),
+    ([*CHAIN, ("s3", _retract(REDIS))], REDIS, ()),
+    ([*CHAIN, ("s3", _over(VALKEY, REDIS))], REDIS, ()),
+    ([*CHAIN, ("s3", _over(VALKEY, REDIS))], REDIS, ("s2", "s3")),
+    ([*CHAIN, ("s3", _over(VALKEY, REDIS)), ("s4", _retract(VALKEY))], REDIS, ()),
+    (DEEP, REDIS, ()), (DEEP, MEMCACHED, ()), (DEEP, VALKEY, ()),
+    (DEEP, VALKEY, ("s4", "s5")),
+])
+def test_every_row_that_session_decisions_leaves_out_is_named(
+        tmp_path, monkeypatch, capsys, history, held, lost):
+    """``lost`` are sessions whose file is gone: the journal has their ids."""
+    holder = next(sid for sid, said in history if said.startswith(held))
+    out = _bank(tmp_path, monkeypatch, [*history, (holder, BACK[1])])
+    for sid in lost:
+        (out / f"session-{sid}.ctx").unlink()
+    shown = _decisions(out, capsys)
+    assert shown["session"] == holder and shown["decisions"] == []
+    named = {row["old_id"] for row in shown["changed_choices"]}
+    named |= {row["fact_id"] for row in shown.get("retracted", ())}
+    named |= {fid for fork in shown["conflicts"] for fid in fork["facts"]}
+    assert _id(held) in named
+    if history is DEEP:
+        fork, = shown["conflicts"]
+        assert fork["roots"] == [_id(REDIS)] and shown["changed_choices"] == []
+        assert {row["fact_id"] for row in fork["heads"]} == {
+            _id(DRAGONFLY), _id(KEYDB)}

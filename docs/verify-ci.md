@@ -695,19 +695,34 @@ saves an old session again, a 1.4.0 brief can list a replaced or retracted
 decision or constraint as current. Upgrade everyone who shares a committed
 ledger, and the CI pin, together.
 
-The same rule decides whether a `Supersedes:` line applies, and every reader of
-the ledger uses it: the brief, both gists, `session resume`, `session why`,
-`session recall` and `ctxpack verify`. The conflict lint is stricter: it needs
+The same rule decides whether a `Supersedes:` line applies, and every reader
+that says what is current uses it: the brief, both gists, `session resume`,
+`session decisions`, `session why`, `session recall` and `ctxpack verify`.
+`session timeline` and `session literals` list what a session said, not what is
+current. The conflict lint is stricter: it needs
 every session that holds the fact to end before the withdrawal, so a row can
 stay open against a constraint that the brief no longer lists. Where no order
 is proven, the fact stays current. The brief says so under "Supersession
-unresolved", with the old ids that could not be followed, and `session why` and
-`session recall` beside the fact. When two facts replaced each other and no
+unresolved", with the old ids that could not be followed. `session why`,
+`session recall` and `session decisions` say so for each fact that they show and
+that the line may mean, as does `session resume --session`. An old id for which
+no fact is known is named by the brief, and by `session why` when asked for that
+id. When two facts replaced each other and no
 order is proven, both stay current. The brief lists recent sessions first by
 their last checkpoint; that order plays no part here.
 
-`session why` and `session recall` name the session files and rows that they
-could not read. `ctxpack verify` refuses a session file it cannot parse, and an
+`session resume` and `session decisions` without `--session` leave out a fact of
+the latest session that another session withdrew. With `--session` they show what
+that session holds, so the fact stays, with `superseded_by` or `retracted` and
+the reason, and `session resume` says the same above the stored gist. A fact that
+`session decisions` leaves out is named in `changed_choices`, in `retracted`, or in
+the `facts` of an entry in `conflicts`. `changed_choices` follows a choice through
+later sessions: an entry whose new choice is not current either has
+`superseded_by` or `retracted` too. Where a chain goes on, `leads_to` gives the
+facts at its end.
+
+`session why`, `session recall`, `session decisions` and `session resume
+--session` name the session files and rows that they could not read. `ctxpack verify` refuses a session file it cannot parse, and an
 `events.jsonl` with bytes that are not UTF-8 or a value too large for the JSON
 reader.
 
