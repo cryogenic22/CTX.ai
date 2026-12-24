@@ -58,6 +58,11 @@ def normalize_newlines(text: str) -> str:
     return (text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def chars_to_budget_tokens(chars: int) -> int:
+    """The ``tokens`` figure for a normalised length (:func:`count_budget`)."""
+    return max(1, (chars + 3) // 4) if chars else 0
+
+
 def count_budget(text: str, unit: str = "chars") -> int:
     """Count ``text`` for a briefing budget. No tokenizer, no network.
 
@@ -70,8 +75,6 @@ def count_budget(text: str, unit: str = "chars") -> int:
     if unit == "chars":
         return len(normalized)
     if unit == "tokens":
-        if not normalized:
-            return 0
-        return max(1, (len(normalized) + 3) // 4)
+        return chars_to_budget_tokens(len(normalized))
     raise ValueError(
         f"unknown budget unit {unit!r}; expected 'chars' or 'tokens'")
