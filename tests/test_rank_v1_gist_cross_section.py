@@ -5,6 +5,9 @@ Dogfood evidence (KP_SDLC ca35891c): section-ordered trimming evicted
 fold, a junk inferred decision (2.4 × 0.5 = 1.2) ranks below a git_sha
 literal (1.8) — budget pressure must evict the junk first, wherever it
 sits in the layout.
+
+Unmarked decisions are no longer rendered at all, so the low-rank row here
+is a marked self-assessment (``Verdict:``, 2.4 × 0.7 = 1.68).
 """
 
 import json
@@ -20,11 +23,11 @@ def _entry(etype, content, ts="2026-07-05T09:00:00Z"):
             "message": {"role": etype, "content": content}}
 
 
-def test_junk_decision_evicts_before_identifier(tmp_path, monkeypatch):
+def test_low_rank_decision_evicts_before_identifier(tmp_path, monkeypatch):
     entries = [_entry("assistant", [{"type": "text", "text":
         "Decision: gate merges on the adversarial review because "
         "self-report cannot be trusted.\n"
-        "We chose sqlite for the scratch queue.\n"
+        "Verdict: sqlite is enough for the scratch queue.\n"
         "Landed as commit `deadbeef1234`."}])]
     path = tmp_path / "s.jsonl"
     path.write_text("\n".join(json.dumps(e) for e in entries),
@@ -51,4 +54,4 @@ def test_junk_decision_evicts_before_identifier(tmp_path, monkeypatch):
     trimmed = cp.build_gist(parsed, ranks=ranks)
     assert "deadbeef1234" in trimmed          # identifier survives
     assert "gate merges" in trimmed           # marker decision survives
-    assert "sqlite" not in trimmed            # inferred junk goes first
+    assert "sqlite" not in trimmed            # lowest rank goes first

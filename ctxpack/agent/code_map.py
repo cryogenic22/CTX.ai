@@ -41,7 +41,7 @@ def section_allowance(budget: int, share: float) -> int:
     return (budget * parts) // _MILLION
 
 
-def attach_code_map(
+def fit_code_map(
     text: str,
     ledger_dir: str,
     rows: Sequence[FileRow],
@@ -50,24 +50,27 @@ def attach_code_map(
     unit: str,
     share: float,
 ) -> str:
-    """Append a map that fits in ``share`` of ``budget`` and in the room left."""
+    """A map that fits in ``share`` of ``budget`` and in the room ``text`` left.
+
+    The caller places it with :func:`insert_map`. Empty when none fits.
+    """
     if budget <= 0 or share <= 0 or not rows:
-        return text
+        return ""
     files = collect_files(ledger_dir, rows)
     if not files:
-        return text
+        return ""
     cap = section_allowance(budget, share)
     room = budget - count_budget(text, unit)
     limit = min(cap, max(0, room))
     while limit > 0:
         block = fit_map(files, limit, unit)
         if not block:
-            return text
+            return ""
         merged = insert_map(text, block)
         if _fits(block, merged, budget, cap, unit):
-            return merged
+            return block
         limit -= _overflow(block, merged, budget, cap, unit)
-    return text
+    return ""
 
 
 def collect_files(

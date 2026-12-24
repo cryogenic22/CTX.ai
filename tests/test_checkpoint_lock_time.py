@@ -31,11 +31,34 @@ from ctxpack.core import tokens
 from ctxpack.core.packer.ir import IRCorpus, IREntity, IRField, IRSource
 
 NO_LIMIT = 10 ** 9
+RANKS = [-1.5, 0.0, 0.5, 1.0, 1.8, 2.4]
 DAY = "2026-12-05"
 
 
-# The trimming loops of ea7bad3, kept as the oracle. ``header`` is what
-# build_gist and build_project_gist put before the first section.
+# The trimming loops of ea7bad3, kept as the oracle, with the rule that came
+# after them: an unmarked row goes before every binding row. The loop asks for
+# the lowest binding rank among the rows still there each time it drops one.
+# ``header`` is what build_gist and build_project_gist put before the first
+# section.
+
+BINDING = ("CONSTRAINT", "DECISION")
+UNMARKED_HEADING = f"\n## {cp.UNMARKED_TITLE}\n"
+
+
+def _old_evict_key(row_rank, unmarked, binding):
+    if not unmarked:
+        return row_rank, 1
+    return min([row_rank, *binding]), 0
+
+
+def _old_of_kind(ents, unmarked_ids, prefix):
+    unmarked = [e for e in ents
+                if cp._field_value(e, "FACT-ID").lower() in unmarked_ids]
+    if prefix == "UNMARKED":
+        return [e for e in unmarked if e.name.startswith("CONSTRAINT")]
+    names = {e.name for e in unmarked}
+    return [e for e in ents if e.name.startswith(prefix) and e.name not in names]
+
 
 def _old_tail(lines, budget):
     lines = list(lines)
@@ -46,11 +69,11 @@ def _old_tail(lines, budget):
     return text
 
 
-def _old_session(header, ents, ranks, budget):
+def _old_session(header, ents, unmarked_ids, ranks, budget):
     if not ranks:
         lines = list(header)
         for prefix, title, primary_key in cp._GIST_KINDS:
-            matched = [e for e in ents if e.name.startswith(prefix)]
+            matched = _old_of_kind(ents, unmarked_ids, prefix)
             if not matched:
                 continue
             matched.sort(key=lambda e: e.sources[0].turn if e.sources else 0)
@@ -67,7 +90,7 @@ def _old_session(header, ents, ranks, budget):
 
     sections = []
     for prefix, title, primary_key in cp._GIST_KINDS:
-        matched = [e for e in ents if e.name.startswith(prefix)]
+        matched = _old_of_kind(ents, unmarked_ids, prefix)
         if not matched:
             continue
         matched.sort(key=lambda e: e.sources[0].turn if e.sources else 0)
@@ -99,13 +122,17 @@ def _old_session(header, ents, ranks, budget):
 
     text, lines = _render()
     while cp._count_bpe(text) > budget and len(lines) > 4:
-        candidates = [(e, matched) for _, _, _, matched, _ in sections
+        candidates = [(e, matched, prefix)
+                      for prefix, _, _, matched, _ in sections
                       for e in matched]
         if not candidates:
             break
-        victim, owner = min(
+        binding = [cp._entity_rank(e, ranks) for e, _, prefix in candidates
+                   if prefix in BINDING]
+        victim, owner, _ = min(
             candidates,
-            key=lambda pair: (cp._entity_rank(pair[0], ranks),
+            key=lambda pair: (_old_evict_key(cp._entity_rank(pair[0], ranks),
+                                             pair[2] == "UNMARKED", binding),
                               pair[0].sources[0].turn
                               if pair[0].sources else 0,
                               pair[0].name))
@@ -138,8 +165,13 @@ def _old_project(header, rows, ranks, budget):
                       for row in rows[kind]]
         if not candidates:
             break
+        binding = [row[3] for row, kind in candidates if kind in BINDING]
         victim, kind = min(candidates,
-                           key=lambda pair: (pair[0][3], pair[0][1],
+                           key=lambda pair: (_old_evict_key(
+                                                 pair[0][3],
+                                                 pair[1] == "UNMARKED",
+                                                 binding),
+                                             pair[0][1],
                                              pair[0][0], pair[0][2]))
         rows[kind].remove(victim)
         text_out, lines = _render()
@@ -166,9 +198,12 @@ def _budgets(rng, full):
 
 
 def _parsed(rng):
-    """A generated session: ties, clones, stray CRs, more than 40 ids."""
+    """A generated session: ties, clones, stray CRs, more than 40 ids, and
+    marked and unmarked rows with equal, zero and negative ranks."""
     ents, fids = [], []
-    kinds = rng.sample(cp._GIST_KINDS, rng.randint(0, len(cp._GIST_KINDS)))
+    # No entity has the kind UNMARKED: the basis and the text decide.
+    kinds = [kind for kind in cp._GIST_KINDS if kind[0] != "UNMARKED"]
+    kinds = rng.sample(kinds, rng.randint(0, len(kinds)))
     for prefix, _title, key in kinds:
         many = rng.choice([1, 2, 5, 12]) if prefix != "LITERAL" else (
             rng.choice([1, 39, 40, 41, 60]))
@@ -181,6 +216,10 @@ def _parsed(rng):
             if rng.random() < 0.8:
                 fields.append(IRField(key="FACT-ID", value=fid))
                 fids.append(fid)
+            if prefix in BINDING:
+                basis = rng.choice(["", "marker_stated", "user_imperative", "inferred"])
+                if basis:
+                    fields.append(IRField(key="BASIS", value=basis))
             if prefix == "DECISION" and fids and rng.random() < 0.3:
                 # Its text goes into the header, here with a CR at the end.
                 fields[0].value = "Decision: use tray two.\r"
@@ -194,8 +233,7 @@ def _parsed(rng):
                 sources=sources if rng.random() < 0.9 else []))
             if rng.random() < 0.1:
                 ents.append(ents[-1])
-    ranks = {fid: rng.choice([0.5, 1.0, 1.8, 2.4]) for fid in fids
-             if rng.random() < 0.8}
+    ranks = {fid: rng.choice(RANKS) for fid in fids if rng.random() < 0.8}
     return (ParsedTranscript(corpus=IRCorpus(entities=ents),
                              session_id="printer", last_turn=6), ranks)
 
@@ -214,7 +252,7 @@ def _header(full, body):
 @pytest.mark.parametrize("ranked", [True, False])
 def test_session_gist_is_what_the_old_loop_gave(monkeypatch, tokenizer, ranked):
     """Regression pin: byte equality with the loop this change replaced."""
-    trimmed = 0
+    trimmed = some_unmarked_left = 0
     for seed in range(60):
         rng = random.Random(seed)
         parsed, ranks = _parsed(rng)
@@ -226,29 +264,35 @@ def test_session_gist_is_what_the_old_loop_gave(monkeypatch, tokenizer, ranked):
         def build():
             return cp.build_gist(parsed, ranks=ranks, conflicts=conflicts)
 
-        ents = cp._entities_for_gist(parsed.corpus.entities, cp._live_for_entities(
-            parsed.corpus.entities, session="printer")[1])
+        live, live_ids = cp._live_for_entities(
+            parsed.corpus.entities, session="printer")
+        ents, unmarked = (cp._entities_for_gist(parsed.corpus.entities, live_ids),
+                          live.unmarked_ids)
         full = _all_text(monkeypatch, "GIST_BPE_BUDGET", build)
-        header = _header(full, _old_session([], ents, ranks, NO_LIMIT))
+        header = _header(full, _old_session([], ents, unmarked, ranks, NO_LIMIT))
         for budget in _budgets(rng, full):
             monkeypatch.setattr(cp, "GIST_BPE_BUDGET", budget)
             got = build()
-            assert got == _old_session(header, ents, ranks, budget), (seed, budget)
+            want = _old_session(header, ents, unmarked, ranks, budget)
+            assert got == want, (seed, budget)
             trimmed += got != full
+            some_unmarked_left += got != full and UNMARKED_HEADING in got
     assert trimmed > 300
+    assert some_unmarked_left > 20
 
 
-def _transcript(path, *notes, session="printer"):
+def _transcript(path, *notes, session="printer", asked=()):
     path.write_text("".join(json.dumps({
-        "sessionId": session, "type": "assistant",
+        "sessionId": session, "type": role,
         "message": {"content": [{"type": "text", "text": note}]},
-    }) + "\n" for note in notes), encoding="utf-8")
+    }) + "\n" for role, said in (("user", asked), ("assistant", notes))
+        for note in said), encoding="utf-8")
     return str(path)
 
 
-def _ledger(root, rng, sessions=4, notes=8):
+def _ledger(root, rng, sessions=4, notes=8, unmarked=0):
     for s in range(sessions):
-        lines = []
+        lines, asked = [], [f"Never fold sheet {s}{i} in the tray." for i in range(unmarked)]
         for i in range(notes):
             word = " ".join(rng.choices(["tray", "paper", "caf\u00e9", "ink"], k=3))
             lines.append(rng.choice([
@@ -256,7 +300,7 @@ def _ledger(root, rng, sessions=4, notes=8):
                 f"Constraint: never print {word} {s}{i}.",
                 f"The {word} {s}{i} approach didn't work because it jams."]))
         cp.run_checkpoint(
-            _transcript(root / f"{s}.jsonl", *lines, session=f"printer{s}"),
+            _transcript(root / f"{s}.jsonl", *lines, session=f"printer{s}", asked=asked),
             str(root / "ctx"), as_of=DAY)
     return str(root / "ctx")
 
@@ -268,12 +312,12 @@ _ROW = re.compile(r"- (.*) \(s:(\S+)#turn(\d+), fact (\w+)\)")
 def test_project_gist_is_what_the_old_loop_gave(
         tmp_path, monkeypatch, tokenizer, ranked):
     """Regression pin: byte equality with the loop this change replaced."""
-    trimmed = 0
+    trimmed = some_unmarked_left = 0
     for seed in range(3):
         rng = random.Random(seed)
         root = tmp_path / str(seed)
         root.mkdir()
-        out = _ledger(root, rng)
+        out = _ledger(root, rng, unmarked=2)
         full = _all_text(monkeypatch, "PROJECT_GIST_BPE_BUDGET",
                          lambda: cp.build_project_gist(out))
         kind_of = {f"## {title}": kind for kind, title in cp._PROJECT_KINDS}
@@ -286,9 +330,10 @@ def test_project_gist_is_what_the_old_loop_gave(
                 text, sid, turn, fid = found.groups()
                 rows[kind].append((sid, int(turn), text, 0.0, fid))
         assert sum(map(len, rows.values())) >= 20
+        assert len(rows["UNMARKED"]) == 8
         header = _header(full, _old_project([], rows, None, NO_LIMIT))
         for _ in range(4):
-            ranks = {row[4]: rng.choice([0.5, 1.0, 1.8])
+            ranks = {row[4]: rng.choice(RANKS)
                      for found in rows.values() for row in found}
             scored = {k: [(*row[:3], ranks[row[4]], row[4]) for row in found]
                       for k, found in rows.items()}
@@ -300,7 +345,9 @@ def test_project_gist_is_what_the_old_loop_gave(
                     header, scored, ranks if ranked else None, budget)
                 assert got == want, (seed, budget)
                 trimmed += got != full
+                some_unmarked_left += got != full and UNMARKED_HEADING in got
     assert trimmed > 80
+    assert some_unmarked_left > 10
 
 
 @pytest.fixture

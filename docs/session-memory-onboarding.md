@@ -141,6 +141,32 @@ hook) and **refreshes an older CLAUDE.md conventions block in place**
 `resume`/`literals`/`checkpoint`). Improvements *inside* existing hooks
 and MCP tools arrive with the package upgrade automatically.
 
+### Marked and unmarked rows
+
+Only a line that leads with a marker (bullet, list number, heading and bold
+forms included) is shown as a decision or a constraint, in the gists, the
+brief, `session decisions` and `session resume`. The markers are `Decision:`,
+or its aliases `Verdict:`, `Conclusion:` and `Confirmed:`, and `Constraint:`,
+or its alias `Invariant:`. The parser also banks some unmarked sentences: user
+sentences with words such as "never", and assistant sentences with a decision
+verb. They stay in the ledger with their basis, and `session why` and
+`session recall` find them. When the same text is also stated with a marker,
+in any session, it is binding. Within one session the row then takes the
+marked line's basis and turn.
+
+The user sentences are shown under "Unmarked, not binding", which gives way to
+every binding row under budget. The assistant ones are only counted. In the
+brief and `step-brief`, everything else is fitted first, as if no unmarked row
+existed. The unmarked rows and their count line use only the space left over,
+so a full brief can leave out the line: its absence does not mean that there
+are none. `ctxpack session decisions --unmarked` lists both kinds from every
+session, unless `--session` is given. `ctxpack verify` never raises
+`CONSTRAINT_CONFLICT` against an unmarked row, and an unmarked decision to
+delete a file does not excuse other rows that name the file.
+
+Known limit: a rule that a user only quoted, as in `> Constraint: ...`, still
+counts as marked.
+
 ### Multi-day memory
 
 Checkpoint still writes `latest-gist.md` and `project-gist.md` as ledger
@@ -169,7 +195,8 @@ or a withdrawal. It does not restate the old fact as the current decision.
   under that decision when they fit.
 - **Constraints live in user messages.** When you (the human) type "do
   not touch the auth service", that's extracted verbatim as a CONSTRAINT
-  — negations are never compressed away (CI-gated).
+  — negations are never compressed away (CI-gated). It is binding only when
+  the line starts with a marker such as `Constraint:`.
 - **Resume with the ledger, not your memory.** New session? The SessionStart
   hook injects `ctxpack brief` (default 12000 characters; Claude Code's hook
   stops at 9000, below its 10,000-character limit, and its last line points
@@ -393,8 +420,10 @@ ctxpack step-brief --ledger .claude/ctx --step M3 --paths src/a/example.py --don
 ```
 
 The output quotes matching live facts whole. Use `--format json` for the
-same text and its record IDs. Pass those IDs back with `--seen` to skip
-facts already delivered. The default budget is 2000 characters, including
+same text, its record IDs, and `unmarked`, the number of rows for the step
+that no marker line stated. Pass those IDs back with `--seen` to skip
+facts the caller already has. When they cover every row for the step, the text is
+empty and `unmarked` still counts the decisions that have no row. The default budget is 2000 characters, including
 the envelope. Override it with `--budget` or the project's `[step]` table.
 Map exact labels from captured context in `[step.labels]`, for example
 `"Pinned note" = ["M7", "src/a/**"]`. Prefix a root filename with `./`

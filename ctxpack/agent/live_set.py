@@ -30,6 +30,10 @@ stripped, and ``m`` plus digits (``m4``) collapses to the digits. A
 fact with no explicit scope is never stale. An empty
 ``done_milestones`` drops nothing, so ledgers that never declared a
 supersession or a done milestone render as they do today.
+
+A live DECISION or CONSTRAINT is *unmarked* when the parser took it from
+ordinary prose and not from a marker line (see :func:`is_unmarked`). It
+stays live and recallable, but callers must not render it as binding.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
+from ..core.factid import FactBasis
 from ..core.supersession_dag import (
     Conflict,
     SupersessionEdge,
@@ -83,6 +88,7 @@ class FactView:
     scope: str = ""
     linked_fact_id: str = ""
     paths: str = ""
+    unmarked: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,6 +126,51 @@ class LiveSet:
     @property
     def live_ids(self) -> frozenset[str]:
         return frozenset(f.fact_id for f in self.facts)
+
+    @property
+    def unmarked_ids(self) -> frozenset[str]:
+        return frozenset(f.fact_id for f in self.facts if f.unmarked)
+
+
+def is_unmarked(kind: str, basis: str, text: str) -> bool:
+    """True for a DECISION or CONSTRAINT that no marker line stated.
+
+    ``inferred`` rows are verb patterns. ``user_imperative`` rows are user
+    sentences matched on wording, and the parser stamps a user's own
+    ``Constraint:`` line with that basis too, so there the text decides. A
+    row with no basis predates the field: unknown is not unmarked.
+    """
+    if kind not in ("DECISION", "CONSTRAINT"):
+        return False
+    if basis == FactBasis.INFERRED.value:
+        return True
+    if basis != FactBasis.USER_IMPERATIVE.value:
+        return False
+    from .transcript_parser import leads_with_marker
+    return not leads_with_marker(text)
+
+
+UNMARKED_TITLE = "Unmarked, not binding"
+
+
+def unmarked_note(kinds: Sequence[str], scope: str) -> str:
+    """One line counting unmarked candidates by kind and saying how to list
+    them. Empty when there are none."""
+    total = len(kinds)
+    if not total:
+        return ""
+    user = sum(1 for kind in kinds if kind == "CONSTRAINT")
+    return (
+        f"_{UNMARKED_TITLE}: {total} candidate{'' if total == 1 else 's'} "
+        f"{scope} without a `Decision:` or `Constraint:` marker "
+        f"({user} from user turns, {total - user} from assistant turns). "
+        f"List: `ctxpack session decisions --unmarked`._")
+
+
+def unmarked_note_short(total: int) -> str:
+    """The count and the command only, for a budget the full line strains."""
+    return (f"_{UNMARKED_TITLE}: {total}. "
+            f"List: `ctxpack session decisions --unmarked`._")
 
 
 def normalize_milestone(token: str) -> str:
@@ -248,8 +299,12 @@ def select_live_set(
         fid = _clean(fact.fact_id).lower()
         if not fid:
             continue
-        # First writer wins so a repeated id keeps the earliest text.
-        if fid not in by_id:
+        # First writer wins so a repeated id keeps the earliest text. A copy
+        # stated with a marker replaces an unmarked one whole, so where the
+        # unmarked copy stands cannot change the order of the marked rows.
+        held = by_id.get(fid)
+        if held is None or (held.unmarked and fact.basis
+                            and not fact.unmarked):
             by_id[fid] = FactView(
                 fact_id=fid,
                 kind=_clean(fact.kind).upper(),
@@ -260,6 +315,7 @@ def select_live_set(
                 scope=_clean(fact.scope),
                 paths=_clean(fact.paths),
                 linked_fact_id=_clean(fact.linked_fact_id).lower(),
+                unmarked=fact.unmarked,
             )
 
     norm_edges: list[SupersessionEdge] = []
@@ -396,6 +452,8 @@ def live_set_from_records(
                 scope=_clean(row.get("scope")),
                 paths=_clean(row.get("paths")),
                 linked_fact_id=_clean(row.get("linked")).lower(),
+                unmarked=is_unmarked(
+                    kind, _clean(row.get("basis")), str(row.get("text") or "")),
             ))
         base = _clean(row.get("supersedes")).lower()
         if base and fid and base != fid:
@@ -533,8 +591,10 @@ __all__ = [
     "ForkView",
     "LiveSet",
     "Replacement",
+    "UNMARKED_TITLE",
     "choice_was",
     "is_milestone_stale",
+    "is_unmarked",
     "iter_fact_ids",
     "live_set_from_records",
     "normalize_milestone",
@@ -544,4 +604,6 @@ __all__ = [
     "scope_ids",
     "select_live_set",
     "stakes_ids",
+    "unmarked_note",
+    "unmarked_note_short",
 ]

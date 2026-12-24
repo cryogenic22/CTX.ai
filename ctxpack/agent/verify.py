@@ -43,7 +43,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from ..core.model import KeyValue
 from ..core.parser import parse
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
-from .conflict_lint import lint_decisions
+from .conflict_lint import _ROLE_TURN_RE, lint_decisions, retired_ids
 from .decided_removal import decided_removals
 from .diff_text import added_by_path
 from .journal_integrity import (
@@ -51,7 +51,8 @@ from .journal_integrity import (
     recover_pending, settle_views, verify_journal_integrity,
 )
 from .ledger import (
-    committed_events, committed_paths, read_ledger_text, session_ctx_name, uncommitted_rows,
+    _kind_of, _sections, _turn_of, committed_events, committed_paths, journal_session_order,
+    read_ledger_text, session_ctx_name, stem_on_disk, uncommitted_rows,
 )
 from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
 from .milestone import compile_milestone, milestone_shas, unfenced
@@ -66,9 +67,10 @@ from .contract import (
     parse_contract,
 )
 from .filelock import SIDECAR_SUFFIX
-from .live_set import live_set_from_records
+from .live_set import is_unmarked, live_set_from_records
 from .marker_bind import normalize_path, paths_match
 from .session_reader import _kv, ledger_facts
+from .transcript_parser import decision_marker
 from .verify_coverage import CoverageRow, check_coverage
 from .verify_coverage import summary as coverage_summary
 
@@ -264,6 +266,9 @@ class _Fact:
     live: bool
     successor_text: str
     paths: str = ""
+    unmarked: bool = False
+    # Retracted, and every marked copy is shown to come before that.
+    withdrawn: bool = False
 
 
 @dataclass(frozen=True)
@@ -845,7 +850,7 @@ def _scoped_paths(
     facts: Sequence[_Fact], commits: Sequence[tuple[str, str]], git: GitRepo,
 ) -> list[Finding]:
     tagged = [fact for fact in facts if fact.fact_id and fact.live and fact.paths
-              and fact.kind in ("CONSTRAINT", "DECISION")]
+              and not fact.unmarked and fact.kind in ("CONSTRAINT", "DECISION")]
     if not tagged:
         return []
     findings = []
@@ -1427,12 +1432,21 @@ def _load_facts(ledger: Path) -> list[_Fact]:
         return []
     pending: list[tuple[str, str, tuple[str, ...], str, str, str]] = []
     records: list[dict[str, Any]] = []
+    marked: list[tuple[str, str, int]] = []
+    retractions: list[tuple[str, str, int]] = []
     for session, path in _session_files(ledger):
         try:
             doc = parse(read_ledger_text(os.fspath(path)), level=2,
                         filename=path.name)
         except Exception as exc:
             raise VerifyError(f"cannot parse ledger file {path.name}") from exc
+        for section in _sections(doc):
+            if _kind_of(section) == "RETRACT":
+                # A retraction made twice in a session is one row that
+                # lists both turns.
+                turns = map(int, _ROLE_TURN_RE.findall(_kv(section, "SOURCE-ROLES")))
+                retractions.append((_kv(section, "RETRACTS-FACT-ID").lower(), session,
+                                    max([_turn_of(section), *turns])))
         for row in ledger_facts(doc):
             section = row["section"]
             text_list: list[str] = [str(row["text"])]
@@ -1446,6 +1460,8 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             turn = row["turn"] if isinstance(row["turn"], int) else 0
             pending.append((fact_id, kind, tuple(text_list), path.name, status,
                             _kv(section, "PATHS")))
+            if not is_unmarked(kind, _kv(section, "BASIS"), str(row["text"])):
+                marked.append((fact_id.lower(), session, turn))
             records.append({
                 "fact_id": fact_id.lower(),
                 "kind": kind,
@@ -1461,7 +1477,12 @@ def _load_facts(ledger: Path) -> list[_Fact]:
                 "scope": _kv(section, "SCOPE"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
             })
-    records.extend(_event_records(ledger))
+    events = _event_records(ledger)
+    records.extend(events)
+    stems = committed_paths(os.fspath(ledger))
+    retractions.extend(
+        (row["retracts"], stem_on_disk(os.fspath(ledger), row["session"], stems), row["turn"])
+        for row in events if row.get("retracts"))
     live = live_set_from_records(records)
     superseded_ids = {item.old_id for item in live.replacements}
     for row in records:
@@ -1471,6 +1492,10 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             superseded_ids.add(base.lower())
     retracted_ids = {fact_id for fact_id, _reason in live.retracted}
     stale_ids = {item.fact_id for item in live.stale}
+    # Every copy counts, not only a live one: retiring a quote must not make
+    # it look marked.
+    marked_ids = {fact_id for fact_id, _session, _turn in marked}
+    withdrawn_ids = _withdrawn_ids(ledger, retractions, marked)
     text_by_id: dict[str, str] = {}
     for fact_id, _kind, text_values, _source, _status, _paths in pending:
         if fact_id:
@@ -1497,9 +1522,44 @@ def _load_facts(ledger: Path) -> list[_Fact]:
             live=not dropped,
             successor_text=successor_by_old.get(fid, ""),
             paths=path_globs,
+            unmarked=(bool(fid) and kind in ("CONSTRAINT", "DECISION")
+                      and fid not in marked_ids),
+            withdrawn=fid in withdrawn_ids,
         ))
     facts.sort(key=lambda fact: (fact.source, fact.fact_id, fact.kind, fact.texts))
     return facts
+
+
+def _withdrawn_ids(
+    ledger: Path,
+    retractions: Sequence[tuple[str, str, int]],
+    marked: Sequence[tuple[str, str, int]],
+) -> set[str]:
+    """Retracted ids that no marked copy is left standing for.
+
+    Rows are (fact id, session, turn). A retraction clears a marked copy that
+    it is shown to follow: a later turn of the same session, or a session
+    first checkpointed later, which works with pinned dates too. Recorded
+    clock times that prove the retraction came last also clear the id. In one
+    message the two have the same turn, and the retraction counts as later. A
+    copy whose order is otherwise not known stays open.
+    """
+    order = {stem: index for index, stem in enumerate(
+        journal_session_order(os.fspath(ledger)))} if retractions else {}
+
+    def follows(at: tuple[str, int], copy: tuple[str, int]) -> bool:
+        if at[0] == copy[0]:
+            return at[1] >= copy[1]
+        return (at[0] in order and copy[0] in order
+                and order[at[0]] > order[copy[0]])
+
+    made: dict[str, list[tuple[str, int]]] = {}
+    for fact_id, session, turn in retractions:
+        if fact_id:
+            made.setdefault(fact_id, []).append((session, turn))
+    standing = {fact_id for fact_id, session, turn in marked if fact_id in made
+                and not any(follows(at, (session, turn)) for at in made[fact_id])}
+    return (set(made) - standing) | retired_ids(os.fspath(ledger), standing)
 
 
 def _ledger_events(ledger: Path) -> list[dict[str, Any]]:
@@ -1540,6 +1600,8 @@ def _event_records(ledger: Path) -> list[dict[str, Any]]:
                     "kind": "",
                     "retracts": target,
                     "retract_reason": str(detail.get("reason") or ""),
+                    "session": str(row.get("session") or ""),
+                    "turn": row["turn"] if isinstance(row.get("turn"), int) else 0,
                 })
     return records
 
@@ -1647,7 +1709,10 @@ def _stale(
     removals = {
         fact: _decided_removals(fact, trees[head]) for fact in facts
         if fact.live and fact.kind == "DECISION"}
-    decided = frozenset(name for names in removals.values() for name in names)
+    # Only a marker line orders anything. An unmarked decision to delete a path
+    # still excuses its own row, which names no more than what it says is gone.
+    decided = frozenset(name for fact, names in removals.items()
+                        if not fact.unmarked for name in names)
     for fact in facts:
         if not fact.live:
             continue
@@ -1823,7 +1888,8 @@ def _conflicts(
         ))
         locations[fact_id] = location
     # The lint itself clears a constraint that a later fact provably retired.
-    rows = lint_decisions(entities, os.fspath(ledger), "verify01", ignore=_repeats(marked))
+    rows = lint_decisions(entities, os.fspath(ledger), "verify01",
+                          ignore=_repeats(marked), marked_only=True)
     findings: list[Finding] = []
     for row in rows:
         if row.get("resolved"):
@@ -1844,16 +1910,43 @@ _STATEMENT_MARKER = re.compile(
     r"^(?:[-*\u2022>]\s*)*_{0,2}(?:decision|constraint)[*_]*\s*:[\s*_]*")
 
 
+# Bold or italics that open right before the marker word. Stars and underscores
+# in inline code or inside a name (``foo_bar``) do not close them.
+_EMPHASIS = re.compile(
+    r"(?i)(?P<mark>\*{1,3}|_{1,3})(?:decision|constraint)(?P<rest>[^:]*)")
+
+
+def _without_emphasis(line: str) -> str:
+    """The line without the bold or italics its marker word opens, wherever
+    they close: ``**Decision:** X``, ``**Decision: X**`` and ``**Decision**: X``
+    are all ``Decision: X``. A mark that never closes is left as it is."""
+    head, colon, body = line.partition(":")
+    opened = _EMPHASIS.search(head)
+    if not colon or opened is None:
+        return line
+    mark = opened["mark"]
+    before = head[:opened.start()] + head[opened.end("mark"):opened.start("rest")]
+    if mark in opened["rest"]:
+        return before + opened["rest"].replace(mark, "", 1) + colon + body
+    closed = re.match(
+        rf"((?:`[^`]*`|[^`])*?)(?<!\s){re.escape(mark)}(?!\w)", colon + body)
+    if closed is None:
+        return line
+    return before + opened["rest"] + closed[1] + body[closed.end() - 1:]
+
+
 def _restates(decision: str, constraint: str) -> bool:
     """True when the decision is the constraint again, word for word.
 
-    Case, spacing, backticks, the marker, a final full stop and a final
-    ", ever" are ignored. Any other shorter form may drop a limit or part of
-    an exception ("unless the tests pass on main"), so it is not a repeat.
+    Case, spacing, backticks, the marker and its bold or italics, a final full
+    stop and a final ", ever" are ignored. Any other shorter form may drop a
+    limit or part of an exception ("unless the tests pass on main"), so it is
+    not a repeat.
     """
     ours, theirs = (
         _STATEMENT_MARKER.sub("", " ".join(
-            text.replace("`", "").replace("\u2019", "'").casefold().split()))
+            _without_emphasis(text).replace("`", "").replace("\u2019", "'")
+            .casefold().split()))
         .rstrip(" .").removesuffix(", ever") for text in (decision, constraint))
     return ours == theirs
 
@@ -1867,22 +1960,34 @@ def _repeats(marked: Sequence[_Marked]) -> Callable[[str, str], bool]:
     stated: dict[str, list[_Marked]] = {}
     for mark in marked:
         if mark.kind == "decision":
-            stated.setdefault(_payload(_decision_line(mark)), []).append(mark)
+            stated.setdefault(_statement(_decision_line(mark)), []).append(mark)
 
     def repeats(decision: str, constraint: str) -> bool:
-        marks = stated.get(_payload(decision), [])
+        marks = stated.get(_statement(decision), [])
         return bool(marks) and all(
             mark.alone and _restates(mark.line, constraint) for mark in marks)
     return repeats
 
 
+_DECISION_START = re.compile(r"(?i)(?:\*{1,3}|_{1,3})?decision")
+
+
 def _decision_line(mark: _Marked) -> str:
-    return mark.line if mark.line.lower().startswith("decision:") else (
-        "Decision: " + mark.payload)
+    """The line from the marker on, its bold and inline code kept as the ledger
+    keeps them."""
+    start = _DECISION_START.search(mark.line)
+    return mark.line[start.start():] if start else "Decision: " + mark.payload
 
 
 def _payload(line: str) -> str:
     return " ".join((line.split(":", 1)[1] if ":" in line else line).split())
+
+
+def _statement(line: str) -> str:
+    """The payload without the marker's bold, so ``**Decision:** X`` or
+    ``**Decision: X**`` in the ledger and ``Decision: X`` in a commit are one
+    statement."""
+    return _payload(_without_emphasis(line))
 
 
 def _decision_rows(
@@ -1910,16 +2015,27 @@ def _decision_rows(
             if index + 1 < len(lines) and lines[index + 1].kind == "supersedes":
                 sup_id, sup_reason = _split_supersedes(lines[index + 1].payload)
             raw.append((_decision_line(mark), location, sup_id, sup_reason))
+    declared: dict[str, tuple[str, str]] = {}
+    for line, _location, sup_id, sup_reason in raw:
+        declared.setdefault(_statement(line), (sup_id, sup_reason))
     for fact in facts:
-        if fact.kind != "DECISION" or fact.superseded:
+        if fact.kind != "DECISION" or fact.superseded or fact.unmarked:
             continue
         if not _ledger_file_changed(fact.source, ledger, repo, changed):
             continue
         text = next((item for item in fact.texts
-                     if item.lower().lstrip().startswith("decision:")), "")
+                     if decision_marker(item) == "decision"), "")
         if not text:
             continue
-        raw.append((" ".join(text.split()), fact.source, "", ""))
+        # A retraction leaves a plain "Decision:" row open, as it always has.
+        # The bold and scoped forms are read since they count as marked, and
+        # withdrawing one must clear it.
+        if fact.withdrawn and not text.lower().lstrip().startswith("decision:"):
+            continue
+        # An override declared beside the same decision in a commit or the PR
+        # body covers the ledger's copy, also when only one of them is bold.
+        raw.append((" ".join(text.split()), fact.source,
+                    *declared.get(_statement(text), ("", ""))))
     dedup: dict[str, tuple[str, str, str, str]] = {}
     for line, location, sup_id, sup_reason in raw:
         dedup.setdefault(_payload(line), (line, location, sup_id, sup_reason))

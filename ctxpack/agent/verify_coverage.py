@@ -83,9 +83,12 @@ def check_coverage(
     skipped unless the contract requires that input.
     """
     live = [f for f in facts if getattr(f, "live", False)]
-    constraints = [f for f in live if getattr(f, "kind", "") == "CONSTRAINT"]
+    standing = [f for f in live if getattr(f, "kind", "") == "CONSTRAINT"]
+    constraints = [f for f in standing if not getattr(f, "unmarked", False)]
+    unmarked = len(standing) - len(constraints)
     retired = [f for f in facts if getattr(f, "superseded", False) or getattr(f, "retracted", False)]
     tagged = [f for f in live if getattr(f, "paths", "")
+              and not getattr(f, "unmarked", False)
               and getattr(f, "kind", "") in ("CONSTRAINT", "DECISION")]
     kinds = {kind.lower() for kind in marker_kinds}
     has_body = pr_body is not None
@@ -108,8 +111,11 @@ def check_coverage(
              "no Decision, Constraint, Rejected, Dead end or Supersedes lines in commits or PR body",
              ["UNRECORDED_MARKER"]),
         _row("constraint_conflict", bool(constraints) and bool(kinds & MARKER_KINDS_FOR_CONFLICT),
-             f"{len(constraints)} live constraints against Decision lines",
-             facts_skip("no live constraints") if not constraints
+             f"{len(constraints)} live constraints against Decision lines"
+             + (f"; {unmarked} unmarked, not compared" if unmarked else ""),
+             (f"no marked live constraints; {unmarked} unmarked, not compared"
+              if unmarked else facts_skip("no live constraints"))
+             if not constraints
              else "no Decision lines in commits or PR body", ["CONSTRAINT_CONFLICT"]),
         _row("stale_identifier", live_identifiers > 0,
              f"{live_identifiers} identifiers named by {len(live)} live facts",

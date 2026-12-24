@@ -9,7 +9,8 @@ mid-session, exposed via MCP tools and ``ctxpack session``:
 - timeline  every fact in turn order — the ordinal recall models pay
             attention-tax for, served as a lookup
 - decisions the stakes trio (decisions / constraints / failed approaches)
-            in one call, with turn provenance
+            in one call, with turn provenance; rows no marker line
+            stated are listed apart, labelled ``unmarked``
 - why       provenance for a key: where a value came from, and its
             supersession chain when the value was revised
 - literals  every verbatim identifier banked (bulk complement to why)
@@ -271,17 +272,22 @@ def session_timeline(
 
 
 def session_decisions(doc: CTXDocument, sid: str, *,
-                      done_milestones=()) -> dict[str, Any]:
+                      done_milestones=(),
+                      ledger_dir: Optional[str] = None) -> dict[str, Any]:
     """The stakes trio that is still live: not superseded, retracted, or stale.
 
     Same selector as the session gist and the project gist
     (``live_set_from_records``). Turn order of the surviving rows is
-    preserved. History remains in the ledger.
+    preserved. History remains in the ledger. ``unmarked`` holds the
+    decisions and constraints that no marker line stated: candidates to
+    read, not rules to follow. With ``ledger_dir``, a row that another
+    session there states with a marker is binding here too.
     """
     from .live_set import choice_was, live_set_from_records
 
     out: dict[str, list[dict[str, Any]]] = {
         "decisions": [], "constraints": [], "failed_approaches": [],
+        "unmarked": [],
     }
     kind_to_bucket = {"DECISION": "decisions", "CONSTRAINT": "constraints",
                       "FAILED-APPROACH": "failed_approaches"}
@@ -318,11 +324,18 @@ def session_decisions(doc: CTXDocument, sid: str, *,
         }))
     live = live_set_from_records(records, done_milestones=done_milestones)
     live_ids = {fact.fact_id for fact in live.facts}
+    unmarked = {fact.fact_id: fact for fact in live.facts if fact.unmarked}
+    if unmarked and ledger_dir:
+        for fid in _marked_ids(ledger_dir):
+            unmarked.pop(fid, None)
     kept: list[tuple[int, str, dict[str, Any]]] = []
     for index, bucket, row in rows:
         fid = row.get("fact_id") or ""
         if fid and fid not in live_ids:
             continue
+        if fid in unmarked:
+            bucket = "unmarked"
+            row = {**row, **_unmarked_label(unmarked[fid])}
         kept.append((index, bucket, row))
     kept.sort(key=lambda item: (item[2]["turn"], item[0]))
     for _index, bucket, row in kept:
@@ -343,6 +356,48 @@ def session_decisions(doc: CTXDocument, sid: str, *,
                            for hid, text in fork.heads]}
                 for fork in live.conflicts
             ]}
+
+
+def _marked_ids(ledger_dir: str) -> set[str]:
+    """Ids that a marker line states in at least one session."""
+    from .brief import _load_ledger
+    from .live_set import is_unmarked
+
+    records, _files, _diagnostics = _load_ledger(ledger_dir)
+    return {row["fact_id"] for row in records
+            if row["basis"] and not is_unmarked(
+                row["kind"], row["basis"], row["text"])}
+
+
+def _unmarked_label(fact) -> dict[str, str]:
+    return {"kind": fact.kind, "basis": fact.basis, "label": "unmarked"}
+
+
+def session_unmarked(ledger_dir: str = DEFAULT_LEDGER_DIR,
+                     session: Optional[str] = None) -> dict[str, Any]:
+    """Every live unmarked decision and constraint, in all sessions or one.
+
+    The rows the brief counts, oldest session first. Retractions and
+    supersessions declared in any session apply.
+    """
+    from .brief import _load_ledger
+    from .live_set import live_set_from_records
+
+    only, _path = resolve_session(ledger_dir, session)
+    records, _files, diagnostics = _load_ledger(ledger_dir)
+    order = {sid: i for i, sid in enumerate(journal_session_order(ledger_dir))}
+    facts = [fact for fact in live_set_from_records(records).facts
+             if fact.unmarked and (not session or fact.session == only)]
+    facts.sort(key=lambda f: (order.get(f.session, len(order)), f.session,
+                              f.turn, f.fact_id))
+    return {
+        "scope": only if session else "all sessions",
+        "count": len(facts),
+        "unmarked": [{"session": f.session, "turn": f.turn, "text": f.text,
+                      "fact_id": f.fact_id, **_unmarked_label(f)}
+                     for f in facts],
+        **({"unreadable_ledgers": len(diagnostics)} if diagnostics else {}),
+    }
 
 
 def _max_turn(doc: CTXDocument) -> int:
@@ -704,13 +759,14 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
     returns the startup context (project rollup + latest gist).
     """
     from .brief import brief as compose_brief
+    from .live_set import unmarked_note
 
     doc, sid = load_session(ledger_dir, session)
     if session:
         gist = read_session_gist(ledger_dir, sid)
     else:
         gist = compose_brief(ledger_dir)
-    trio = session_decisions(doc, sid)
+    trio = session_decisions(doc, sid, ledger_dir=ledger_dir)
     lits = session_literals(doc, sid)
     # Rendered output: machine paths and session references from older
     # ledger rows are dropped here; the rows themselves never change.
@@ -720,6 +776,8 @@ def session_resume(ledger_dir: str = DEFAULT_LEDGER_DIR,
         "decisions": trio["decisions"],
         "constraints": trio["constraints"],
         "failed_approaches": trio["failed_approaches"],
+        "unmarked": unmarked_note(
+            [row["kind"] for row in trio["unmarked"]], "in this session"),
         "literals": lits["literals"],
         "counts": {**trio["counts"], "literals": lits["count"]},
     })

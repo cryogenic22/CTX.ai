@@ -77,12 +77,14 @@ from .ledger import (
     _turn_of,
 )
 from .live_set import (
+    UNMARKED_TITLE,
     LiveSet,
     iter_fact_ids,
     live_set_from_records,
     records_from_entities,
     render_live_preamble,
     resolve_supersedes_target,
+    unmarked_note,
 )
 from .transcript_adapters import iter_jsonl
 from .transcript_parser import ParsedTranscript, decision_marker, parse_transcript
@@ -129,6 +131,9 @@ _GIST_KINDS = (
     ("FINDING", "Subagent verdicts", "FINDING"),
     ("LITERAL", "Exact identifiers (verbatim)", "VALUE"),
     ("FAILED-APPROACH", "Failed approaches (do not retry)", "NOTE"),
+    # User sentences banked on wording alone. Unmarked assistant decisions
+    # are only counted, in the header.
+    ("UNMARKED", UNMARKED_TITLE, "RULE"),
     # RAW = the verbatim ctx-incident line — auditable as stated; stale/
     # wrong incidents double as a warning to the next session
     ("INCIDENT", "Memory incidents (ctx telemetry)", "RAW"),
@@ -295,6 +300,23 @@ def _entity_rank(e, ranks: "dict[str, float]") -> float:
     return rank.prior_for(e.name.rsplit("-", 1)[0])
 
 
+def _evict_key(row_rank: float, unmarked: bool, lowest_binding: float):
+    """Rank for eviction. An unmarked row goes before every binding row,
+    whatever rank the constraint floor gave it.
+
+    ``lowest_binding`` is taken once, over all rows before trimming. It
+    cannot change while it matters: every unmarked row sorts before the
+    lowest binding row, so no binding row is dropped until none is left.
+    """
+    if not unmarked:
+        return row_rank, 1
+    return min(row_rank, lowest_binding), 0
+
+
+def _lowest(ranks: "Iterable[float]") -> float:
+    return min(ranks, default=float("inf"))
+
+
 def build_gist(parsed: ParsedTranscript,
                ranks: "Optional[dict[str, float]]" = None,
                conflicts: "Optional[list[dict]]" = None,
@@ -324,6 +346,17 @@ def build_gist(parsed: ParsedTranscript,
         parsed.corpus.entities, session=session,
         done_milestones=done_milestones, prior_records=prior_records)
     ents = _entities_for_gist(parsed.corpus.entities, live_ids)
+    unmarked_ids = live.unmarked_ids
+    unmarked = [e for e in ents
+                if _field_value(e, "FACT-ID").lower() in unmarked_ids]
+    unmarked_names = {e.name for e in unmarked}
+
+    def _of_kind(prefix: str) -> list:
+        if prefix == "UNMARKED":
+            return [e for e in unmarked if e.name.startswith("CONSTRAINT")]
+        return [e for e in ents if e.name.startswith(prefix)
+                and e.name not in unmarked_names]
+
     header: list[str] = [
         f"# Session memory (session {session}, "
         f"{parsed.last_turn} turns)",
@@ -360,9 +393,11 @@ def build_gist(parsed: ParsedTranscript,
             d_ref = f", fact {d_fid}" if d_fid else ""
             a_fid = c.get("against_fact_id") or ""
             if a_fid:
+                weak = (", unmarked, not binding"
+                        if c.get("against_unmarked") else "")
                 header.append(
                     f"- turn {c['decision_turn']} decision{d_ref} conflicts "
-                    f"with {c['case']} ({c['against_src']}, fact {a_fid}); "
+                    f"with {c['case']} ({c['against_src']}, fact {a_fid}{weak}); "
                     f"recover each verbatim via `ctxpack session why "
                     f"<fact-id>`")
             else:
@@ -425,10 +460,15 @@ def build_gist(parsed: ParsedTranscript,
     if preamble:
         header.extend(preamble)
 
+    note = unmarked_note(
+        [e.name.rsplit("-", 1)[0] for e in unmarked], "in this session")
+    if note:
+        header += ["", note]
+
     if not ranks:
         lines = list(header)
         for prefix, title, primary_key in _GIST_KINDS:
-            matched = [e for e in ents if e.name.startswith(prefix)]
+            matched = _of_kind(prefix)
             if not matched:
                 continue
             # Chronological: facts read in the order they happened
@@ -451,8 +491,11 @@ def build_gist(parsed: ParsedTranscript,
     # rank/v1 path — sections carry their entities so trimming can evict
     # by salience instead of by file position
     sections: list = []  # (heading, rows), see _trim_ranked
+    lowest_binding = _lowest(
+        _entity_rank(e, ranks)
+        for prefix in ("CONSTRAINT", "DECISION") for e in _of_kind(prefix))
     for prefix, title, primary_key in _GIST_KINDS:
-        matched = [e for e in ents if e.name.startswith(prefix)]
+        matched = _of_kind(prefix)
         if not matched:
             continue
         matched.sort(key=lambda e: e.sources[0].turn if e.sources else 0)
@@ -469,7 +512,8 @@ def build_gist(parsed: ParsedTranscript,
         sections.append((
             partial(_section_heading, title,
                     total if prefix == "LITERAL" else 0),
-            [((_entity_rank(e, ranks),
+            [((_evict_key(_entity_rank(e, ranks), prefix == "UNMARKED",
+                          lowest_binding),
                e.sources[0].turn if e.sources else 0, e.name),
               _entity_line(prefix, e, primary_key)) for e in matched]))
 
@@ -1161,6 +1205,7 @@ _PROJECT_KINDS = (
     ("CONSTRAINT", "Constraints (verbatim — do not violate)"),
     ("DECISION", "Decisions"),
     ("FAILED-APPROACH", "Failed approaches (do not retry)"),
+    ("UNMARKED", UNMARKED_TITLE),
 )
 
 
@@ -1188,6 +1233,11 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     excluded one, so a choice replaced in the current session leaves
     the earlier copy out of the rollup. ``done_milestones`` drops items
     scoped only to those milestones (see ``live_set_from_records``).
+
+    Unmarked rows leave the binding sections, except in ledgers written
+    before SOURCE-ROLE (tp/1.2): this file is a stored artifact, and the
+    committed one must rebuild byte for byte. The brief has no such
+    exception, and it is what a new session reads.
     """
     paths = committed_paths(out_dir)
     on_disk_list = list(paths)
@@ -1243,23 +1293,32 @@ def build_project_gist(out_dir: str = ".claude/ctx",
                     score = rank.prior_for(
                         kind, basis=_kv(section, "BASIS"),
                         marker=decision_marker(text))
-            candidates.append((sid, turn, text, score, fid, kind))
+            candidates.append((sid, turn, text, score, fid, kind,
+                               bool(_kv(section, "SOURCE-ROLE"))))
 
     live = live_set_from_records(records, done_milestones=done_milestones)
     live_ids = {fact.fact_id for fact in live.facts}
+    unmarked_ids = live.unmarked_ids
     rows: dict[str, list] = {kind: [] for kind, _ in _PROJECT_KINDS}
     seen_hashes: set[str] = set()
-    for sid, turn, text, score, fid, kind in candidates:
+    unmarked_kinds: list[str] = []
+    for sid, turn, text, score, fid, kind, has_role in candidates:
         if fid and fid not in live_ids:
             continue
         fingerprint = " ".join(text.lower().split())
         if fingerprint in seen_hashes:
             continue
         seen_hashes.add(fingerprint)
+        if has_role and fid in unmarked_ids:
+            unmarked_kinds.append(kind)
+            if kind == "DECISION":
+                continue
+            kind = "UNMARKED"
         rows[kind].append((sid, turn, text, score, fid))
 
     preamble = render_live_preamble(live)
-    if not any(rows.values()) and not preamble:
+    note = unmarked_note(unmarked_kinds, "in these sessions")
+    if not any(rows.values()) and not preamble and not note:
         return ""
 
     header = [
@@ -1271,8 +1330,12 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     ]
     if preamble:
         header.extend(preamble)
+    if note:
+        header += ["", note]
 
     sections: list = []  # (heading, rows), see _trim_ranked
+    lowest_binding = _lowest(
+        row[3] for kind in ("CONSTRAINT", "DECISION") for row in rows[kind])
     for kind, title in _PROJECT_KINDS:
         shown = []
         for sid, turn, text, score, fid in rows[kind]:
@@ -1281,7 +1344,8 @@ def build_project_gist(out_dir: str = ".claude/ctx",
             # rank first, ties evict the oldest row first.
             tail = (f" (s:{sid}#turn{turn}, fact {fid})" if fid
                     else f" (s:{sid}#turn{turn})")
-            shown.append(((score, turn, sid, text), f"- {text}{tail}"))
+            key = _evict_key(score, kind == "UNMARKED", lowest_binding)
+            shown.append(((key, turn, sid, text), f"- {text}{tail}"))
         sections.append((partial(_section_heading, title, 0), shown))
 
     if not ranks:

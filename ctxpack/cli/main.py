@@ -532,6 +532,10 @@ def _run(argv: list[str]) -> int:
     p_session.add_argument("--session", dest="session_id", default=None,
                            help="Session id (default: most recent checkpoint; "
                                 "`why` defaults to ALL sessions)")
+    p_session.add_argument("--unmarked", action="store_true",
+                           help="decisions: only the candidates banked "
+                                "without a marker line, from ALL sessions "
+                                "unless --session is given")
     p_session.add_argument("--section", default="",
                            help="recall: section name(s), comma-separated")
     p_session.add_argument("--kinds", default="",
@@ -2109,6 +2113,7 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
         session_resume,
         session_stats,
         session_timeline,
+        session_unmarked,
         session_why,
         session_why_across,
     )
@@ -2233,6 +2238,11 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
             result = session_why_across(args.ledger, args.key)
         except LedgerError as e:
             return _read_error(e)
+    elif args.action == "decisions" and args.unmarked:
+        try:
+            result = session_unmarked(args.ledger, args.session_id)
+        except LedgerError as e:
+            return _read_error(e)
     else:
         try:
             doc, sid = load_session(args.ledger, args.session_id)
@@ -2247,7 +2257,7 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
             result = session_timeline(doc, sid, kinds=kinds or None,
                                       limit=args.limit)
         elif args.action == "decisions":
-            result = session_decisions(doc, sid)
+            result = session_decisions(doc, sid, ledger_dir=args.ledger)
         elif args.action == "literals":
             result = session_literals(doc, sid)
         elif args.action == "graph":

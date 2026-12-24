@@ -45,6 +45,7 @@ from .capture_config import (
     prepare_user_turn,
     strip_blocks,
 )
+from .live_set import is_unmarked
 from .marker_bind import (
     MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN,
     paths_tokens, scope_token,
@@ -93,6 +94,17 @@ def decision_marker(text: str) -> str:
         return ""
     word = _MARKER_WORD_RE.search(m.group(0))
     return word.group(1).lower() if word else ""
+
+
+def leads_with_marker(text: str) -> bool:
+    """True when the line leads with a decision or constraint marker. Bullets,
+    list numbers, headings and bold may stand before the word. A marker
+    inside backticks is a mention."""
+    text = text or ""
+    return bool(_DECISION_MARKER_RE.match(text)
+                or _CONSTRAINT_MARKER_RE.match(text))
+
+
 # Agent-stated operating rules: the explicit "Constraint:" convention,
 # mirroring "Decision:" (same anchoring, same use-vs-mention guard). In
 # agent-driven sessions the load-bearing constraints are often stated by
@@ -1049,7 +1061,14 @@ def parse_transcript(
         EXTRACTOR (parser version — provenance, never identity),
         SOURCE-ROLE (who wrote the text — tp/1.2+; basis is never
         authority, so an assistant's Decision: marker stays an agent
-        candidate no matter how it was extracted)."""
+        candidate no matter how it was extracted).
+
+        The first copy of a name wins, with one exception: a decision or
+        constraint first banked without a marker takes the marked copy
+        whole when one follows, its turn included, since that is when it
+        was decided. SOURCE-ROLE stays the first assertion, and a
+        Supersedes the first copy declared still counts, as it does when
+        the copies are in two sessions."""
         nonlocal source_words
         if fact is not None:
             kind, key, value = fact
@@ -1071,6 +1090,15 @@ def parse_transcript(
         if name in seen_names:
             if fact is not None and source_role:
                 _merge_role_evidence(name, source_role, turn)
+            if fact is not None and _takes_marker(name, fact, basis):
+                entity = entities_by_name[name]
+                entity.sources = [_src(turn, ts)]
+                # What the unmarked copy was tied to does not limit the
+                # marked one. Its own Scope: and Paths: lines follow.
+                entity.fields = [f for f in entity.fields
+                                 if f.key not in ("SCOPE", "PATHS")]
+                fields.pop("source_role")
+                update = True
             if update and name in entities_by_name:
                 # Refresh mutable fields in place (e.g. a TodoWrite status
                 # change) — first-wins dedup must not freeze task state.
@@ -1098,6 +1126,15 @@ def parse_transcript(
             source_words += len(str(value).split())
         corpus.entities.append(entity)
         entities_by_name[name] = entity
+
+    def _takes_marker(name: str, fact: "tuple[str, str, str]",
+                      basis: str) -> bool:
+        """True when the banked row is unmarked and this copy is marked."""
+        kind, _key, value = fact
+        held = {f.key: f.value for f in entities_by_name[name].fields}
+        text = held.get(_INCIDENT_LINK_KINDS.get(kind, ""), "")
+        return (is_unmarked(kind, held.get("BASIS", ""), text)
+                and not is_unmarked(kind, basis, value))
 
     def _merge_role_evidence(name: str, role: str, turn: int) -> None:
         """TM-4 (re-review 2026-08-09): EVERY re-assertion of an

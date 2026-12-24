@@ -470,7 +470,18 @@ _SESSION_TOOLS = [
             "checkpointed session in one call, each with turn provenance. "
             "The first thing to read when resuming work."
         ),
-        inputSchema={"type": "object", "properties": {**_SESSION_COMMON_PROPS}},
+        inputSchema={
+            "type": "object",
+            "properties": {
+                **_SESSION_COMMON_PROPS,
+                "unmarked": {
+                    "type": "boolean", "default": False,
+                    "description": "Only rows no marker line stated "
+                                   "(not binding), from all sessions "
+                                   "unless session is given.",
+                },
+            },
+        },
     ),
     Tool(
         name="ctx/why",
@@ -1065,9 +1076,22 @@ def handle_session_timeline(arguments: dict[str, Any]) -> str:
 
 
 def handle_session_decisions(arguments: dict[str, Any]) -> str:
-    from ..agent.session_reader import session_decisions
+    from ..agent.session_reader import (
+        LedgerError,
+        session_decisions,
+        session_unmarked,
+    )
 
-    return _with_session_doc(arguments, session_decisions)
+    if arguments.get("unmarked"):
+        try:
+            return json.dumps(session_unmarked(
+                arguments.get("ledger_dir") or ".claude/ctx",
+                arguments.get("session")), indent=2)
+        except LedgerError as e:
+            return json.dumps({"error": {"code": "ledger_not_found",
+                                         "message": str(e)}})
+    return _with_session_doc(arguments, lambda doc, sid: session_decisions(
+        doc, sid, ledger_dir=arguments.get("ledger_dir") or ".claude/ctx"))
 
 
 def handle_session_why(arguments: dict[str, Any]) -> str:
