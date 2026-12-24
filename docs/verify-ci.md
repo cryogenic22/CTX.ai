@@ -92,9 +92,9 @@ This repository's `blocking_codes` are the ones that mean the pull
 request contradicts or bypasses the ledger, or the attestation check
 cannot be read:
 
-- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint and is not resolved.
-- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file.
-- `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head.
+- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint and is not resolved. A constraint that a later fact superseded or retracted is cleared only when that fact gave a reason and the journal proves that it came later. A checkpoint pinned with `--as-of` records no clock time and proves nothing. A `Decision:` line in a commit message or the PR body is not a conflict when it repeats the constraint word for word; only a final `, ever` may differ. A shorter or longer form still conflicts, and so does a repeat with more text on the next line, which may hold an exception. A next line that is itself a marker line is judged on its own. Verify does not read an exception in a later paragraph.
+- `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file. The `.ctx`, `.md`, `.json` and `.jsonl` files under `.claude/ctx/` and the selected ledger directory are skipped, because the ledger keeps the old choice on record. So are the `.pending` and `.aside-<sha256>` files of a killed checkpoint directly in that directory. Files with such names anywhere else are checked.
+- `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head. A symbol is looked up in every text file, the ledger included. Known gap: a committed ledger goes on naming a removed symbol, so a removed symbol that only the ledger still names is not reported. A decision that orders the removal of a path does not fire for that path: it opens with `delete`, `remove`, `drop` or `retire` and the path, or with `rename` or `replace` and the old path. Only wording recognised in full counts. After the path may come the end of the sentence, `now`, `in this release`, `in favour of Y`, one of a few listed reasons (`because nothing calls it`, `because it is no longer used`), or another such clause (`and use Y`). Every name the decision keeps or puts in its place must be a file or directory at head, whatever its extension, so `drop X in favour of` a library or a class still fires. Any other wording still fires, for example `do not delete X`, `delete X once Y lands`, `remove X from Y`, `drop X as the default`, `drop X in favour of Y next year` or `delete X: rejected`. So does any other live decision or constraint that names a removed path. The ledger keeps one sentence of a decision, so put a condition in the same sentence as the removal: verify cannot see it in the next one. If the check fires on an honest removal, word the decision in one of these forms, or supersede it in a pull request that merges first: facts are read from the base, so superseding it in the pull request that removes the path does not clear it.
 - `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a prefix of head, a commit with the same tree, or a commit that introduces the same patch against the named base.
 - `VERIFIER_EVIDENCE_MISSING`: the verifier attestation is missing, short, or not a prefix of head. This contract does not set `require_verifier_evidence`, so the code does not fire until that flag is on.
 - `LEDGER_UNAVAILABLE`: `--ci` found the named base commit's `.claude/ctx` missing or unreadable. The workflow passes `--ci`, and this code is in `blocking_codes`, so that case exits 1.
@@ -140,8 +140,20 @@ row without a hash identifies its session file but cannot attest to its bytes.
 It also checks a repository-relative `--ledger-dir` from the committed
 trees. The head journal must retain every byte of the base journal and
 append only chained rows. This catches rewritten legacy history even
-when the head links have been recomputed. Session file hashes normalize
-line endings, so a CRLF working checkout can still match an LF ledger.
+when the head links have been recomputed. The comparison is skipped for a
+branch whose ledger is unchanged since the merge base: it is only behind.
+Three things that a checkpoint killed before its journal row leaves are not a
+change, also when it was the first one: pending files, `.aside-<sha256>` files
+whose name matches their bytes, and event rows still waiting for that row.
+Neither is finishing a checkpoint that the journal had already committed.
+A kill during a write can also leave a `.ctxpack-*.tmp` file. Committed with
+the branch, it still counts as a change. No reader uses it, so delete it.
+When there are several merge bases, head must also keep the journal rows of
+every one of them.
+A force push that drops ledger commits looks the same in a push range, so
+verify does not report it. Branch protection must refuse the force push.
+Session file hashes normalize line endings, so a CRLF working checkout
+can still match an LF ledger.
 A retention receipt can account for a deleted session file.
 
 A failed check emits `LEDGER_TAMPERED`. It blocks when a contract is in
@@ -202,6 +214,9 @@ With a contract in use, the implicit one-way paths are
 `ctxpack.toml`, the selected contract path, and the base contract's optional
 `ratifiers_file`. Each of these paths touched in the range produces `ONE_WAY_PATH_TOUCHED`,
 including changes reverted later in the range.
+Merging the base into the branch is not a touch when the merge holds the
+version git gives without a conflict. A merge that keeps the branch's old
+version over the base's edit is a touch, however often the two were merged.
 PR-body acknowledgements still apply to contract-declared one-way paths.
 
 To waive the implicit findings, configure `ratifiers_file` with a
@@ -329,7 +344,8 @@ closed (the finding is `missing`).
 
 `one_way_paths` is a list of globs for irreversible surfaces
 (`migrations/**`, `schema/**`, `**/drop_*.sql`). `ctxpack verify`
-compares them to the merge-base diff. A match emits
+compares them to the merge-base diff, in which a renamed file counts
+under both its old and its new name. A match emits
 `ONE_WAY_PATH_TOUCHED` with severity `error`.
 
 For contract-declared paths, that code blocks even in report-only mode (an empty blocking list, or
@@ -352,8 +368,10 @@ Globs strip one leading `./` and nothing else. `.github/**` matches
 ## Attestation SHA
 
 `verified-sha:`, `attested-sha:`, and `head-sha:` (plus any contract
-`attestation_sha_patterns`) are read from the PR body. A stated SHA
-matches the range when any of these is true:
+`attestation_sha_patterns`) are read from the PR body. The label may be
+in bold or italics and the SHA in backticks, so a wrong SHA written
+that way is reported too. A stated SHA matches the
+range when any of these is true:
 
 - it is a hex prefix of the range head, including a short prefix of
   that commit
@@ -476,6 +494,13 @@ extensions `.md`, `.rst`, `.txt`, `.adoc`, and `.asciidoc`, and file
 names whose stem is `readme`, `changelog`, `license`, `licence`,
 `copying`, `authors`, or `contributing`. A marker or a milestone line
 inside a fence does not count.
+
+## File names that are not UTF-8
+
+Git allows any bytes in a file name. A byte that is not UTF-8 is shown,
+and matched against path globs, as `%` and two hex digits (`caf%E9.txt`).
+The content checks still read the file, also when its name holds a newline. A file whose name really contains
+`%E9` is a different file and is checked as well.
 
 ## Findings log
 

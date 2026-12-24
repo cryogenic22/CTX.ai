@@ -55,6 +55,7 @@ a function), so importing the product never executes non-product code.
 | `ctxpack/agent/diff_text.py` | core | — | added lines of a unified diff, grouped by destination path |
 | `ctxpack/agent/milestone.py` | core | — | opt-in milestone capture check (`Milestone:` or a contract pattern) |
 | `ctxpack/agent/ledger_at.py` | core | — | read `.claude/ctx` from the named base commit for `ctxpack verify` |
+| `ctxpack/agent/decided_removal.py` | core | — | which names a recorded decision itself orders removed, so `ctxpack verify` does not call them stale |
 | `ctxpack/agent/ledger_root.py` | core | — | which directory a relative ledger path belongs to, for the hooks and the read commands |
 | `ctxpack/agent/hook_command.py` | core | — | whether a hook command runs ctxpack or only mentions it, for the installers and the ledger root |
 | `ctxpack/agent/findings_log.py` | core | — | append-only findings log and deterministic `ctxpack lessons suggest` proposals; never edits a task contract |
