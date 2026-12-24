@@ -5,7 +5,9 @@ Defaults are deterministic and overridable from a repo ``ctxpack.toml``
 ``[capture]`` table or from checkpoint CLI flags. A missing file means
 the defaults. File order is preserved; nothing is sorted by hash.
 
-Block delimiters are matched literally (case-sensitive). An empty end
+Block delimiters are matched literally (case-sensitive). In assistant
+text the two gist headings must look like a gist, not a mention of one
+(see ``_find_start``). An empty end
 delimiter consumes through the end of the turn, and an unclosed end
 delimiter does the same (fail closed: a pasted briefing cannot leak
 facts after a missing close). Turn prefixes are matched on the first
@@ -59,6 +61,15 @@ DEFAULT_IGNORE_BLOCKS: tuple[tuple[str, str], ...] = (
     ("# Session memory", ""),
     ("# Project memory", ""),
 )
+
+# The gist headings as checkpoint.py writes them, matched anywhere, or the
+# bare heading at the start of its line (after indent, quote, list or bold
+# marks).
+_GIST_START_RES = {
+    start: re.compile(rf"(?m)(?:^[ \t>*_•\d.)-]*(?={start})|(?={start}{shape}))")
+    for start, shape in (("# Session memory", r" \(session "),
+                         ("# Project memory", r" \(\d+ earlier session"))
+}
 
 _CONFIG_NAMES = ("ctxpack.toml", ".ctxpack.toml")
 _LEADING_LIST_RE = re.compile(r"^(?:(?:[-*•>]|\d{1,3}[.)])\s+)+")
@@ -236,8 +247,26 @@ def commit_subject_excluded(subject: str, config: Optional[CaptureConfig] = None
     return _matches_prefix(str(subject or "").strip(), cfg.ignore_commit_subject_prefixes)
 
 
-def strip_blocks(text: str, blocks: Sequence[tuple[str, str]]) -> tuple[str, bool]:
+def _find_start(text: str, start: str, keep_mentions: bool) -> int:
+    """Index of the next ``start``, or -1. With ``keep_mentions``, a gist
+    heading named in prose or in a code span is passed over."""
+    gist_re = _GIST_START_RES.get(start) if keep_mentions else None
+    if gist_re is None:
+        return text.find(start)
+    for m in gist_re.finditer(text):
+        before = text[text.rfind("\n", 0, m.end()) + 1:m.end()]
+        if before.count("`") % 2 and "`" in text[m.end():].split("\n", 1)[0]:
+            continue
+        return m.end()
+    return -1
+
+
+def strip_blocks(text: str, blocks: Sequence[tuple[str, str]], *,
+                 keep_mentions: bool = False) -> tuple[str, bool]:
     """Remove delimited regions. Returns ``(remaining, removed_any)``.
+
+    ``keep_mentions`` is for assistant text, which writes about gists. A
+    user turn fails closed: a gist heading anywhere in it starts a paste.
 
     The earliest start wins; equal indexes keep config order. Each pass
     shortens the text, so the loop is bounded by the input length.
@@ -249,7 +278,7 @@ def strip_blocks(text: str, blocks: Sequence[tuple[str, str]]) -> tuple[str, boo
         for order, (start, end) in enumerate(blocks):
             if not start:
                 continue
-            idx = text.find(start)
+            idx = _find_start(text, start, keep_mentions)
             if idx < 0:
                 continue
             if end:

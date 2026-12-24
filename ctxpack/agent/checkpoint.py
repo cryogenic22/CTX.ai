@@ -68,6 +68,7 @@ from .live_set import (
     render_live_preamble,
     resolve_supersedes_target,
 )
+from .transcript_adapters import iter_jsonl
 from .transcript_parser import ParsedTranscript, decision_marker, parse_transcript
 from .unmarked import EVENT, RedactCapture
 
@@ -287,6 +288,15 @@ def build_gist(parsed: ParsedTranscript,
         if len(unresolved) > len(shown):
             header.append(f"- ... {len(unresolved) - len(shown)} more in "
                           f"the ledger (events.jsonl)")
+
+    dropped = parsed.stats.supersedes_dropped
+    if dropped:
+        ids = ", ".join(dropped[:_GIST_CONFLICT_CAP])
+        more = ", ..." if len(dropped) > _GIST_CONFLICT_CAP else ""
+        header += ["", f"_{len(dropped)} `Supersedes:` target(s) NOT recorded "
+                       f"({ids}{more}): each "
+                       "Decision or Constraint takes one target, stated after "
+                       "it in the same message. Restate each one._"]
 
     # Armed-vs-silent coverage. The lint is precision-first, so its normal
     # output is silence — and silence is ambiguous: it reads as "checked,
@@ -1271,20 +1281,12 @@ def _count_transcript_turns(transcript_path: str) -> int:
     """Cheap turn count matching parse_transcript's entry filter."""
     count = 0
     try:
-        with open(transcript_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") not in ("user", "assistant"):
-                    continue
-                if d.get("isSidechain") or d.get("isMeta"):
-                    continue
-                count += 1
+        for d in iter_jsonl(transcript_path):
+            if d.get("type") not in ("user", "assistant"):
+                continue
+            if d.get("isSidechain") or d.get("isMeta"):
+                continue
+            count += 1
     except OSError:
         return 0
     return count

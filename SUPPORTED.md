@@ -22,7 +22,7 @@ version:
 | Stamp | Current value | What a bump means |
 |---|---|---|
 | Ledger event schema `EVENTS_SCHEMA` | `ctx-events/v1` | The on-disk event row (`events.jsonl` and the checkpoint journal). Readers of `ctx-events/v1` keep working across package releases that still declare that schema. A move to `ctx-events/v2` is a ledger break: it ships as a package major, with an explicit migration, and this file changes in the same release. |
-| Extractor `EXTRACTOR_VERSION` | `tp/1.5` | Provenance stamped on each fact. A bump means newly stored fact text may differ. Fact ids stay content-addressed. Unbulleted sentences keep their ids across a tp bump; bulleted sentences hash the stripped sentence (see `ctxpack/core/factid.py`). A tp bump is named in `CHANGELOG.md`. It is not, by itself, a package major. |
+| Extractor `EXTRACTOR_VERSION` | `tp/1.7` | Provenance stamped on each fact. A bump means newly stored fact text may differ. Fact ids stay content-addressed. Unbulleted sentences keep their ids across a tp bump; bulleted sentences hash the stripped sentence, and a sentence that an earlier version cut short gets a new id when it is stored whole (see `ctxpack/core/factid.py`). A tp bump is named in `CHANGELOG.md`. It is not, by itself, a package major. |
 | `.ctx` header | `§CTX v1.0` | The packer grammar (`spec/CTXPACK-SPEC.md`). A breaking grammar change bumps this header version. |
 | Rank policy | `rank/v0-static-priors` | Recorded on checkpoint journal rows so later folds can be compared. A new policy is additive; old rows stay readable. |
 
@@ -168,7 +168,7 @@ Import these. Do not import private helpers, `ctxpack.benchmarks`, or
 | `ctxpack.core.hydrator.list_sections` | Section index. |
 | `ctxpack.core.entity_graph.EntityGraph` | Parents, BFS, path, `query`. |
 | `ctxpack.core.factid.EVENTS_SCHEMA` | Ledger event schema stamp (`ctx-events/v1`). |
-| `ctxpack.core.factid.EXTRACTOR_VERSION` | Extractor stamp (`tp/1.5`). |
+| `ctxpack.core.factid.EXTRACTOR_VERSION` | Extractor stamp (`tp/1.7`). |
 | `ctxpack.agent.checkpoint.run_checkpoint` | Pack a transcript into the ledger. |
 | `ctxpack.agent.checkpoint.read_startup_context` | Text the SessionStart hook injects. |
 | `ctxpack.agent.session_reader.session_resume` | One-call resume. |

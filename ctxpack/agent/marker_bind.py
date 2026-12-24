@@ -29,10 +29,21 @@ SCOPE_PAREN = (
     r")\s+only\s*\))?"
 )
 
+# What may stand before a marker word: bullets, list numbers ("1)") and
+# headings ("###"). Never ``>``: a blockquote is quoted material. The number
+# and heading forms need the space that also makes them a block start, so
+# how the parser joins wrapped lines does not depend on them. The two parts
+# share no text: the second starts at the first bullet with no space after
+# it. If both could take "- ", a long "- - - ..." line would be quadratic.
+MARKER_PREFIX = (r"(?:(?:[-*•]|\d{1,3}[.)]|\#{1,6})\s+)*"
+                 r"(?:[-*•](?!\s)[-*•\s]*)?")
+
 RATIONALE_RE = re.compile(
-    r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
+    r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"rationale(?:\*{1,2}|_{1,2})?\s*:"
 )
+# Bullets only: "## Scope: M3" or "1. Scope: M3" is a section of a document,
+# and must not limit a decision stated above it.
 SCOPE_LINE_RE = re.compile(
     r"(?i)^(?:[-*•]\s*)*(?:\*{1,2}|_{1,2})?"
     r"scope(?:\*{1,2}|_{1,2})?\s*:"
