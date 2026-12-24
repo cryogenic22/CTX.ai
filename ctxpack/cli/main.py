@@ -2784,7 +2784,7 @@ _CLAUDE_MD_MARKER_PREFIX = "<!-- ctxpack:session-memory:"
 # user-facing `ctxpack lessons` footer both derive from it, so a bump can
 # never leave one advertising a stale version (the v5-vs-v6 drift the rc1
 # review caught, where the marker was v6 but the footer still said v5).
-_CLAUDE_MD_VERSION = f"v6.L{LESSONS_VERSION}"
+_CLAUDE_MD_VERSION = f"v7.L{LESSONS_VERSION}"
 _CLAUDE_MD_MARKER = f"{_CLAUDE_MD_MARKER_PREFIX}{_CLAUDE_MD_VERSION} -->"
 _CLAUDE_MD_END = "<!-- /ctxpack:session-memory -->"
 
@@ -2854,7 +2854,7 @@ FIRST**; fall back to grepping the raw transcript only if it fails
   transcript)
 
 **Decision convention (load-bearing):** state every nontrivial decision
-(design choice, root cause, chosen fix, abandoned approach) in your reply
+(design choice, root cause, chosen fix) in your reply
 on its own sentence starting with `Decision:` — e.g. `Decision: use
 exponential backoff with base 750ms because the vendor limit is 40
 req/min.` The deterministic parser extracts these; unmarked decisions in
@@ -2862,8 +2862,11 @@ free prose are often missed. State marker lines in the turn-FINAL
 message (the reply that ends your turn): Claude Code 2.1.x does not
 reliably persist mid-turn assistant text to the transcript, and what
 never reaches the transcript can never reach the ledger — restate
-mid-work decisions in your closing summary. Dead ends the same way:
-"The X approach didn't work because ...". Operating rules you set
+mid-work decisions in your closing summary. State an approach not to retry
+on its own line starting with `Dead end:` or `Rejected:`, not `Decision:`,
+e.g. `Dead end: the polling approach didn't work because it deadlocked.`
+Those lines go on the do-not-retry list; a `Decision:` sentence does not.
+Operating rules you set
 yourself the same way, sentence-leading: `Constraint: eval results are
 immutable — write new versioned files, never overwrite.`
 

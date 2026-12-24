@@ -62,7 +62,8 @@ This idempotently wires four things:
    says what was searched.
 3. **CLAUDE.md conventions** (marker-guarded, versioned block) — tells
    every session to state decisions as `Decision: ...` lines (and its own
-   operating rules as `Constraint: ...`) and to use the ledger read path
+   operating rules as `Constraint: ...`), to state an approach not to retry
+   as `Dead end: ...` or `Rejected: ...`, and to use the ledger read path
    before grepping the transcript.
 4. **`.claude/ctx/` ledger dir** — commit it to git if you want the
    memory shared across machines and reviewable in PRs (recommended).
@@ -200,8 +201,9 @@ under "Supersession unresolved". `docs/verify-ci.md` has the full rule.
   not part of the capture contract. Dead ends use the same kind of
   explicit line (`Rejected:` or `Dead end:`), which lists them under
   "Failed approaches (do not retry)". A `Decision:` sentence is not
-  listed there, even when it says what failed, but a sentence after it
-  that says so is. A sentence-leading
+  listed there, even when it says what failed. A failure told without a
+  marker is listed only in a few fixed phrasings, such as "didn't work
+  because", so use the marker. A sentence-leading
   `Rationale:` is banked and linked, with `Rejected:` and `Dead end:`,
   to the nearest preceding `Decision:` or `Constraint:` in the same
   turn. The link does not cross turns. The brief indents those lines
