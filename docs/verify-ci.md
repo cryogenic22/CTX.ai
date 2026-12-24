@@ -159,7 +159,10 @@ A retention receipt can account for a deleted session file.
 A failed check emits `LEDGER_TAMPERED`. It blocks when a contract is in
 use or when included in `--block`. `ctxpack brief` warns on stderr and
 continues to print its normal output. Use `ctxpack brief --strict` to
-return exit 1 and suppress stdout on an integrity failure. SessionStart
+return exit 1 and suppress stdout on an integrity failure. It does the same,
+and says so on stderr, when `events.jsonl`, `plan.md` or `plan.json` holds
+bytes that are not UTF-8. A torn row, or a plan that is not valid JSON, is
+named on stderr and does not stop the brief. SessionStart
 records the failure and prepends a budgeted warning to the injected
 brief while keeping the hook fail-open.
 

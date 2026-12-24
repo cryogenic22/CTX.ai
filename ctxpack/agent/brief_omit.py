@@ -3,6 +3,10 @@
 :data:`MANIFEST_HOLD_CHARS` is the fixed room for the sorted id list.
 Open constraints are named outside that list, one line each, never as
 a count. Ids are lowercase. Recall is ``ctxpack session why <id>``.
+
+When that tail does not fit, :func:`bounded_tail` takes its place. It names
+as many open constraints as fit, and its last line counts everything it did
+not name and gives the command that prints it.
 """
 
 from __future__ import annotations
@@ -103,6 +107,63 @@ def dropped_facts(items: Sequence, shown_ids: set[str]) -> tuple[list, list]:
         if is_fact_id(item.record_id):
             others.append(item.record_id)
     return constraints, others
+
+
+def more_line(dropped: dict, priority: Sequence[str], nouns: dict,
+              command: str) -> str:
+    """``... and 12 more constraints, 3 more decisions; run `command`.``"""
+    parts = []
+    for name in priority:
+        count = int(dropped.get(name, 0))
+        if count > 0:
+            parts.append(f"{count} more {nouns[name][0 if count == 1 else 1]}")
+    return f"... and {', '.join(parts)}; run `{command}`." if parts else ""
+
+
+def is_bounded(tail: str) -> bool:
+    """Whether ``tail`` ends with :func:`more_line`."""
+    return tail.rpartition("\n")[2].startswith("... and ")
+
+
+def bounded_tail(
+    dropped: dict, constraints: Sequence[tuple[str, str]],
+    other_ids: Sequence[str], priority: Sequence[str], nouns: dict,
+    *, room: int, command: str,
+) -> str:
+    """An omission block of at most ``room`` characters.
+
+    ``constraints`` are named in the order given, with their full text while
+    it fits, else by id. The block is never shorter than its first and last
+    line, so the caller checks that those fit.
+    """
+    def last(named: int) -> str:
+        rest = dict(dropped)
+        rest["constraints"] = rest.get("constraints", 0) - named
+        return more_line(rest, priority, nouns, command)
+
+    # Naming a row can only shorten the last line, so its longest form is held.
+    left = room - len(last(0)) - 1
+    title = [_NAMED, "## Omitted constraints"]
+    names: list[str] = []
+    used = len("\n".join(title)) + len(RECALL_LINE) + 1
+    for fid, text in constraints:
+        for line in (f"- `{fid}`: {_one_line(text)}", f"- `{fid}`"):
+            if used + len(line) + 1 <= left:
+                names.append(line)
+                used += len(line) + 1
+                break
+        else:
+            break
+    parts = [*title, *names] if names else ["Omitted by budget:"]
+    if not names:
+        used = len(parts[0]) + len(RECALL_LINE) + 1
+    listed = id_line(other_ids, min(MANIFEST_HOLD_CHARS, left - used - 1))
+    if listed:
+        parts.append(listed)
+    if names or listed:
+        parts.append(RECALL_LINE)
+    closing = last(len(names))
+    return "\n".join([*parts, closing] if closing else parts)
 
 
 def render_tail(
