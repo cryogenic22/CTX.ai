@@ -246,6 +246,10 @@ under "Supersession unresolved". `docs/verify-ci.md` has the full rule.
   `Constraint: ...` in an assistant reply banks as a CONSTRAINT with turn
   provenance — use it for operating rules the agent sets for itself
   (review gates, immutability rules, "do not merge until X").
+- **Put a marked line in one sentence.** Only the first sentence after a
+  `Decision:` or `Constraint:` marker is stored as the decision or the rule, and
+  nothing reports the rest. Join the parts with a comma or `because`, or give the
+  second part its own marker.
 - **Keep a marked rule on one line.** Known limit: the rule is cut at a line
   break when it is a list item or heading and the next line is not indented
   (under a heading, any next line), or when the line ends on a full stop,
@@ -274,7 +278,11 @@ under "Supersession unresolved". `docs/verify-ci.md` has the full rule.
   synthetic-test-only; gist surfacing and
   top-of-gist conflict warnings stay gated until real ledgers produce edges.
 - **Commit `.claude/ctx/`.** A committed ledger is what other clones of
-  the branch can read.
+  the branch can read. Two pull requests that both commit it conflict once one
+  of them merges, and keeping both sides is reported as `LEDGER_TAMPERED`.
+  [Parallel pull requests](verify-ci.md#parallel-pull-requests) has the steps
+  for a merge, a rebase and a revert, and the simpler rule: keep the ledger out
+  of feature branches.
 - **One ledger per project.** The Claude Code hooks write to the project's
   ledger even after the agent has changed into a subdirectory. They use
   `CLAUDE_PROJECT_DIR` when the current directory is inside it, else they
@@ -290,9 +298,10 @@ under "Supersession unresolved". `docs/verify-ci.md` has the full rule.
   read `.claude/ctx` in the current directory when `--ledger` is omitted.
   If there is none, they find the project's ledger the same way the hooks
   do. If both exist, a note on stderr names the one that was not
-  read. `ctxpack checkpoint` writes to the directory it is run in. To use
-  the project's ledger from a subdirectory, pass
-  `--out <project>/.claude/ctx`. Older versions could leave a second
+  read. `ctxpack checkpoint` looks for the transcript of the directory it is
+  run in, and writes there, so run it from the project root. From a
+  subdirectory, `--out <project>/.claude/ctx` alone fails with "No Claude Code
+  transcript found". Pass `--transcript <session>.jsonl` as well. Older versions could leave a second
   `.claude/ctx` in a subdirectory. The hooks no longer use it, and it is
   not merged or deleted. In that directory, read the project's ledger with
   `ctxpack session resume --ledger <project>/.claude/ctx`.

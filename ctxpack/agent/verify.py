@@ -452,6 +452,10 @@ def _report(
         max_findings, implicit, ratified, governance.source, coverage)
 
 
+_PARALLEL_HINT = ("; if parallel branches both committed the ledger, see "
+                  "'Parallel pull requests' in docs/verify-ci.md")
+
+
 def _committed_integrity_findings(
     git: GitRepo, base: str, head: str, selected: str | None,
     prepared_base: Path | None,
@@ -486,7 +490,9 @@ def _committed_integrity_findings(
                     if rewrite:
                         issues.append(rewrite)
             findings.extend(_finding(
-                "LEDGER_TAMPERED", relative, "ledger integrity check failed", issue, None,
+                "LEDGER_TAMPERED", relative, "ledger integrity check failed" + (
+                    _PARALLEL_HINT if issue.startswith(("chain break", "journal rewritten"))
+                    else ""), issue, None,
             ) for issue in sorted(set(issues)))
             # Only the head matters: a base left mid-checkpoint may be settled here.
             findings.extend(_finding(
