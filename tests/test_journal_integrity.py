@@ -229,7 +229,9 @@ def test_3c_clean_main_ledger_and_3h_brief_bytes(repo):
                                  contract=False), 0)
     brief = _cmd(repo, "brief", "--ledger", LEDGER)
     assert brief.returncode == 0 and brief.stderr == b""
-    expected = "771f6ea5891ae33e61f206de889fcceb3041cb6d4490c577b5b9ea82019598e8" if sys.platform == "win32" else "225adcf6a755a56d5ec868b7f2ebf64a48343211e865079daf7627af9f0c2c2b"
+    # Repinned when unmarked rows left the binding sections: this ledger
+    # holds 13 of them. The Windows value is the same text with CRLF.
+    expected = "ce6619e980b39351f235fbce80ffadd9db511a6deaaf3dfc1b581144913ceae0" if sys.platform == "win32" else "e57d6a47413fb4db29ac3799fe072fda340e264cdfb9fa6df6e5f91d9d10b3d7"
     assert _digest(brief.stdout) == expected
 
 

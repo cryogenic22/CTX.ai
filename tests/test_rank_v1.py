@@ -264,26 +264,29 @@ def test_gist_literal_cap_keeps_highest_rank_identifiers(tmp_path,
 
 def test_gist_trim_evicts_lowest_rank_decision_first(tmp_path, monkeypatch):
     import ctxpack.agent.checkpoint as cp
-    from ctxpack.agent.transcript_parser import parse_transcript
+    from ctxpack.agent.transcript_parser import decision_marker, parse_transcript
 
+    # Both rows are marked: an unmarked decision is not rendered at all.
     entries = [_entry("assistant", [{"type": "text", "text":
         "Decision: keep the auth flow single-tenant because the SLA "
         "demands isolation.\n"
-        "We chose sqlite for the scratch queue."}])]
+        "Verdict: sqlite is enough for the scratch queue."}])]
     parsed = parse_transcript(_write(tmp_path, entries))
     decisions = [e for e in parsed.corpus.entities
                  if e.name.startswith("DECISION")]
     assert len(decisions) == 2
     ranks = {_fid(e): rank.prior_for(
         "DECISION",
-        basis=next(f.value for f in e.fields if f.key == "BASIS"))
+        basis=next(f.value for f in e.fields if f.key == "BASIS"),
+        marker=decision_marker(
+            next(f.value for f in e.fields if f.key == "DECISION")))
         for e in decisions}
 
     full = cp.build_gist(parsed, ranks=ranks)
     monkeypatch.setattr(cp, "GIST_BPE_BUDGET", cp._count_bpe(full) - 1)
     trimmed = cp.build_gist(parsed, ranks=ranks)
     assert "auth flow single-tenant" in trimmed   # marker decision survives
-    assert "sqlite" not in trimmed                # inferred junk evicted
+    assert "sqlite" not in trimmed                # self-assessment evicted
 
 
 def test_legacy_gist_unchanged_without_ranks(tmp_path):

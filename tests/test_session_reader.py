@@ -152,10 +152,12 @@ def test_decisions_trio(ledger):
     doc, sid = load_session(ledger)
     result = session_decisions(doc, sid)
     assert result["counts"]["decisions"] == 1
-    assert result["counts"]["constraints"] == 1
+    # The user's sentence carries no marker, so it is listed apart.
+    assert result["counts"]["constraints"] == 0
+    assert result["counts"]["unmarked"] == 1
     assert result["counts"]["failed_approaches"] == 1
     assert "exponential backoff" in result["decisions"][0]["text"]
-    assert "Do not touch the auth service" in result["constraints"][0]["text"]
+    assert "Do not touch the auth service" in result["unmarked"][0]["text"]
     assert result["decisions"][0]["turn"] == 1
 
 
@@ -345,7 +347,9 @@ def test_session_resume_one_call(ledger):
     assert "exponential backoff" in result["gist"]
     assert "didn't work" in result["gist"]
     assert result["counts"]["decisions"] == 1
-    assert result["counts"]["constraints"] == 1
+    assert result["counts"]["constraints"] == 0
+    assert result["counts"]["unmarked"] == 1
+    assert "Do not touch the auth service" in result["gist"]
     assert "exponential backoff" in result["decisions"][0]["text"]
     assert result["counts"]["literals"] == len(result["literals"])
 

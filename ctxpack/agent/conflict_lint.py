@@ -76,7 +76,7 @@ import os
 import re
 from datetime import datetime
 from functools import partial
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from .live_set import resolve_supersedes_target
 from .transcript_parser import decision_marker
@@ -295,9 +295,9 @@ def _banked_constraints(
         current_session_id: str,
         life: _Lifecycle,
         meta: "Optional[dict]" = None,
-) -> "tuple[list[tuple[str, str, str, None]], int]":
-    """(fact_id, src, text, turn=None) for constraints of sessions that
-    first-checkpointed earlier than the current one (journal order), and
+) -> "tuple[list[tuple[str, str, str, None, bool]], int]":
+    """(fact_id, src, text, turn=None, unmarked) for constraints of sessions
+    that first-checkpointed earlier than the current one (journal order), and
     the current session's number in ``life``, which is filled from every
     other ledger here: a later session cannot clear a row, but a fact it
     states again stands again.
@@ -305,6 +305,7 @@ def _banked_constraints(
     they apply to every turn of the current session. An unreadable
     ledger is skipped fail-open and counted in meta['ledgers_skipped']
     so a silent coverage gap is visible in the journal."""
+    from .live_set import is_unmarked
     from .ledger import (
         _kind_of,
         _kv,
@@ -342,7 +343,7 @@ def _banked_constraints(
     order += [stem for stem in list_session_stems(out_dir)
               if stem not in order]
     ends, journalled, digests = _journal_ends(out_dir)
-    rows: "list[tuple[str, str, str, None]]" = []
+    rows: "list[tuple[str, str, str, None, bool]]" = []
     paths = committed_paths(out_dir)
     for index, sid in enumerate(order):
         if index >= cut and sid == own:
@@ -369,7 +370,8 @@ def _banked_constraints(
             if not text:
                 continue
             rows.append((_kv(section, "FACT-ID"),
-                         f"s:{sid}#turn{_turn_of(section)}", text, None))
+                         f"s:{sid}#turn{_turn_of(section)}", text, None,
+                         is_unmarked("CONSTRAINT", _kv(section, "BASIS"), text)))
         noted = journalled.get(sid)
         for item in noted if index < cut and isinstance(noted, list) else ():
             if isinstance(item, dict) and isinstance(item.get("turn"), int):
@@ -380,12 +382,22 @@ def _banked_constraints(
     return rows, len(order)
 
 
+def retired_ids(out_dir: str, fact_ids: "Iterable[str]") -> "set[str]":
+    """The ids whose retirement recorded times prove came last."""
+    wanted = set(fact_ids)
+    if not wanted:
+        return set()
+    life = _Lifecycle()
+    _banked_constraints(out_dir, "", life)
+    return {fid for fid in wanted if life.retired(fid)}
+
+
 def lint_decisions(corpus_entities, out_dir: str,
                    current_session_id: str,
                    protected: "Optional[list[dict]]" = None,
                    meta: "Optional[dict]" = None,
-                   ignore: "Optional[Callable[[str, str], bool]]" = None,
-                   ) -> "list[dict]":
+                   ignore: "Optional[Callable[[str, str], bool]]" = None, *,
+                   marked_only: bool = False) -> "list[dict]":
     """Lint the current session's canonical decisions against durable
     memory. Returns conflict rows (resolved ones included, flagged) —
     deterministic for a given (corpus, other ledgers, protected.json).
@@ -402,8 +414,17 @@ def lint_decisions(corpus_entities, out_dir: str,
     works when it may only be proof that nothing was in scope.
     ``ignore(decision, constraint)`` lets a caller leave a colliding
     constraint pair out before it takes one of the ``MAX_ROWS`` places or
-    hides another pair with the same ids."""
+    hides another pair with the same ids.
+
+    A constraint taken from unmarked user wording is still compared, since
+    a decision against it is worth showing, and its row says
+    ``against_unmarked``. A fact with several copies counts as unmarked only
+    when every copy the decision is compared with is, so the order of the
+    copies cannot soften a marked rule. ``marked_only`` leaves those
+    constraints out: ``ctxpack verify`` can block a merge, so it compares
+    against marker-stated constraints only."""
     from .ledger import ledger_stem
+    from .live_set import is_unmarked
     try:
         sid_label = ledger_stem(current_session_id or "")
     except Exception:  # noqa: BLE001
@@ -450,7 +471,11 @@ def lint_decisions(corpus_entities, out_dir: str,
             turn = e.sources[0].turn
             constraints.append((_field(e, "FACT-ID"),
                                 f"s:{sid_label}#turn{turn}",
-                                _field(e, "RULE"), turn))
+                                _field(e, "RULE"), turn,
+                                is_unmarked("CONSTRAINT", _field(e, "BASIS"),
+                                            _field(e, "RULE"))))
+    if marked_only:
+        constraints = [row for row in constraints if not row[4]]
 
     rows: "list[dict]" = []
     seen: set = set()
@@ -473,8 +498,10 @@ def lint_decisions(corpus_entities, out_dir: str,
         sup_target = _field(e, "SUPERSEDES-FACT-ID")
         sup_reason = _field(e, "SUPERSEDES-REASON")
         d_retired = life.retired(d_fid) if d_fid else ""
+        marked_ids = {row[0] for row in constraints if row[0] and not row[4]
+                      and (row[3] is None or row[3] < d_turn)}
 
-        for c_fid, c_src, c_text, c_turn in constraints:
+        for c_fid, c_src, c_text, c_turn, c_unmarked in constraints:
             # current-session constraints (int turn) count only when
             # STRICTLY EARLIER than the decision: same-turn is
             # exposition, later-turn would be a retroactive conflict
@@ -505,6 +532,7 @@ def lint_decisions(corpus_entities, out_dir: str,
                 "decision": value[:160],
                 "against_fact_id": c_fid, "against_src": c_src,
                 "against": c_text[:160], "phrase": phrase[:120],
+                "against_unmarked": c_unmarked and c_fid not in marked_ids,
                 "resolved": resolved or bool(lifecycle),
                 "reason": sup_reason if resolved else lifecycle,
                 "lifecycle": lifecycle,

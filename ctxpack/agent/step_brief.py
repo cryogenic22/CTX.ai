@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from ..core.packer.toml_parser import toml_parse
 from ..core.tokens import count_budget, normalize_newlines
-from .brief import _SECTION_TITLES, _Item, _collect_items, _find_settings, _take
+from .brief import (
+    UNMARKED_DECISION, _SECTION_TITLES, _Item, _collect_items, _find_settings,
+    _take, fit_leftover, split_unmarked, unmarked_kinds,
+)
 from .brief_links import place_linked, render_brief
 from .brief_omit import id_line
-from .live_set import scope_ids
+from .live_set import scope_ids, unmarked_note, unmarked_note_short
 from .marker_bind import normalize_path, paths_match, paths_tokens, scope_token
 
-_PRIORITY = ("constraints", "decisions", "dead_ends", "context")
+_PRIORITY = ("constraints", "decisions", "dead_ends", "unmarked", "context")
 _TITLES = {**_SECTION_TITLES, "context": "Captured context"}
 
 
@@ -24,10 +27,12 @@ class StepBrief:
     text: str = ""
     ids: tuple[str, ...] = ()
     dropped_ids: tuple[str, ...] = ()
+    unmarked: int = 0  # rows for this step that no marker line stated
 
     def to_json(self) -> str:
         return json.dumps({
             "text": self.text, "ids": self.ids, "dropped_ids": self.dropped_ids,
+            "unmarked": self.unmarked,
         }, sort_keys=True, ensure_ascii=True) + "\n"
 
 
@@ -80,9 +85,8 @@ def step_brief(
         labels = {}
     items, _ = _collect_items(ledger_dir, done_milestones=done, verbatim=True)
     selected: list[_Item] = []
+    skipped = False  # a row for this step was left out because of ``seen``
     for item in items:
-        if item.record_id in seen_ids:
-            continue
         if item.verbatim:
             if not item.label or item.label not in labels:
                 continue
@@ -90,48 +94,87 @@ def step_brief(
             item = replace(item, kind="context", scope=scope, paths=globs)
             if scope and set(scope_ids("", scope)).issubset(done):
                 continue
-        if item.kind in _PRIORITY and (
+        if item.kind in (*_PRIORITY, UNMARKED_DECISION) and (
             normalized in scope_ids(item.text if not item.verbatim else "", item.scope)
             or paths_match(item.paths, paths)
         ):
-            selected.append(item)
-    anchors = {item.record_id for item in selected}
+            if item.record_id in seen_ids:
+                skipped = True
+            else:
+                selected.append(item)
+    unmarked = unmarked_kinds(selected)
+    matched = {item.record_id for item in selected}
     linked = [
-        item for item in items if item.link_role and item.parent_id in anchors
-        and item.record_id not in seen_ids and item.record_id not in anchors
+        item for item in items if item.link_role and item.parent_id in matched
+        and item.record_id not in matched
     ]
-    if not selected:
-        return StepBrief()
+    skipped = skipped or any(item.record_id in seen_ids for item in linked)
+    linked = [item for item in linked if item.record_id not in seen_ids]
+    selected, extra = split_unmarked(selected + linked)
+    # A rationale has nothing to explain when its decision is only counted.
+    shown_ids = {item.record_id for item in extra if not item.link_role}
+    extra = [item for item in extra
+             if not item.link_role or item.parent_id in shown_ids]
+    if not selected and not extra and (skipped or not unmarked):
+        # Every row was seen before, or none matched the step.
+        return StepBrief(unmarked=len(unmarked))
+    anchors = {item.record_id for item in selected}
     selected = [
         replace(item, parent_id="", link_role="")
         if item.link_role and item.parent_id not in anchors else item
         for item in selected
     ]
-    ordered = sorted(selected + linked, key=lambda item: (
-        _PRIORITY.index(item.kind) if item.kind in _PRIORITY else len(_PRIORITY),
-        item.session_ord, item.turn, item.record_id))
-    return _fit_step(place_linked(ordered), step, budget, unit)
+
+    def order(item: _Item) -> tuple:
+        rank = (_PRIORITY.index(item.kind) if item.kind in _PRIORITY
+                else len(_PRIORITY))
+        return rank, item.session_ord, item.turn, item.record_id
+
+    text, chosen, tail = _fit_step(
+        place_linked(sorted(selected, key=order)), step, budget, unit)
+
+    def assemble(rows: Sequence[_Item], note: str) -> str:
+        return _render_step(
+            [*chosen, *rows], step, f"{tail}\n{note}" if tail else note)
+
+    if unmarked:
+        notes = (unmarked_note(unmarked, "for this step"),
+                 unmarked_note_short(len(unmarked)))
+        added, rows = fit_leftover(
+            sorted(extra, key=order), notes, assemble, budget, unit)
+        text = added or text
+        chosen = chosen + rows
+    return StepBrief(
+        text, tuple(item.record_id for item in chosen),
+        _omitted(selected + extra, chosen), len(unmarked))
 
 
-def _fit_step(items: list[_Item], step: str, budget: int, unit: str) -> StepBrief:
+def _omitted(items: Sequence[_Item], chosen: Sequence[_Item]) -> tuple[str, ...]:
+    return tuple(sorted({item.record_id for item in items}
+                        - {item.record_id for item in chosen}))
+
+
+def _render_step(shown: Sequence[_Item], step: str, tail: str) -> str:
+    body = render_brief(shown, _PRIORITY, _TITLES, (), tail)
+    if not body:
+        return ""
+    return normalize_newlines(
+        f"<<<ctxpack-step v1>>>\nstep {step}\n---\n"
+        f"{body}<<<end ctxpack-step>>>\n")
+
+
+def _fit_step(items: list[_Item], step: str, budget: int,
+              unit: str) -> tuple[str, list[_Item], str]:
+    """The text for ``items``, the rows in it, and the tail it ends with."""
     def render(shown: list[_Item], tail: str = "") -> str:
-        body = render_brief(shown, _PRIORITY, _TITLES, (), tail)
-        if not body:
-            return ""
-        return normalize_newlines(
-            f"<<<ctxpack-step v1>>>\nstep {step}\n---\n"
-            f"{body}<<<end ctxpack-step>>>\n")
+        return _render_step(shown, step, tail)
 
     def choose(tail: str = "") -> list[_Item]:
         return _take(items, lambda shown: (render(shown, tail), {}, {}),
                      budget, unit, require_parent=True)
 
-    def omitted(chosen: list[_Item]) -> tuple[str, ...]:
-        return tuple(sorted({item.record_id for item in items}
-                            - {item.record_id for item in chosen}))
-
     shown = choose()
-    dropped = omitted(shown)
+    dropped = _omitted(items, shown)
     constraints = {item.record_id for item in shown if item.kind == "constraints"}
     # Reserve room for the complete manifest when possible. Each pass can
     # only add omitted IDs, so the loop is bounded by the candidate count.
@@ -140,24 +183,23 @@ def _fit_step(items: list[_Item], step: str, budget: int, unit: str) -> StepBrie
         if count_budget(render([], tail), unit) > budget:
             break
         candidate = choose(tail)
-        updated = omitted(candidate)
+        updated = _omitted(items, candidate)
         if constraints.intersection(updated) and any(
             item.kind == "decisions" for item in candidate
         ):
             break
         if updated == dropped:
-            return StepBrief(render(candidate, tail),
-                             tuple(item.record_id for item in candidate), updated)
+            return render(candidate, tail), candidate, tail
         # A different greedy selection can fit after an earlier row drops.
         # If it reclaims any ID, keep the original complete body and use
         # the space available for a bounded manifest below.
         if not set(dropped).issubset(updated):
             break
         dropped = updated
-    dropped = omitted(shown)
+    dropped = _omitted(items, shown)
     # Measure space in characters, including the wrapper and the newline
     # that separates a manifest from the body.
     cap = budget * 4 if unit == "tokens" else budget
     room = cap - len(render(shown, "x")) + 1
     tail = id_line(dropped, room)
-    return StepBrief(render(shown, tail), tuple(item.record_id for item in shown), dropped)
+    return render(shown, tail), shown, tail

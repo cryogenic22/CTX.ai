@@ -92,9 +92,9 @@ This repository's `blocking_codes` are the ones that mean the pull
 request contradicts or bypasses the ledger, or the attestation check
 cannot be read:
 
-- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint and is not resolved. A constraint that a later fact superseded or retracted is cleared only when that fact gave a reason and the journal proves that it came later. A checkpoint pinned with `--as-of` records no clock time and proves nothing. A `Decision:` line in a commit message or the PR body is not a conflict when it repeats the constraint word for word; only a final `, ever` may differ. A shorter or longer form still conflicts, and so does a repeat with more text on the next line, which may hold an exception. A next line that is itself a marker line is judged on its own. Verify does not read an exception in a later paragraph.
+- `CONSTRAINT_CONFLICT`: a `Decision:` shares a phrase with a live constraint that a marker line stated, and is not resolved. A constraint that a later fact superseded or retracted is cleared only when that fact gave a reason and the journal proves that it came later. A checkpoint pinned with `--as-of` records no clock time and proves nothing. A `Decision:` line in a commit message or the PR body is not a conflict when it repeats the constraint word for word; only a final `, ever` may differ. A shorter or longer form still conflicts, and so does a repeat with more text on the next line, which may hold an exception. A next line that is itself a marker line is judged on its own. Such a repeat, or a `Supersedes:` line with a reason under the decision, also covers the copy of that decision in the ledger, whether or not one of them is bold, at the marker or as a whole line. In a commit message or the PR body, a line with a scope (`Decision (step 4 only):`), a list number (`1. **Decision:**`) or a heading mark (`### Decision:`) is not read, although the ledger accepts it. Write the repeat or the override there as a plain or bulleted `Decision:` line. Bold inside the sentence, as in `Decision: **X**`, is not dropped, so repeat that form as it stands in the ledger. Verify does not read an exception in a later paragraph.
 - `SUPERSEDED_STILL_IN_CODE`: a superseded fact's identifier appears again in a changed file. The `.ctx`, `.md`, `.json` and `.jsonl` files under `.claude/ctx/` and the selected ledger directory are skipped, because the ledger keeps the old choice on record. So are the `.pending` and `.aside-<sha256>` files of a killed checkpoint directly in that directory. Files with such names anywhere else are checked.
-- `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head. A symbol is looked up in every text file, the ledger included. Known gap: a committed ledger goes on naming a removed symbol, so a removed symbol that only the ledger still names is not reported. A decision that orders the removal of a path does not fire for that path: it opens with `delete`, `remove`, `drop` or `retire` and the path, or with `rename` or `replace` and the old path. Only wording recognised in full counts. After the path may come the end of the sentence, `now`, `in this release`, `in favour of Y`, one of a few listed reasons (`because nothing calls it`, `because it is no longer used`), or another such clause (`and use Y`). Every name the decision keeps or puts in its place must be a file or directory at head, whatever its extension, so `drop X in favour of` a library or a class still fires. Any other wording still fires, for example `do not delete X`, `delete X once Y lands`, `remove X from Y`, `drop X as the default`, `drop X in favour of Y next year` or `delete X: rejected`. So does any other live decision or constraint that names a removed path. The ledger keeps one sentence of a decision, so put a condition in the same sentence as the removal: verify cannot see it in the next one. If the check fires on an honest removal, word the decision in one of these forms, or supersede it in a pull request that merges first: facts are read from the base, so superseding it in the pull request that removes the path does not clear it.
+- `STALE_IDENTIFIER`: a live fact names a path or symbol that is present at the merge base and missing at head. A symbol is looked up in every text file, the ledger included. Known gap: a committed ledger goes on naming a removed symbol, so a removed symbol that only the ledger still names is not reported. A decision that orders the removal of a path does not fire for that path, and when a `Decision:` line stated it, neither do rows that only mention the path. An unmarked decision excuses no row but its own. The wording: it opens with `delete`, `remove`, `drop` or `retire` and the path, or with `rename` or `replace` and the old path. Only wording recognised in full counts. After the path may come the end of the sentence, `now`, `in this release`, `in favour of Y`, one of a few listed reasons (`because nothing calls it`, `because it is no longer used`), or another such clause (`and use Y`). Every name the decision keeps or puts in its place must be a file or directory at head, whatever its extension, so `drop X in favour of` a library or a class still fires. Any other wording still fires, for example `do not delete X`, `delete X once Y lands`, `remove X from Y`, `drop X as the default`, `drop X in favour of Y next year` or `delete X: rejected`. So does any other live decision or constraint that names a removed path. The ledger keeps one sentence of a decision, so put a condition in the same sentence as the removal: verify cannot see it in the next one. If the check fires on an honest removal, word the decision in one of these forms, or supersede it in a pull request that merges first: facts are read from the base, so superseding it in the pull request that removes the path does not clear it.
 - `ATTESTATION_SHA_MISMATCH`: a stated SHA is not a prefix of head, a commit with the same tree, or a commit that introduces the same patch against the named base.
 - `VERIFIER_EVIDENCE_MISSING`: the verifier attestation is missing, short, or not a prefix of head. This contract does not set `require_verifier_evidence`, so the code does not fire until that flag is on.
 - `LEDGER_UNAVAILABLE`: `--ci` found the named base commit's `.claude/ctx` missing or unreadable. The workflow passes `--ci`, and this code is in `blocking_codes`, so that case exits 1.
@@ -417,6 +417,30 @@ visible. Pass `--ledger-dir` to read a directory instead. Outside
 tree. In `--ci`, a missing or unreadable ledger emits
 `LEDGER_UNAVAILABLE` (severity `error`) and that code blocks even when
 the blocking list omits it. The evidence is `missing` or `unreadable`.
+
+## Retracted decisions
+
+`CONSTRAINT_CONFLICT` also reads the decisions in the ledger files a pull
+request changes, when a `Decision:` line stated them, in bold or with a scope
+too. The aliases `Verdict:`, `Conclusion:` and `Confirmed:` are not compared,
+although the brief shows them as decisions. A `Retracted:` line clears a
+decision that was written in bold or with a scope, such as `**Decision:**` or
+`Decision (step 4 only):`. A plain `Decision:` row still counts after a
+retraction.
+
+- A retraction from a session first checkpointed later clears the decision. In
+  the same session, the later turn counts.
+- In one message, a retraction counts as later than the same decision stated
+  beside it, whichever line comes first. A session first checkpointed later
+  reopens it by stating it again.
+- A session keeps one row for a decision it states more than once, dated by the
+  first marked line. So stating it, retracting it and stating it again in one
+  session leaves it cleared.
+- A marker from a session first checkpointed before the retracting session does
+  not reopen the decision, even if it was said later.
+- Otherwise, when the ledger cannot prove the order, the decision stays open. A
+  resumed session that retracts a decision from a newer session is such a case,
+  unless the recorded times prove that the retraction came last.
 
 ## Superseded re-assertion
 

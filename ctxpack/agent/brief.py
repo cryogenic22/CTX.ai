@@ -6,8 +6,14 @@ Priority (highest first, overridable from ``[brief]`` in ``ctxpack.toml``):
 2. constraints — open constraints
 3. decisions
 4. dead_ends — ``FAILED-APPROACH`` rows
-5. plan — ``plan.md`` or ``plan.json`` in the ledger, when present
-6. files — names only, scratch/temp/generated paths left out
+5. unmarked: user sentences banked on wording, without a marker line.
+   They are not binding. Unmarked assistant decisions are only counted
+6. plan — ``plan.md`` or ``plan.json`` in the ledger, when present
+7. files — names only, scratch/temp/generated paths left out
+
+The brief is composed first as if no unmarked row existed. One line that
+counts the unmarked rows and names the command that lists them, and the
+rows themselves, then use the space left over: see :func:`_add_unmarked`.
 
 A code map of those files may follow: top-level symbols and one-line
 signatures from the structural graph. It uses at most
@@ -55,8 +61,9 @@ from .brief_omit import (
 from .code_map import (
     DEFAULT_CODE_MAP_FLOOR,
     DEFAULT_CODE_MAP_SHARE,
-    attach_code_map,
     collect_files,
+    fit_code_map,
+    insert_map,
     section_allowance,
 )
 from .ledger import (
@@ -70,7 +77,10 @@ from .ledger import (
     journal_session_order,
     read_session_document,
 )
-from .live_set import choice_was, live_set_from_records
+from .live_set import (
+    UNMARKED_TITLE, choice_was, live_set_from_records, unmarked_note,
+    unmarked_note_short,
+)
 from .unmarked import EVENT, merge_rows
 
 # When the budget is at least this many characters (or the token count of
@@ -80,11 +90,15 @@ _DEAD_END_FLOOR_CHARS = 1500
 
 DEFAULT_BRIEF_BUDGET = 12000
 DEFAULT_UNIT = "chars"
+# An unmarked assistant decision. No surface renders one; callers count them.
+UNMARKED_DECISION = "unmarked_decision"
+
 DEFAULT_PRIORITY: tuple[str, ...] = (
     "conflicts",
     "constraints",
     "decisions",
     "dead_ends",
+    "unmarked",
     "plan",
     "files",
 )
@@ -94,6 +108,7 @@ _KIND_NOUNS = {
     "constraints": ("constraint", "constraints"),
     "decisions": ("decision", "decisions"),
     "dead_ends": ("dead end", "dead ends"),
+    "unmarked": ("unmarked instruction", "unmarked instructions"),
     "plan": ("plan item", "plan items"),
     "files": ("file", "files"),
 }
@@ -102,6 +117,7 @@ _SECTION_TITLES = {
     "constraints": "Open constraints",
     "decisions": "Decisions",
     "dead_ends": "Dead ends",
+    "unmarked": UNMARKED_TITLE,
     "plan": "Plan progress",
     "files": "Files",
 }
@@ -277,20 +293,36 @@ def brief_result(
             code_map_share=code_map_share, code_map_floor=code_map_floor))
     collected, diagnostics = _collect_items(
         ledger_dir, done_milestones=done_milestones)
+    unmarked = unmarked_kinds(collected)
+    collected, extra = split_unmarked(collected)
     context = [item for item in collected if item.verbatim]
     items = _collapse([item for item in collected if not item.verbatim], order)
+    extra = _collapse(extra, order)
     live = _counts(items, order)
     reserve = _map_reserve(
         ledger_dir, items, resolved_budget, use_map, share, floor)
-    text, shown, dropped, omitted = _fit(
+    main, chosen, tail = _fit(
         items, live, resolved_budget, resolved_unit, order,
         ack_token=token, reserve=reserve)
+    block = ""
     if use_map and share > 0:
-        text = attach_code_map(
-            text, ledger_dir, _file_rows(items),
+        block = fit_code_map(
+            main, ledger_dir, _file_rows(items),
             budget=resolved_budget, unit=resolved_unit, share=share)
+        main = insert_map(main, block)
     text, shown_context, dropped_context = _fit_context(
-        text, context, resolved_budget, resolved_unit)
+        main, context, resolved_budget, resolved_unit)
+    if unmarked and (text or not (items or context)):
+        # With marked rows and no room for any of them, or for the tail that
+        # says so, a line about unmarked rows alone would mislead.
+        text, rows = _add_unmarked(
+            text, main, chosen, tail, block, extra, unmarked,
+            resolved_budget, resolved_unit, order, token)
+        chosen = chosen + rows
+    shown = _counts(chosen, order)
+    live["unmarked"] = _counts(extra, order)["unmarked"]
+    dropped = _diff(live, shown, order)
+    omitted = _omitted_record_ids(items + extra, chosen)
     if context:
         live["constraints"] = live.get("constraints", 0) + len(context)
         shown["constraints"] = shown.get("constraints", 0) + shown_context
@@ -301,6 +333,80 @@ def brief_result(
         shown=shown, dropped=dropped, live=live, ack_token=token,
         diagnostics=tuple(diagnostics), omitted_ids=omitted,
         has_verbatim_context=bool(context), dropped_context=dropped_context)
+
+
+def unmarked_kinds(items: Sequence[_Item]) -> list[str]:
+    """Ledger kind of every unmarked row in ``items``."""
+    kind_of = {"unmarked": "CONSTRAINT", UNMARKED_DECISION: "DECISION"}
+    return [kind_of[item.kind] for item in items if item.kind in kind_of]
+
+
+def split_unmarked(items: Sequence[_Item]) -> tuple[list[_Item], list[_Item]]:
+    """``(marked, extra)``: rows to fit first, and rows for the space left.
+
+    ``extra`` holds unmarked user sentences and any rationale of an unmarked
+    row. Unmarked decisions are left out. A ``Rejected:`` line is a marker
+    line, so it stays in ``marked`` when its decision is unmarked.
+    """
+    loose = {item.record_id for item in items
+             if item.kind in ("unmarked", UNMARKED_DECISION)}
+    marked: list[_Item] = []
+    extra: list[_Item] = []
+    for item in items:
+        if item.kind == UNMARKED_DECISION:
+            continue
+        if item.kind == "unmarked" or (
+                item.link_role == "rationale" and item.parent_id in loose):
+            extra.append(item)
+        else:
+            marked.append(item)
+    return marked, extra
+
+
+def fit_leftover(
+    extra: Sequence[_Item], notes: Sequence[str], assemble, budget: int,
+    unit: str,
+) -> tuple[str, list[_Item]]:
+    """Text and unmarked rows for the space a finished brief left over.
+
+    ``assemble(rows, note)`` renders the finished brief plus these. A note
+    is placed before any row, and the first that fits is used. ``("", [])``
+    when none fits: a row never stands without the count.
+    """
+    for note in notes:
+        if count_budget(assemble([], note), unit) <= budget:
+            rows = _take(
+                place_linked(extra),
+                lambda shown: (assemble(shown, note), {}, {}), budget, unit)
+            return assemble(rows, note), rows
+    return "", []
+
+
+def _add_unmarked(
+    text: str, main: str, chosen: Sequence[_Item], tail: str, block: str,
+    extra: Sequence[_Item], unmarked: Sequence[str], budget: int, unit: str,
+    priority: Sequence[str], ack_token: str,
+) -> tuple[str, list[_Item]]:
+    """Add the count line and unmarked rows without moving anything else.
+
+    ``text`` is the finished brief of the marked rows: ``main``, then the
+    captured context. Every part of it is kept, so the result differs only
+    by the unmarked section and the count line.
+    """
+    ack = _ack_block(ack_token) if ack_token else ""
+    context = text[len(main):]
+    if context and not main:
+        context = "\n" + context
+
+    def assemble(rows: Sequence[_Item], note: str) -> str:
+        body = insert_map(
+            _render([*chosen, *rows], tail, priority=priority), block)
+        return normalize_newlines(f"{body}{note}\n{ack}") + context
+
+    notes = (unmarked_note(unmarked, "across all sessions"),
+             unmarked_note_short(len(unmarked)))
+    added, rows = fit_leftover(extra, notes, assemble, budget, unit)
+    return added or text, rows
 
 
 def _fit_context(
@@ -567,8 +673,9 @@ def _collect_items(ledger_dir: str, *,
             subtype="retracted",
             text=f"- `{fid}` withdrawn{suffix}.",
         ))
-    if live.stale:
-        n = len(live.stale)
+    # A stale unmarked sentence was never binding, so it takes no space here.
+    n = sum(not fact.unmarked for fact in live.stale)
+    if n:
         noun = "item" if n == 1 else "items"
         items.append(_Item(
             kind="conflicts",
@@ -586,6 +693,9 @@ def _collect_items(ledger_dir: str, *,
     }
     for fact in live.facts:
         kind = kind_of.get(fact.kind)
+        if fact.unmarked:
+            kind = ("unmarked" if fact.kind == "CONSTRAINT"
+                    else UNMARKED_DECISION)
         if not kind or not (fact.text or "").strip():
             continue
         parent = ""
@@ -1023,33 +1133,29 @@ def _omitted_record_ids(
 
 def _fit(items: list[_Item], live: dict[str, int], budget: int, unit: str,
          priority: Sequence[str], *, ack_token: str,
-         reserve: int = 0) -> tuple[str, dict[str, int], dict[str, int], tuple[str, ...]]:
+         reserve: int = 0) -> tuple[str, list[_Item], str]:
     """Keep whole facts. The omission tail is part of the measured text.
 
     One oversized fact does not hide a smaller fact behind it. When even
     the tail does not fit, the result is empty. The code-map reserve is
-    freed after the tail. ``omitted_ids`` is every record id not kept,
-    sorted, for ``prompt-wrap``.
+    freed after the tail. Returns the text, the rows kept, and the tail.
     """
     ack = _ack_block(ack_token) if ack_token else ""
     items = place_linked(items)
     items = _with_dead_end_reserve(items, budget, unit, priority)
-    zeros = {name: 0 for name in priority}
     if budget == 0:
-        return "", zeros, dict(live), _omitted_record_ids(items, [])
+        return "", [], ""
 
     def select(tail: str) -> list[_Item]:
         def assemble(shown):
             return _assemble(shown, tail, live=live, priority=priority, ack=ack)
         return _select(items, assemble, budget, unit, reserve, priority)
 
-    chosen, tail = _stabilize(items, select, budget, unit, priority, live)
-    text, shown_counts, dropped = _assemble(
-        chosen, tail, live=live, priority=priority, ack=ack)
-    if count_budget(text, unit) <= budget:
-        return text, shown_counts, dropped, _omitted_record_ids(items, chosen)
-    text, shown_counts, dropped = _assemble(
-        chosen, "", live=live, priority=priority, ack=ack)
-    if count_budget(text, unit) <= budget:
-        return text, shown_counts, dropped, _omitted_record_ids(items, chosen)
-    return "", zeros, dict(live), _omitted_record_ids(items, [])
+    chosen, tail = _stabilize(
+        items, select, budget, unit, priority, live)
+    for piece in (tail, ""):
+        text, _, _ = _assemble(
+            chosen, piece, live=live, priority=priority, ack=ack)
+        if count_budget(text, unit) <= budget:
+            return text, chosen, piece
+    return "", [], ""
