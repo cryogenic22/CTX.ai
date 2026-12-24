@@ -583,18 +583,24 @@ def append_text(path: str, text: str, *, preserve_lf: bool = False) -> None:
     """
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
-    data = text.encode("utf-8")
     from .filelock import ledger_lock
     with ledger_lock(directory):
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        if preserve_lf:
-            flags |= getattr(os, "O_BINARY", 0)
-        fd = os.open(path, flags, 0o644)
-        try:
-            _write_all(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        append_unlocked(path, text, preserve_lf=preserve_lf)
+
+
+def append_unlocked(path: str, text: str, *, preserve_lf: bool = False) -> None:
+    """:func:`append_text` for a caller that holds the lock, or that must
+    report it could not get it. Only for a file nothing rewrites."""
+    data = text.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if preserve_lf:
+        flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
+    try:
+        _write_all(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _read_text(path: str) -> str:

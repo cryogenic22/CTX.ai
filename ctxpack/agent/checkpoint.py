@@ -30,6 +30,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Iterable, Optional
 
 from ..core import factid, rank, redaction
@@ -38,6 +39,7 @@ from ..core.packer.compressor import compress
 from ..core.packer.conflict import detect_conflicts
 from ..core.packer.entity_resolver import resolve_entities
 from ..core.serializer import serialize
+from ..core.tokens import chars_to_budget_tokens, count_budget
 from .capture_config import CaptureConfig, load_capture_config
 from .filelock import ledger_lock
 from .journal_integrity import (
@@ -179,8 +181,85 @@ def _count_bpe(text: str) -> int:
     Optional tiktoken is never imported here, and a missing extra is
     not a different budget.
     """
-    from ..core.tokens import count_budget
     return count_budget(text, "tokens")
+
+
+# Trimming runs under the ledger lock, so it must not render the gist once
+# per dropped fact. ``_count_bpe`` depends only on the length of the text
+# after CR/LF folding, and that length adds up exactly line by line: with
+# its joining newline included, no line's CR can pair with another line's
+# LF. So each step below knows the count the whole text would have had.
+def _line_chars(line: str) -> int:
+    """What ``line`` and the newline after it add to a budget count."""
+    return count_budget(line + "\n", "chars")
+
+
+def _trim_tail(lines: "list[str]", budget: int) -> str:
+    """Drop lines from the end until the text fits or four are left."""
+    keep = len(lines)
+    before = sum(_line_chars(line) for line in lines)
+    while keep > 4:
+        before -= _line_chars(lines[keep - 1])
+        # The last line has no newline after it.
+        size = before + count_budget(lines[keep - 1], "chars")
+        if chars_to_budget_tokens(size) <= budget:
+            break
+        keep -= 1
+    return "\n".join(lines[:keep])
+
+
+def _section_heading(title: str, total: int, shown: int) -> str:
+    """``total`` is 0 for a section that does not report what it left out."""
+    note = (f" (showing {shown} highest-rank of {total} "
+            f"— full set in the ledger)") if shown < total else ""
+    return f"## {title}{note}"
+
+
+def _trim_ranked(header: "list[str]", sections: list, budget: int) -> str:
+    """Drop the lowest-keyed rows of all sections until the text fits.
+
+    ``sections`` holds ``(heading, rows)``: ``heading(count)`` is the line
+    for that many rows and a row is ``(key, line)``. A tied key drops the
+    earlier row. A section with no rows left loses its heading too. Keys
+    never change, so one sort gives the order that taking the minimum again
+    each time would. (:func:`_trim_tail`'s floor of four lines needs no
+    check here: the header has three, and a row brings three more.)
+    """
+    left = [len(rows) for _, rows in sections]
+    size = sum(_line_chars(line) for line in header)
+    for heading, rows in sections:
+        if rows:
+            size += _line_chars("") + _line_chars(heading(len(rows)))
+            size += sum(_line_chars(line) for _, line in rows)
+
+    def too_long() -> bool:
+        # Asked only while a row is left, so the last line is a row. Rows
+        # end in ")", never in a CR, so the newline it lacks counts for one.
+        return chars_to_budget_tokens(size - 1) > budget
+
+    order = [(key, s, r) for s, (_, rows) in enumerate(sections)
+             for r, (key, _line) in enumerate(rows)]
+    if too_long():
+        order.sort(key=lambda item: item[0])
+    dropped = set()
+    for _key, s, r in order:
+        if not too_long():
+            break
+        heading, rows = sections[s]
+        dropped.add((s, r))
+        size -= _line_chars(rows[r][1]) + _line_chars(heading(left[s]))
+        left[s] -= 1
+        if left[s]:
+            size += _line_chars(heading(left[s]))
+        else:
+            size -= _line_chars("")
+    lines = list(header)
+    for s, (heading, rows) in enumerate(sections):
+        if left[s]:
+            lines += ["", heading(left[s])]
+            lines += [line for r, (_key, line) in enumerate(rows)
+                      if (s, r) not in dropped]
+    return "\n".join(lines)
 
 
 # R1 (remediation of C1 Finding 1): the injected gist renders WHOLE facts
@@ -365,17 +444,13 @@ def build_gist(parsed: ParsedTranscript,
             lines.append(f"## {title}{capped_note}")
             for e in matched:
                 lines.append(_entity_line(prefix, e, primary_key))
-        text = "\n".join(lines)
         # Trim from the end until within budget — the section order
         # guarantees constraints/decisions are the last to go.
-        while _count_bpe(text) > GIST_BPE_BUDGET and len(lines) > 4:
-            lines.pop()
-            text = "\n".join(lines)
-        return text
+        return _trim_tail(lines, GIST_BPE_BUDGET)
 
     # rank/v1 path — sections carry their entities so trimming can evict
     # by salience instead of by file position
-    sections: list = []  # (prefix, title, primary_key, entities, total)
+    sections: list = []  # (heading, rows), see _trim_ranked
     for prefix, title, primary_key in _GIST_KINDS:
         matched = [e for e in ents if e.name.startswith(prefix)]
         if not matched:
@@ -390,44 +465,20 @@ def build_gist(parsed: ParsedTranscript,
                                e.name))[:_GIST_LITERAL_CAP]
             keep_ids = {id(e) for e in keep}
             matched = [e for e in matched if id(e) in keep_ids]
-        sections.append((prefix, title, primary_key, matched, total))
-
-    def _render() -> "tuple[str, list[str]]":
-        lines = list(header)
-        for prefix, title, primary_key, matched, total in sections:
-            if not matched:
-                continue
-            note = ""
-            if prefix == "LITERAL" and len(matched) < total:
-                note = (f" (showing {len(matched)} highest-rank of {total} "
-                        f"— full set in the ledger)")
-            lines.append("")
-            lines.append(f"## {title}{note}")
-            for e in matched:
-                lines.append(_entity_line(prefix, e, primary_key))
-        return "\n".join(lines), lines
+        # Evict lowest rank; ties evict the oldest fact first
+        sections.append((
+            partial(_section_heading, title,
+                    total if prefix == "LITERAL" else 0),
+            [((_entity_rank(e, ranks),
+               e.sources[0].turn if e.sources else 0, e.name),
+              _entity_line(prefix, e, primary_key)) for e in matched]))
 
     # Global lowest-rank eviction (not section-ordered): kind priors and
     # the constraint floor already encode the stakes order, and the fold
     # ranks a junk inferred decision BELOW a git_sha — dogfood evidence
     # (KP_SDLC ca35891c) showed section-ordered trimming evicting 23 real
     # identifiers while keeping six junk decision lines.
-    text, lines = _render()
-    while _count_bpe(text) > GIST_BPE_BUDGET and len(lines) > 4:
-        candidates = [(e, matched) for _, _, _, matched, _ in sections
-                      for e in matched]
-        if not candidates:
-            break
-        # Evict lowest rank; ties evict the oldest fact first
-        victim, owner = min(
-            candidates,
-            key=lambda pair: (_entity_rank(pair[0], ranks),
-                              pair[0].sources[0].turn
-                              if pair[0].sources else 0,
-                              pair[0].name))
-        owner.remove(victim)
-        text, lines = _render()
-    return text
+    return _trim_ranked(header, sections, GIST_BPE_BUDGET)
 
 
 def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
@@ -770,9 +821,27 @@ def run_checkpoint(
 
     if capture is None:
         capture = load_capture_config(os.getcwd())
-    parsed = parse_transcript(transcript_path, format_spec=format_spec,
-                              capture=capture, hook_events=hook_events,
-                              redact_capture=redact_capture)
+    parse = partial(_parse_for_checkpoint, transcript_path,
+                    format_spec=format_spec, capture=capture,
+                    # Kept, because a second parse must see them again
+                    hook_events=tuple(hook_events),
+                    redact_capture=redact_capture)
+    parsed = parse()
+    os.makedirs(out_dir, exist_ok=True)
+    with ledger_lock(out_dir):
+        # The parse above ran without the lock. If another checkpoint of
+        # this session has banked more turns since, the transcript has
+        # probably grown, so read it again. One that really was rewound
+        # still has fewer turns and is written as it stands.
+        if _last_checkpoint_turns(
+                out_dir, parsed.session_id) > parsed.last_turn:
+            parsed = parse()
+        return _write_checkpoint(parsed, out_dir, capture, as_of, archive, t0)
+
+
+def _parse_for_checkpoint(transcript_path: str, **options) -> ParsedTranscript:
+    """Parse, and refuse what must never replace a ledger."""
+    parsed = parse_transcript(transcript_path, **options)
     hollow = _hollow_reason(parsed)
     if hollow and not parsed.captured_context:
         raise HollowTranscriptError(
@@ -786,9 +855,7 @@ def run_checkpoint(
     except UnsafeSessionId as exc:
         raise UnsafeSessionId(
             f"refusing to checkpoint {transcript_path}: {exc}") from exc
-    os.makedirs(out_dir, exist_ok=True)
-    with ledger_lock(out_dir):
-        return _write_checkpoint(parsed, out_dir, capture, as_of, archive, t0)
+    return parsed
 
 
 def _write_checkpoint(
@@ -1205,44 +1272,30 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     if preamble:
         header.extend(preamble)
 
-    def _render() -> "tuple[str, list[str]]":
-        lines = list(header)
-        for kind, title in _PROJECT_KINDS:
-            if not rows[kind]:
-                continue
-            lines.append("")
-            lines.append(f"## {title}")
-            for sid, turn, text, _score, fid in rows[kind]:
-                # R1: whole fact, never a mid-text cut; FACT-ID for recovery.
-                # Budget pressure evicts whole facts (below), not fragments.
-                tail = (f" (s:{sid}#turn{turn}, fact {fid})" if fid
-                        else f" (s:{sid}#turn{turn})")
-                lines.append(f"- {text}{tail}")
-        return "\n".join(lines), lines
+    sections: list = []  # (heading, rows), see _trim_ranked
+    for kind, title in _PROJECT_KINDS:
+        shown = []
+        for sid, turn, text, score, fid in rows[kind]:
+            # R1: whole fact, never a mid-text cut; FACT-ID for recovery.
+            # Budget pressure evicts whole facts, not fragments: lowest
+            # rank first, ties evict the oldest row first.
+            tail = (f" (s:{sid}#turn{turn}, fact {fid})" if fid
+                    else f" (s:{sid}#turn{turn})")
+            shown.append(((score, turn, sid, text), f"- {text}{tail}"))
+        sections.append((partial(_section_heading, title, 0), shown))
 
-    text_out, lines = _render()
     if not ranks:
         # Stakes-ordered trim, same policy as the legacy session gist
-        while (_count_bpe(text_out) > PROJECT_GIST_BPE_BUDGET
-               and len(lines) > 4):
-            lines.pop()
-            text_out = "\n".join(lines)
-        return text_out
+        lines = list(header)
+        for heading, shown in sections:
+            if shown:
+                lines += ["", heading(len(shown))]
+                lines += [line for _key, line in shown]
+        return _trim_tail(lines, PROJECT_GIST_BPE_BUDGET)
 
     # Global lowest-rank eviction — same rationale as the session gist:
     # the fold's priors and the constraint floor encode the stakes order
-    while _count_bpe(text_out) > PROJECT_GIST_BPE_BUDGET and len(lines) > 4:
-        candidates = [(row, kind) for kind, _ in _PROJECT_KINDS
-                      for row in rows[kind]]
-        if not candidates:
-            break
-        # Evict lowest rank; ties evict the oldest row first
-        victim, kind = min(candidates,
-                           key=lambda pair: (pair[0][3], pair[0][1],
-                                             pair[0][0], pair[0][2]))
-        rows[kind].remove(victim)
-        text_out, lines = _render()
-    return text_out
+    return _trim_ranked(header, sections, PROJECT_GIST_BPE_BUDGET)
 
 
 def build_brief(out_dir: str = ".claude/ctx", *, done_milestones=(),

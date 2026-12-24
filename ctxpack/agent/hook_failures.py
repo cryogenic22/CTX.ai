@@ -16,7 +16,7 @@ import re
 from typing import Any, Optional
 
 from ..core.errors import ERROR_CLASSES, classify_exception
-from .ledger import append_text
+from .ledger import append_text, append_unlocked
 
 HOOK_FAILURES = "hook-failures.jsonl"
 SCHEMA = "ctx-hook-failures/v1"
@@ -60,7 +60,13 @@ def record_hook_failure(
             "session": _token(session, 80),
         }
         line = json.dumps(row, ensure_ascii=True, sort_keys=True) + "\n"
-        append_text(os.path.join(ledger_dir, HOOK_FAILURES), line)
+        path = os.path.join(ledger_dir, HOOK_FAILURES)
+        if stored == "ledger_lock_timeout":
+            # Waiting for the same lock again would lose the row that says
+            # it was busy. Rows are only ever appended to this file.
+            append_unlocked(path, line)
+        else:
+            append_text(path, line)
     except Exception:
         return
 
