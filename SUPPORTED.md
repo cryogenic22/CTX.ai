@@ -174,7 +174,8 @@ Import these. Do not import private helpers, `ctxpack.benchmarks`, or
 | `ctxpack.agent.checkpoint.run_checkpoint` | Pack a transcript into the ledger. |
 | `ctxpack.agent.checkpoint.read_startup_context` | Text the SessionStart hook injects. |
 | `ctxpack.agent.session_reader.session_resume` | One-call resume. |
-| `ctxpack.agent.session_reader.session_recall` | Recall. |
+| `ctxpack.agent.session_reader.session_recall` | Single-session recall. |
+| `ctxpack.agent.session_reader.session_recall_across` | Recall that goes on to the other sessions after a miss (the CLI default). |
 | `ctxpack.agent.session_reader.session_why` | Single-session why. |
 | `ctxpack.agent.session_reader.session_why_across` | Cross-session why (the CLI default). |
 | `ctxpack.agent.session_reader.session_literals` | Verbatim identifiers. |

@@ -119,6 +119,9 @@ stderr and adds a `ledger_damaged` row to `hook-failures.jsonl`.
   damaged session file belongs to the session being saved, the checkpoint
   names it and then replaces it with one packed from the transcript. Gists
   are always written again, and damage in them is not reported.
+- `ctxpack session recall`, when the latest session has no match, names the
+  damaged rows and the sessions it could not read, and does not claim a
+  search of the full ledger.
 - `ctxpack.toml`: the checkpoint stops and names the line. Its `[capture]`
   rules decide what must stay out of the ledger. A hook records
   `checkpoint_failed`.

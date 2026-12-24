@@ -5,7 +5,8 @@ session-<sid>.ctx + gist. This module is the read path the agent uses
 mid-session, exposed via MCP tools and ``ctxpack session``:
 
 - recall    progressive hydration over a session pack: no args → section
-            index (the L3 pattern: the LLM routes), section/query → prose
+            index (the L3 pattern: the LLM routes), section/query → prose;
+            after a miss in the latest session, the others newest first
 - timeline  every fact in turn order — the ordinal recall models pay
             attention-tax for, served as a lookup
 - decisions the stakes trio (decisions / constraints / failed approaches)
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Optional
 
 from ..core.errors import ParseError
@@ -33,6 +35,7 @@ from ..core.parser import parse
 from ..core.serializer import serialize_section
 from ..core.tokens import estimate_tokens, estimator_label
 from .fact_recall import fact_id_names
+from .journal_integrity import JOURNAL
 from .ledger import (
     _kind_of,
     _kv,
@@ -47,7 +50,9 @@ from .ledger import (
     last_live_session_id,
     list_session_stems,
     read_ledger_text,
+    read_session_document,
     read_session_gist,
+    recency_session_order,
     resolve_explicit,
     stem_on_disk,
 )
@@ -151,6 +156,40 @@ def ledger_facts(doc: CTXDocument) -> list[dict[str, Any]]:
 # ── Tool implementations ──
 
 
+# A counter in each session's pack, not an id of the content.
+_NUMBERED_PER_SESSION = re.compile(r"(ENTITY-)?TOOL-BASH-\d+", re.IGNORECASE)
+
+
+def _numbered(names: str) -> tuple[list[str], list[str]]:
+    """The comma-separated ``names``: those numbered per session, and the rest."""
+    wanted = [n.strip() for n in names.split(",") if n.strip()]
+    numbered = [n for n in wanted if _NUMBERED_PER_SESSION.fullmatch(n)]
+    return numbered, [n for n in wanted if n not in numbered]
+
+
+def _absent_in_session(sid: str, names: str = "") -> str:
+    """The note on a miss that searched one session's document.
+
+    ``names`` are the section names or the key that was asked for. A name
+    that is numbered per session means nothing in a wider search, so the note
+    does not send anyone there for it.
+    """
+    numbered, rest = _numbered(names)
+    own = (f"{_named(numbered)}: numbered per session, so the same number in "
+           "another session is another command." if numbered else "")
+    if numbered and not rest:
+        return (f"No such section in session {sid}: asserted absence for that "
+                f"session only, not for the full ledger. {own} `ctxpack "
+                f"session recall --session {sid}` (MCP: `ctx/session_recall` "
+                "without `section`) lists the names this session has.")
+    return (f"No banked fact matches in session {sid}: asserted absence for "
+            "that session only, not for the full ledger. Another session may "
+            "hold it. Before answering 'not in memory', run `ctxpack session "
+            "why <key>` (MCP: `ctx/why`) or leave out --session (MCP: "
+            "`session`), which search the other sessions too."
+            + (f" {own}" if own else ""))
+
+
 def session_recall(
     doc: CTXDocument,
     sid: str,
@@ -164,7 +203,8 @@ def session_recall(
 
     No section/query → the index (section names + kinds + turns): the LLM
     reads it and calls again with the names it wants — the L3 routing
-    pattern applied to session memory.
+    pattern applied to session memory. This searches ONE session's doc;
+    ``session_recall_across`` goes on to the others after a miss.
     """
     id_names = fact_id_names(doc, section, query)
     if id_names is not None:
@@ -177,9 +217,7 @@ def session_recall(
                 "searched_entities": len(_sections(doc)),
                 "as_of_turn": _max_turn(doc),
                 "text": "",
-                "note": ("No banked fact matches — asserted absence after "
-                         "searching the full ledger, not an error. Answer "
-                         "'not in memory' rather than inferring a value."),
+                "note": _absent_in_session(sid),
             }
         section = ",".join(id_names)
         query = ""
@@ -225,9 +263,7 @@ def session_recall(
             "searched_entities": len(_sections(doc)),
             "as_of_turn": _max_turn(doc),
             "text": "",
-            "note": ("No banked fact matches — asserted absence after "
-                     "searching the full ledger, not an error. Answer "
-                     "'not in memory' rather than inferring a value."),
+            "note": _absent_in_session(sid, section),
         }
     prose: list[str] = []
     for s in result.sections:
@@ -245,6 +281,136 @@ def session_recall(
         "token_estimator": estimator_label("prose"),
         "text": text,
     }
+
+
+def _newest_first(ledger_dir: str, paths: dict[str, str]) -> list[str]:
+    """Every session of the ledger, in the brief's order, newest first.
+
+    Files that no journal row names have no known age and come last.
+    """
+    order = recency_session_order(ledger_dir)
+    return list(dict.fromkeys([*reversed(order), *sorted(paths)]))
+
+
+def _not_current(ledger_dir: str, text: str) -> tuple[str, set[str]]:
+    """Names the facts in ``text`` that any session withdrew, or ``""``.
+
+    Also the names of the session files that could not be read, whose
+    withdrawals are not known.
+    """
+    from .brief import _load_ledger
+    from .live_set import live_set_from_records
+
+    records, _files, diagnostics = _load_ledger(ledger_dir)
+    live_ids = live_set_from_records(records).live_ids
+    gone = {row["supersedes"]: "superseded" for row in records}
+    gone.update((row["retracts"], "retracted") for row in records)
+    named = [f"{fid} was {what}" for fid, what in sorted(gone.items())
+             if fid and fid not in live_ids and fid in text]
+    note = f" No longer current: {', '.join(named)}." if named else ""
+    return note, {row["path"] for row in diagnostics}
+
+
+def session_recall_across(ledger_dir: str, doc: CTXDocument, sid: str,
+                          **kwargs: Any) -> dict[str, Any]:
+    """``session_recall`` on the latest session, then on the others.
+
+    ``doc`` and ``sid`` are the latest session. When it answers, its result
+    is returned as it is. After a miss the other sessions are searched
+    newest first, and the first one that matches is returned under its own
+    ``session``. The ``note`` says what was searched and what was not, and
+    names every session, journal row and event row that could not be read.
+    A TOOL-BASH-NNNN name is not looked up in the others, where the same
+    number is another command.
+    """
+    result = session_recall(doc, sid, **kwargs)
+    if result.get("found") is not False:
+        return result
+    numbered, names = _numbered(kwargs.get("section") or "")
+    damage = _damaged_rows(ledger_dir)
+    caveat = ""
+    if numbered:
+        caveat = (f" {_named(numbered)}: numbered per session, so looked up "
+                  f"in the latest session ({sid}) only. Use --session (MCP: "
+                  "`session`) to read it from another one.")
+        if not names:
+            return {**result, "note": "No such section: asserted absence for "
+                                      "one session, not for the full ledger."
+                                      + damage + caveat}
+        kwargs["section"] = ",".join(names)
+    paths = committed_paths(ledger_dir)
+    others = [s for s in _newest_first(ledger_dir, paths) if s != sid]
+    misses = [result]
+    unread: list[str] = []
+    gone: list[str] = []
+    for index, other in enumerate(others):
+        if other not in paths:
+            gone.append(other)
+            continue
+        other_doc, _diagnostic = read_session_document(paths[other])
+        if other_doc is None:
+            unread.append(other)
+            continue
+        hit = session_recall(other_doc, other, **kwargs)
+        if hit["found"]:
+            withdrawn, broken = _not_current(ledger_dir, hit["text"])
+            rest = [s for s in others[index + 1:] if s in paths]
+            gone += [s for s in others[index + 1:] if s not in paths]
+            unread += [s for s in rest if os.path.basename(paths[s]) in broken]
+            left = len(set(rest) - set(unread))
+            note = (f"Not in the latest session ({sid}). Found in session "
+                    f"{other}, searching newest first; other sessions not "
+                    f"searched: {left}."
+                    + (" `ctxpack session why <key>` (MCP: `ctx/why`) reads "
+                       "every session." if left else "")
+                    + _not_searched(unread, gone) + withdrawn + damage
+                    + caveat)
+            return {**hit, "sessions_searched": len(misses) + 1, "note": note}
+        misses.append(hit)
+    if unread or gone or damage:
+        note = ("No banked fact matches in any session that could be read: "
+                "asserted absence for those only, not for the full ledger."
+                + _not_searched(unread, gone) + damage
+                + " Say so rather than answering 'not in memory'.")
+    else:
+        note = ("No banked fact matches in any session: asserted absence "
+                "after searching the full ledger, not an error. Answer "
+                "'not in memory' rather than inferring a value.")
+    return {
+        "found": False,
+        "sections_matched": 0,
+        "sections_available": sum(m["sections_available"] for m in misses),
+        "sessions_searched": len(misses),
+        "searched_entities": sum(m["searched_entities"] for m in misses),
+        "as_of_turn": max(m["as_of_turn"] for m in misses),
+        "text": "",
+        "note": note + caveat,
+    }
+
+
+def _not_searched(unread: list[str], gone: list[str]) -> str:
+    """The sessions that could not be looked into, reached or not."""
+    note = f" Could not be read: {_named(unread)}." if unread else ""
+    if gone:                      # deleted, by `ctxpack retention` or by hand
+        note += f" No longer in the ledger: {_named(gone)}."
+    return note
+
+
+def _damaged_rows(ledger_dir: str) -> str:
+    """The journal and event rows that every reader passes over, or ``""``."""
+    from .ledger_damage import EVENTS, damaged_lines, ledger_damage
+
+    rows = [damaged_lines(item) for item in ledger_damage(ledger_dir)
+            if item["file"] in (JOURNAL, EVENTS)]
+    return (f" DAMAGED and not used: {'; '.join(rows)}. A session, a "
+            "retraction or a supersession recorded there may be missing from "
+            "this answer. `ctxpack status` says what to do." if rows else "")
+
+
+def _named(sids: list[str]) -> str:
+    """Names for a note, at most five of them."""
+    more = f" and {len(sids) - 5} more" if len(sids) > 5 else ""
+    return ", ".join(sids[:5]) + more
 
 
 def session_timeline(
@@ -555,10 +721,7 @@ def session_why(doc: CTXDocument, sid: str, key: str,
         return {"session": sid, "key": key, "matches": [], "count": 0,
                 "found": False, "searched_entities": searched,
                 "as_of_turn": max_turn,
-                "note": ("No banked fact matches this key — asserted "
-                         "absence after searching the full ledger, not "
-                         "an error. Answer 'not in memory' rather than "
-                         "inferring a value.")}
+                "note": _absent_in_session(sid, key)}
     note = _CHAIN_NOTE if any(m["superseded_chains"] for m in matches) else ""
     forked = _annotate_supersession(matches, ledger_dir)
     if forked and not note:
