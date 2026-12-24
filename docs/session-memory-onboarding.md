@@ -188,7 +188,10 @@ or a withdrawal. It does not restate the old fact as the current decision.
 - **State decisions explicitly.** A sentence-leading `Decision: use X because Y`
   is extracted with turn provenance. The same content with no marker is
   not part of the capture contract. Dead ends use the same kind of
-  explicit line (`Rejected:` or `Dead end:`). A sentence-leading
+  explicit line (`Rejected:` or `Dead end:`), which lists them under
+  "Failed approaches (do not retry)". A `Decision:` sentence is not
+  listed there, even when it says what failed, but a sentence after it
+  that says so is. A sentence-leading
   `Rationale:` is banked and linked, with `Rejected:` and `Dead end:`,
   to the nearest preceding `Decision:` or `Constraint:` in the same
   turn. The link does not cross turns. The brief indents those lines

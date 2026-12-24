@@ -426,6 +426,14 @@ def build_gist(parsed: ParsedTranscript,
                        "Decision or Constraint takes one target, stated after "
                        "it in the same message. Restate each one._"]
 
+    cut = parsed.stats.number_cut
+    if cut:
+        header += ["", f"_{len(cut)} statement(s) may have lost a number "
+                       f"({', '.join(cut)}): the text stops at `max.`, `min.`, "
+                       "`approx.` or `no.` and a number came next. State each "
+                       "one again on one line, without the abbreviation, with "
+                       "a `Supersedes:` line._"]
+
     # Armed-vs-silent coverage. The lint is precision-first, so its normal
     # output is silence — and silence is ambiguous: it reads as "checked,
     # clean" when it may mean "nothing was in scope" or "the lint

@@ -225,7 +225,8 @@ def _is_timestamp_noise(sentence: str) -> bool:
 # Sentence-start dead-end markers. Same anchoring and use-versus-mention
 # guard as Decision: (match runs on backtick-stripped prose). These bank
 # FAILED-APPROACH with basis marker_stated. The verb pattern below stays
-# the inferred path for unmarked "didn't work" / "failed because" lines.
+# the inferred path for unmarked "didn't work" / "failed because" lines. A
+# decision marker wins over it, also in "Decision: x didn't work because y".
 _FAILED_MARKER_RE = re.compile(
     r"(?i)^" + MARKER_PREFIX + r"(?:\*{1,2}|_{1,2})?"
     r"(?:rejected|dead end)(?:\*{1,2}|_{1,2})?\s*:"
@@ -243,6 +244,8 @@ _FAILED_RE = re.compile(
 # must be followed by whitespace, so a negation ("Don't", "Never") is
 # never consumed. Repeated bullets ("- - Do not") collapse together.
 _LEADING_LIST_RE = re.compile(r"^(?:(?:[-*•>]|\d{1,3}[.)])\s+)+")
+# The same with ``>``, spaces after it or not.
+_QUOTE_PREFIX_RE = re.compile(r"^(?:(?:[-*•]|\d{1,3}[.)])\s+|>\s*)+")
 
 
 def strip_leading_list_marker(text: str) -> str:
@@ -318,6 +321,16 @@ _NUMBER_ENDS = (r"[.!?]?\s*\Z|\n(?:\n|[-*•\#>|]|\d+[.)]\s|[A-Z][a-z]+: )"
                 r"| and (?:never|always|not|no|do|must)\b")
 _NUMBER_RE = re.compile(rf"{_NUMBER}(?=[,;]|{_NUMBER_ENDS})")
 _COUNT_RE = re.compile(rf"{_NUMBER} [a-z][\w-]*(?=[.!?]\s|{_NUMBER_ENDS})")
+# In a marker statement a number after "max." is kept by default: a limit
+# without its number is worse than one with the next sentence attached.
+_BEFORE_NUMBER_RE = re.compile(
+    r"(?i)(?<![\w.])(?:(?P<count>max|min|approx)|no)\.$")
+_NEXT_NUMBER_RE = re.compile(r"(?:[^\w\s]|_)* ?\d")
+# "2. ", "1b) ", "1.2.Never": the next item of a list.
+_LIST_NUMBER_RE = re.compile(
+    r"(?:[^\w\s]|_)*\d+(?:\.\d+)*\.?[A-Za-z]?[.)]+[*_`]*(?=[ \t]|[A-Z]|\Z)")
+# "max. 3 files\nchanged": a remark wrapped after a list item.
+_WRAPPED_NUMBER_RE = re.compile(rf"{_NUMBER}(?: [\w-]+)?\n(?=[a-z])")
 
 
 def _ends_in_abbreviation(text: str, start: int, stop: "re.Match[str]") -> bool:
@@ -334,6 +347,32 @@ def _ends_in_abbreviation(text: str, start: int, stop: "re.Match[str]") -> bool:
         ((m.group("count") or m.group("number"))
          and _NUMBER_RE.match(text, after))
         or (m.group("count") and _COUNT_RE.match(text, after)))
+
+
+def _takes_limit(text: str, start: int, stop: "re.Match[str]",
+                 head: str) -> bool:
+    """True when the marker statement from ``start``, which opens with
+    ``head``, reaches ``stop`` (a split point) at "max." or "min." and the
+    number after it is its limit.
+    It is not when it looks like a list number, when a marker or decision
+    wording of its own follows it, or when a remark wraps after it."""
+    after = stop.end()
+    abbrev = _BEFORE_NUMBER_RE.search(
+        text[max(start, stop.start() - _ABBREV_WINDOW):stop.start()])
+    if (not abbrev or not abbrev.group("count")
+            or not _NEXT_NUMBER_RE.match(text, after)
+            or not leads_with_marker(_prose_of(head))):
+        return False
+    end = _SENTENCE_SPLIT_RE.search(text, after)
+    rest = text[after:end.start() if end else len(text)]
+    return not (
+        _LIST_NUMBER_RE.match(text, after)
+        or _WRAPPED_NUMBER_RE.match(text, after)
+        or _is_marker_start(re.sub(r"\A[\W\d_]+", "", rest))
+        or _is_decision(rest)
+        # past the cap the whole would be cut at every full stop
+        or after + len(rest) - start > _MARKER_SENTENCE_CAP)
+
 
 # C2 (remediated R2) — Markdown/paragraph-aware soft-wrap folding. A message
 # wrapped mid-sentence yields a row severed at the wrap (dogfood: a user
@@ -477,6 +516,8 @@ class TranscriptStats:
     # record. Reported only when non-zero (see to_dict).
     damaged_lines: int = 0
     supersedes_dropped: "list[str]" = field(default_factory=list)
+    # Fact ids of marker statements cut at "max." or "no." before a number.
+    number_cut: "list[str]" = field(default_factory=list)
     # Workspace the session ran in (first cwd seen in the transcript).
     # Stamped onto event rows so rank folds can exclude eval-harness
     # workspaces deterministically — transcript-derived, so re-deriving
@@ -485,7 +526,7 @@ class TranscriptStats:
 
     def to_dict(self) -> dict:
         row = dict(self.__dict__)
-        for key in ("damaged_lines", "supersedes_dropped"):
+        for key in ("damaged_lines", "supersedes_dropped", "number_cut"):
             if not row[key]:
                 del row[key]
         return row
@@ -687,24 +728,41 @@ def _paren_mask(text: str) -> bytearray:
     return mask
 
 
-def _split_sentences(text: str) -> "list[str]":
+def _split_sentences(text: str, quotes: bool = False) -> "list[str]":
     """Split on _SENTENCE_SPLIT_RE, except after an abbreviation and, on a
     marker-led line, inside a bracketed aside: "never deploy (see sec. 4)
     without approval" is one rule. A line break always splits, so a rule
-    wrapped at "e.g." is still cut there, and so does a marker."""
+    wrapped at "e.g." is still cut there, and so does a marker.
+    A statement carried on by _takes_limit that ends up over the cap is cut
+    at the limit after all: _sentences would cut it at every full stop.
+    With ``quotes`` a quoted decision is split like the decision itself."""
     out: "list[str]" = []
     mask = _paren_mask(text)
     start = 0
+    limit: "re.Match[str] | None" = None
+
+    def _end(stop: int) -> None:
+        if limit and len(text[start:stop].strip()) > _MARKER_SENTENCE_CAP:
+            out.append(text[start:limit.start()])
+            out.extend(_split_sentences(text[limit.end():stop]))
+        else:
+            out.append(text[start:stop])
+
     for m in _SENTENCE_SPLIT_RE.finditer(text):
+        head = text[start:min(m.start(), start + 200)]
+        if quotes:
+            head = _unquote_decision(head)
         if "\n" not in m.group(0) and (
-                _ends_in_abbreviation(text, start, m)
-                or (mask[m.start()] and _is_marker_start(
-                    text[start:min(m.start(), start + 200)]))
+                (joined := _ends_in_abbreviation(text, start, m)
+                 or (mask[m.start()] and _is_marker_start(head)))
+                or _takes_limit(text, start, m, head)
                 ) and not _is_marker_start(text[m.end():m.end() + 200]):
+            if not joined:
+                limit = limit or m
             continue
-        out.append(text[start:m.start()])
-        start = m.end()
-    out.append(text[start:])
+        _end(m.start())
+        start, limit = m.end(), None
+    _end(len(text))
     return out
 
 
@@ -715,8 +773,10 @@ def _keeps(s: str, long_overrides: bool) -> bool:
         return bool(SCOPE_LINE_RE.match(prose) or PATHS_LINE_RE.match(prose))
     if len(s) <= 300:
         return True
-    if long_overrides and _SUPERSEDES_MARKER_RE.match(prose):
-        return True
+    if long_overrides:
+        if _SUPERSEDES_MARKER_RE.match(prose):
+            return True
+        prose = _unquote_decision(prose)
     return len(s) <= _MARKER_SENTENCE_CAP and bool(
         _DECISION_MARKER_RE.match(prose)
         or _CONSTRAINT_MARKER_RE.match(prose)
@@ -727,21 +787,31 @@ def _keeps(s: str, long_overrides: bool) -> bool:
         or PATHS_LINE_RE.match(prose))
 
 
-def _sentences(text: str, *, long_overrides: bool = False) -> list[str]:
+def _sentences(text: str, *, long_overrides: bool = False,
+               cut: "set[str] | None" = None) -> list[str]:
     """``long_overrides`` keeps a `Supersedes:` line of any length: only its
-    id and the start of its reason are used. Off for user text, where a kept
-    line could be banked as a rule. A sentence over its length cap is split
-    at every full stop, abbreviations included, so it is not lost whole."""
-    out: list[str] = []
-    for raw in _split_sentences(_join_soft_wraps(text)):   # C2
+    id and the start of its reason are used. It also reads a quoted decision
+    as one statement, like the decision itself. Off for user text, where a
+    kept line could be banked as a rule. A sentence over its length cap is
+    split at every full stop, abbreviations included, so it is not lost whole.
+    ``cut`` collects the marker statements, as banked, that stop at "max."
+    or "no." with a number next: no test of whose number it is."""
+    pieces: list[str] = []
+    for raw in _split_sentences(_join_soft_wraps(text), long_overrides):  # C2
         s = raw.strip()
-        if _keeps(s, long_overrides):
-            out.append(s)
-        elif len(s) > 300:
-            out.extend(piece for piece in
-                       map(str.strip, _SENTENCE_SPLIT_RE.split(s))
-                       if _keeps(piece, long_overrides))
-    return out
+        if len(s) > 300 and not _keeps(s, long_overrides):
+            pieces.extend(map(str.strip, _SENTENCE_SPLIT_RE.split(s)))
+        else:
+            pieces.append(s)
+    for s, after in zip(pieces, pieces[1:]):
+        if (cut is not None and _BEFORE_NUMBER_RE.search(s[-_ABBREV_WINDOW:])
+                and _NEXT_NUMBER_RE.match(after)
+                and leads_with_marker(_prose_of(s))):
+            # a subagent's line is banked as it stands, a user's heading
+            # keeps its hashes
+            cut.update((s, strip_leading_list_marker(s),
+                        _strip_marker_prefix(s)))
+    return [s for s in pieces if _keeps(s, long_overrides)]
 
 
 def _prose_of(sentence: str) -> str:
@@ -749,6 +819,13 @@ def _prose_of(sentence: str) -> str:
     this so backtick-quoted mentions can't fire, while the verbatim
     sentence is still what gets stored."""
     return _INLINE_CODE_RE.sub(" ", sentence)
+
+
+def _unquote_decision(text: str) -> str:
+    """A blockquoted decision line without its ``>``, any other text as it
+    is. For how a quoted line is read, never to bank it as marker-stated."""
+    bare = _QUOTE_PREFIX_RE.sub("", text)
+    return bare if _DECISION_MARKER_RE.match(_prose_of(bare)) else text
 
 
 def _is_decision(sentence: str) -> bool:
@@ -1045,6 +1122,7 @@ def parse_transcript(
     file_edits: dict[str, dict] = {}  # path → {count, last_turn, tools}
     tool_seq = 0
     source_words = 0
+    cut: set[str] = set()
 
     def _src(turn: int, ts: str) -> IRSource:
         return IRSource(file=src_file, turn=turn, timestamp=ts)
@@ -1300,7 +1378,7 @@ def parse_transcript(
             # Skip pasted material (long messages) and timestamp-riddled
             # quoted prose: imperative sentences there aren't instructions.
             if len(text) <= _PASTED_CONTENT_THRESHOLD:
-                for sentence in _sentences(text):
+                for sentence in _sentences(text, cut=cut):
                     if _is_timestamp_noise(sentence):
                         continue
                     if _CONSTRAINT_RE.search(_prose_of(sentence)):
@@ -1366,7 +1444,8 @@ def parse_transcript(
                         reason = pm.group(2).strip(" —–-:,.")[:200]
                         return pm.group(1).lower(), reason
 
-                    for sentence in _sentences(atext, long_overrides=True):
+                    for sentence in _sentences(atext, long_overrides=True,
+                                               cut=cut):
                         prose = _prose_of(sentence)
                         if _SUPERSEDES_MARKER_RE.match(prose):
                             # binds to the decision or constraint it
@@ -1470,7 +1549,13 @@ def parse_transcript(
                             if anchor_id:
                                 _attach(fname, "linked_fact_id", anchor_id,
                                         turn=turn, ts=ts)
-                        elif _FAILED_RE.search(prose):
+                        # The marker is the author's own statement, so it
+                        # wins over the words: "Decision: cap retries at 3
+                        # because more didn't work" is no dead end. Nor is
+                        # a quote of it, which stays unmarked.
+                        elif (_FAILED_RE.search(prose)
+                              and not _DECISION_MARKER_RE.match(
+                                  _unquote_decision(prose))):
                             stats.failed_approaches += 1
                             _add(f"FAILED-APPROACH-{_short_hash(banked)}",
                                  {"note": banked, "turn": str(turn)},
@@ -1498,11 +1583,15 @@ def parse_transcript(
                                      factid.SourceRole.ASSISTANT.value))
                             marked = (d_basis ==
                                       factid.FactBasis.MARKER_STATED.value)
-                            if marked or not override_marked:
-                                override_name = dname
-                                override_marked = marked
-                            anchor_name = dname
-                            anchor_id = factid.fact_id("DECISION", banked)
+                            # A quoted decision about a failure is what is
+                            # being replaced: the lines after it are not
+                            # about it.
+                            if marked or not _FAILED_RE.search(prose):
+                                if marked or not override_marked:
+                                    override_name = dname
+                                    override_marked = marked
+                                anchor_name = dname
+                                anchor_id = factid.fact_id("DECISION", banked)
                     # Verbatim identifiers stated in the assistant's reasoning
                     # (commit shas, PR #s, versions, paths, domain ids).
                     # Supersedes:/Retracted: lines are excluded — a fact_id
@@ -1609,7 +1698,7 @@ def parse_transcript(
             if not (isinstance(blk, dict) and blk.get("type") == "text"):
                 continue
             for sentence in _sentences(_drop_fenced(
-                    str(blk.get("text", "")))):
+                    str(blk.get("text", ""))), cut=cut):
                 marker = decision_marker(_prose_of(sentence))
                 if not marker:
                     continue
@@ -1621,6 +1710,18 @@ def parse_transcript(
                      fact=("FINDING", "", sentence),
                      basis=factid.FactBasis.MARKER_STATED.value,
                      source_role=factid.SourceRole.ASSISTANT.value)
+
+    # A line that names a cut statement deals with it, recorded or dropped.
+    named = recorded | {token[:16] for token in stats.supersedes_dropped} | {
+        f.value[:16] for e in corpus.entities
+        for f in e.fields if f.key == "RETRACTS-FACT-ID"}
+    for entity in corpus.entities if cut else ():
+        values = {f.key: f.value for f in entity.fields}
+        fid = values.get("FACT-ID", "")
+        if fid[:16] not in named and not cut.isdisjoint(
+                values.get(key) for key in (
+                    "RULE", "DECISION", "NOTE", "FINDING")):
+            stats.number_cut.append(fid)
 
     corpus.source_token_count = source_words
     corpus.source_files = [src_file]

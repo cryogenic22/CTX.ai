@@ -13,7 +13,8 @@ log today, nothing more):
   a fact exists at all, so it halves the DECISION prior — and only the
   DECISION prior: the measured over-extraction (KP_SDLC fixture labels,
   dogfood day-1 parser bugs) is exclusively decision-verb junk, while
-  FAILED-APPROACH's verb pattern is the documented dead-end convention.
+  FAILED-APPROACH's verb pattern was the documented dead-end convention
+  before ``Dead end:`` and ``Rejected:``.
   The alias decision markers (verdict/conclusion/confirmed) are
   self-assessments, a weaker commitment than the canonical
   ``Decision:``.
