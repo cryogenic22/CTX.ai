@@ -57,6 +57,9 @@ This idempotently wires four things:
    `ctx/checkpoint`. Advanced tools (`ctx/session_timeline`,
    `ctx/session_decisions`, `ctx/graph_query`) and the doc/code packer
    tools are there when the five defaults aren't enough.
+   Recall and `ctxpack session recall` read the latest session, and search
+   the others, newest first, when it has no match. The note in the answer
+   says what was searched.
 3. **CLAUDE.md conventions** (marker-guarded, versioned block) — tells
    every session to state decisions as `Decision: ...` lines (and its own
    operating rules as `Constraint: ...`) and to use the ledger read path

@@ -423,8 +423,9 @@ _SESSION_TOOLS = [
             "Recall facts from a checkpointed session ledger (the pack-on-"
             "compact memory). Call with NO section/query first to get the "
             "section index, then call again with section=<name>[,<name>] "
-            "to hydrate the ones you need (prose output). Use this instead "
-            "of grepping the raw transcript."
+            "to hydrate the ones you need (prose output). Without `session`, "
+            "a miss in the latest session goes on to the others. Use this "
+            "instead of grepping the raw transcript."
         ),
         inputSchema={
             "type": "object",
@@ -1053,15 +1054,21 @@ def _with_session_doc(arguments: dict[str, Any], fn) -> str:
 
 
 def handle_session_recall(arguments: dict[str, Any]) -> str:
-    from ..agent.session_reader import session_recall
+    from ..agent.session_reader import session_recall, session_recall_across
 
-    return _with_session_doc(arguments, lambda doc, sid: session_recall(
-        doc, sid,
-        section=arguments.get("section", ""),
-        query=arguments.get("query", ""),
-        max_sections=int(arguments.get("max_sections", 5)),
-        telemetry=_telemetry,
-    ))
+    def recall(doc, sid):
+        wanted: dict[str, Any] = {
+            "section": arguments.get("section", ""),
+            "query": arguments.get("query", ""),
+            "max_sections": int(arguments.get("max_sections", 5)),
+            "telemetry": _telemetry,
+        }
+        if arguments.get("session"):
+            return session_recall(doc, sid, **wanted)
+        return session_recall_across(
+            arguments.get("ledger_dir") or ".claude/ctx", doc, sid, **wanted)
+
+    return _with_session_doc(arguments, recall)
 
 
 def handle_session_timeline(arguments: dict[str, Any]) -> str:

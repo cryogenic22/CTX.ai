@@ -81,12 +81,19 @@ def _bytes(path: str) -> bytes:
         return b""  # Missing, or a file its own reader already reports.
 
 
-def describe_damage(item: dict[str, Any]) -> str:
-    """One line for the user. It never quotes the damaged text."""
-    name, lines, reason = item["file"], item["lines"], item["reason"]
+def damaged_lines(item: dict[str, Any]) -> str:
+    """Where an item of :func:`ledger_damage` is, and why it cannot be read."""
+    lines = item["lines"]
     where = ", ".join(map(str, lines[:_SHOWN]))
     if len(lines) > _SHOWN:
         where += f" and {len(lines) - _SHOWN} more"
+    return (f"{item['file']} line{'s' if len(lines) != 1 else ''} {where} "
+            f"({item['reason']})")
+
+
+def describe_damage(item: dict[str, Any]) -> str:
+    """One line for the user. It never quotes the damaged text."""
+    name, reason = item["file"], item["reason"]
     if item.get("replaced"):
         advice = (
             "This checkpoint replaces the file with one packed from the session's "
@@ -122,8 +129,7 @@ def describe_damage(item: dict[str, Any]) -> str:
             "supersessions are used. Restore it from a backup or version control, "
             "or write it again from its transcript with "
             "`ctxpack checkpoint --transcript <file>`.")
-    return (f"ctxpack: DAMAGED {name} line{'s' if len(lines) != 1 else ''} "
-            f"{where} ({reason}). {advice}")
+    return f"ctxpack: DAMAGED {damaged_lines(item)}. {advice}"
 
 
 def report_damage(ledger_dir: str, session: str) -> list[str]:

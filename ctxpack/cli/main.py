@@ -530,7 +530,9 @@ def _run(argv: list[str]) -> int:
                                 "named on stderr")
     p_session.add_argument("--session", dest="session_id", default=None,
                            help="Session id (default: most recent checkpoint; "
-                                "`why` defaults to ALL sessions)")
+                                "`why` defaults to ALL sessions, and `recall` "
+                                "searches the others when the latest has no "
+                                "match)")
     p_session.add_argument("--unmarked", action="store_true",
                            help="decisions: only the candidates banked "
                                 "without a marker line, from ALL sessions "
@@ -2118,6 +2120,7 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
         session_decisions,
         session_literals,
         session_recall,
+        session_recall_across,
         session_resume,
         session_stats,
         session_timeline,
@@ -2258,8 +2261,10 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
             return _read_error(e)
 
         if args.action == "recall":
-            result = session_recall(doc, sid, section=args.section,
-                                    query=args.key)
+            wanted = {"section": args.section, "query": args.key}
+            result = (
+                session_recall(doc, sid, **wanted) if args.session_id
+                else session_recall_across(args.ledger, doc, sid, **wanted))
         elif args.action == "timeline":
             kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
             result = session_timeline(doc, sid, kinds=kinds or None,
