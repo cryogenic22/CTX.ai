@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..core.model import KeyValue
 from ..core.parser import parse
+from .checkpoint import build_project_gist, latest_live_sid
 from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
 from .decided_removal import decided_removals
@@ -53,6 +54,7 @@ from .journal_integrity import (
     recover_pending, settle_views, verify_journal_integrity,
 )
 from .ledger import (
+    GIST_SUFFIX, PENDING_SUFFIX, SESSION_PREFIX,
     _kind_of, _sections, _turn_of, committed_events, committed_paths, is_unreadable,
     read_ledger_text, session_ctx_name, uncommitted_rows,
 )
@@ -649,7 +651,10 @@ def _all_findings(
         findings.append(_ledger_gap(problem))
     readable = ledger if not problem else ledger.with_name(ledger.name + "-gap")
     marked = _collect_markers(commits, pr_body, pr_label)
-    findings.extend(_unrecorded(marked, facts, readable))
+    findings.extend(_unrecorded(
+        marked, facts, readable, partial(_head_facts, git, head, selected),
+        "the base ledger could not be read" if problem == "unreadable"
+        else "not yet on the base"))
     findings.extend(_stale(facts, git, effective_base, head, trees))
     findings.extend(_superseded_in_code(facts, changed, blobs, head, _ledger_dirs(selected)))
     findings.extend(_reasserted(
@@ -791,7 +796,9 @@ def _reasserted(
     label: str,
     selected: str | None = None,
 ) -> list[Finding]:
-    surfaces = _added_surfaces(git, base, head, selected)
+    surfaces = _added_surfaces(
+        git, base, head, selected,
+        {fact.texts[0] for fact in facts if fact.superseded or fact.retracted})
     for sha, message in commits:
         surfaces.append((sha, _unfenced(message)))
     if pr_body is not None:
@@ -809,6 +816,7 @@ def _added(git: GitRepo, base: str, head: str, *paths: str) -> list[tuple[str, s
 
 def _added_surfaces(
     git: GitRepo, base: str, head: str, selected: str | None,
+    retired: set[str],
 ) -> list[tuple[str, str]]:
     """Added text per path, without what a killed checkpoint left behind.
 
@@ -816,13 +824,21 @@ def _added_surfaces(
     are judged from the committed ledger at the head. Git leaves the paths
     out: a line in another file that looks like a diff header must not be
     able to pass for one of them.
+
+    In the gists, the lines that record what was replaced or withdrawn are
+    left out too when the head ledger renders the same line, and so are the
+    facts in the project gist. What they say is in the session files and
+    events.jsonl, which are read. Only removed rows can make a fact current
+    again without adding text there, so a line with one of the ``retired``
+    texts of the base that is current at the head is always read.
     """
     surfaces = _added(git, base, head)
     skip: list[str] = []
-    events: list[tuple[str, str]] = []
+    kept: list[tuple[str, str]] = []
+    touched = {path for path, _ in surfaces}
     for relative in sorted({DEFAULT_REPO_LEDGER, selected or DEFAULT_REPO_LEDGER}):
         prefix = "" if relative == "." else relative + "/"
-        if not any(path.startswith(prefix) for path, _ in surfaces):
+        if not any(path.startswith(prefix) for path in touched):
             continue
         with tempfile.TemporaryDirectory(prefix="ctxpack-added-") as temp:
             if materialize_ledger(git, head, Path(temp), relative) != "ok":
@@ -834,12 +850,46 @@ def _added_surfaces(
             ignored = uncommitted_rows(temp, lines)
             if ignored:
                 skip.append(log)
-                events.append((log, "\n".join(
+                kept.append((log, "\n".join(
                     line for line in lines if line not in ignored)))
+            gists = [prefix + name for name in sorted(os.listdir(temp))
+                     if _is_gist_name(name) and prefix + name in touched
+                     and prefix + name not in skip]
+            records = _rendered_lines(Path(temp), retired) if gists else frozenset()
+            if records:
+                skip.extend(gists)
+                kept.extend((path, "\n".join(
+                    line for line in text.split("\n") if line not in records))
+                    for path, text in _added(
+                        git, base, head, *(f":(top,literal){path}" for path in gists)))
     if not skip:
         return surfaces
-    return events + _added(
+    return kept + _added(
         git, base, head, ":(top)", *(f":(top,exclude,literal){path}" for path in skip))
+
+
+def _is_gist_name(name: str) -> bool:
+    """True for a gist that a checkpoint writes, also while it waits."""
+    name = name.removesuffix(PENDING_SUFFIX)
+    return name in ("latest-gist.md", "project-gist.md") or (
+        name.startswith(SESSION_PREFIX) and name.endswith(GIST_SUFFIX))
+
+
+def _rendered_lines(ledger: Path, retired: set[str]) -> frozenset[str]:
+    """The lines of the project gist of ``ledger`` before the trim. Its lines on
+    replaced, withdrawn and disputed facts are those of every other gist too.
+
+    None that states a ``retired`` text which is current in ``ledger``.
+    """
+    out = os.fspath(ledger)
+    try:
+        revived = retired.intersection(
+            fact.texts[0] for fact in _load_facts(ledger) if fact.live)
+        gist = build_project_gist(out, latest_live_sid(out), budget=sys.maxsize)
+    except (VerifyError, UnicodeError, OSError):
+        return frozenset()  # LEDGER_TAMPERED names the damage. Read every line.
+    return frozenset(line for line in gist.split("\n")
+                     if line and not any(text in line for text in revived))
 
 
 def _retired_rows(facts: Sequence[_Fact]) -> list[tuple[str, str, str]]:
@@ -1605,22 +1655,61 @@ def _unrecorded(
     marked: Sequence[_Marked],
     facts: Sequence[_Fact],
     ledger: Path,
+    head_facts: Callable[[], list[_Fact]],
+    base_state: str,
 ) -> list[Finding]:
     known = _supersede_ids(ledger)
+    banked: list[_Fact] | None = None
     corpus = "\n".join(text for fact in facts for text in fact.texts)
     norm_corpus = " ".join(corpus.split())
     rows: list[Finding] = []
     for mark in marked:
         payload = " ".join(mark.payload.split())
-        if payload in norm_corpus:
+        # The payload has lost its inline code, so also compare the whole line.
+        if payload in norm_corpus or _banked(mark, facts):
             continue
         if mark.kind == "supersedes" and _supersede_recorded(payload, known):
             continue
+        if banked is None:
+            banked = head_facts()
+        where = (f"is recorded in this pull request's ledger, {base_state}"
+                 if _banked(mark, banked) else "is not recorded in the ledger")
         rows.append(_finding(
             "UNRECORDED_MARKER", mark.location,
-            f"{_MARKER_LABEL[mark.kind]} marker is not recorded in the ledger",
-            mark.line, None))
+            f"{_MARKER_LABEL[mark.kind]} marker {where}", mark.line, None))
     return rows
+
+
+def _head_facts(git: GitRepo, head: str, selected: str | None) -> list[_Fact]:
+    """Facts of the ledger committed at ``head``, or none when it cannot be used."""
+    if selected is None:
+        return []
+    with tempfile.TemporaryDirectory(prefix="ctxpack-head-") as temp:
+        try:
+            if materialize_ledger(git, head, Path(temp), selected) == "ok":
+                return _load_facts(Path(temp))
+        except (VerifyError, UnicodeError, OSError):
+            pass  # LEDGER_TAMPERED names the damage; the marker stays unrecorded.
+    return []
+
+
+def _banked(mark: _Marked, facts: Sequence[_Fact]) -> bool:
+    """True when ``facts`` hold the marker: the same statement in a fact of its
+    kind that is current, or the replacement that a ``Supersedes:`` line names.
+
+    Stricter than the search in the base ledger, because the row then says
+    that the statement is recorded: a part of a longer sentence is not enough.
+    """
+    if mark.kind == "supersedes":
+        target, _reason = _split_supersedes(_payload(mark.line))
+        return any(fact.superseded and fact.fact_id.lower() == target for fact in facts)
+    kind = {"constraint": "CONSTRAINT", "decision": "DECISION"}.get(
+        mark.kind, "FAILED-APPROACH")
+    return any(
+        fact.kind == kind and fact.live and not fact.unmarked
+        and any(_MARKER_LINE.match(text) and _statement(text) == _statement(mark.line)
+                for text in fact.texts)
+        for fact in facts)
 
 
 def _supersede_ids(ledger: Path) -> set[str]:

@@ -113,7 +113,7 @@ cannot be read:
 Left non-blocking:
 
 - `SUPERSEDED_REASSERTED`: added text restates a superseded or retracted fact. The matcher ignores negation and has no waiver, so its false-positive rate has to be measured before this code blocks.
-- `UNRECORDED_MARKER`: a marker line is not in the ledger yet. That is informational, including a new `Rejected:` line.
+- `UNRECORDED_MARKER`: a marker line is not in the base ledger yet. That is informational, including a new `Rejected:` line. When the ledger at the head commit holds the same statement as a current fact of the same kind, the message says "is recorded in this pull request's ledger, not yet on the base". If the base ledger could not be read, it says that instead of "not yet on the base". A `Supersedes:` line with a reason gets that message when the head ledger records the replacement. The code and its severity stay the same, so a repository that blocks on it still blocks. The ledger keeps one sentence of a decision, so a marker line with more text after it is still "not recorded".
 - `UNVERIFIED_CLAIM`: a test claim lacks evidence or says tests were not run. That is not a ledger contradiction.
 - `CONTRACT_RULE_VIOLATION`: a path, vocabulary, or flag rule failed. This contract sets none of those fields.
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
@@ -743,6 +743,24 @@ matches their bytes, and event rows still waiting for a journal row. No reader
 uses them. Their text is checked once a checkpoint puts it in place. A file
 with such a name anywhere else is checked as usual.
 
+Some lines of the gists that ctxpack writes are not read either. This applies
+to `latest-gist.md`, `project-gist.md` and `session-<id>-gist.md` (also while
+it waits as `.pending`) directly in `.claude/ctx` or the selected ledger
+directory. Verify renders the ledger at the head commit again and leaves out an
+added line when it is, character for character, one of these:
+
+- a line on a replaced, withdrawn or disputed fact, such as `- was: <old choice>`
+- a line of the project gist
+
+This hides nothing, because these lines only repeat the session `.ctx` files
+and `events.jsonl`, and text added there is still read. A session that decides
+the old choice again is reported on its `.ctx` file. A pull request can also
+make an old choice current by removing rows, which adds no text. So a line that
+states a fact retired on the base and current at the head is always read. Every
+other line of a gist is read, so a decision typed into one by hand is reported.
+A gist that another version of ctxpack rendered with other words is read in
+full.
+
 The matcher is deterministic. It casefolds text, drops fenced regions
 in the message and the pull-request body, and sorts terms. A term is
 a `[a-z0-9]` token of at least 4 characters that is not in a fixed
@@ -774,6 +792,8 @@ Known false positives:
   `hook`) when the cover does not contain it.
 - Ledger field values (fact ids, session ids) are terms when they are
   not in the cover.
+- A new session that uses an ordinary word of a replaced choice matches in its
+  `.ctx` file, and again in its gist and in `latest-gist.md`.
 
 ## Milestone capture
 

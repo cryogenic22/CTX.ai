@@ -1218,7 +1218,7 @@ def _write_checkpoint(
     # Regenerate the cross-session rollup (excludes the session whose
     # gist is latest-gist.md, injected alongside — in archive mode that
     # is the current latest LIVE session, never the backfilled one)
-    rollup_exclude = _latest_live_sid(out_dir) if archive else sid
+    rollup_exclude = latest_live_sid(out_dir) if archive else sid
     project_text = build_project_gist(out_dir, exclude_session=rollup_exclude,
                                       ranks=ranks)
     project_path = os.path.join(out_dir, "project-gist.md")
@@ -1265,7 +1265,7 @@ def _claude_project_dir_name(project_dir: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(project_dir))
 
 
-def _latest_live_sid(out_dir: str) -> str:
+def latest_live_sid(out_dir: str) -> str:
     """On-disk stem of the last NON-archive journal row — the session
     whose gist latest-gist.md actually holds. Backfill (archive) rows
     never shift what counts as latest."""
@@ -1348,7 +1348,8 @@ def _journal_session_order(out_dir: str) -> list[str]:
 def build_project_gist(out_dir: str = ".claude/ctx",
                        exclude_session: str = "",
                        ranks: "Optional[dict[str, float]]" = None,
-                       done_milestones=()) -> str:
+                       done_milestones=(),
+                       budget: Optional[int] = None) -> str:
     """Merge the stakes trio across all session ledgers, oldest first.
 
     ``exclude_session`` is the session whose own gist is injected
@@ -1363,12 +1364,15 @@ def build_project_gist(out_dir: str = ".claude/ctx",
     excluded one, so a choice replaced in the current session leaves
     the earlier copy out of the rollup. ``done_milestones`` drops items
     scoped only to those milestones (see ``live_set_from_records``).
+    ``budget`` replaces PROJECT_GIST_BPE_BUDGET.
 
     Unmarked rows leave the binding sections, except in ledgers written
     before SOURCE-ROLE (tp/1.2): this file is a stored artifact, and the
     committed one must rebuild byte for byte. The brief has no such
     exception, and it is what a new session reads.
     """
+    if budget is None:
+        budget = PROJECT_GIST_BPE_BUDGET
     paths = committed_paths(out_dir)
     on_disk_list = list(paths)
     on_disk = set(on_disk_list)
@@ -1486,11 +1490,11 @@ def build_project_gist(out_dir: str = ".claude/ctx",
             if shown:
                 lines += ["", heading(len(shown))]
                 lines += [line for _key, line in shown]
-        return _trim_tail(lines, PROJECT_GIST_BPE_BUDGET)
+        return _trim_tail(lines, budget)
 
     # Global lowest-rank eviction — same rationale as the session gist:
     # the fold's priors and the constraint floor encode the stakes order
-    return _trim_ranked(header, sections, PROJECT_GIST_BPE_BUDGET)
+    return _trim_ranked(header, sections, budget)
 
 
 def build_brief(out_dir: str = ".claude/ctx", *, done_milestones=(),
