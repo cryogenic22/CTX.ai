@@ -193,7 +193,9 @@ def _render_fixture(transcript, out, mode):
         if name == "checkpoints.jsonl":
             # goldens.json, like the seed, was written under redact/v2 and
             # tp/1.6: only those versions and the ledger hashes that follow
-            # may differ, and each must be right for this run
+            # may differ, and each must be right for this run. The "on" hash
+            # of this file moved once: the row gained ``said_times``, since its
+            # ``ts`` is the first message time and dates no later statement.
             contents = _with_seed_extractor_receipt(
                 _with_seed_receipt(contents), ledger, facts)
         elif name == "events.jsonl":

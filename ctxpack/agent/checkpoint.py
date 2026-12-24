@@ -39,8 +39,10 @@ from ..core.packer.compressor import compress
 from ..core.packer.conflict import detect_conflicts
 from ..core.packer.entity_resolver import resolve_entities
 from ..core.serializer import serialize
+from ..core.supersession_dag import edges_from_events
 from ..core.tokens import chars_to_budget_tokens, count_budget
 from .capture_config import CaptureConfig, load_capture_config
+from .fact_order import said_times
 from .filelock import ledger_lock
 from .journal_integrity import (
     JOURNAL, next_journal_link, recover_pending, set_aside, settle_views,
@@ -78,13 +80,16 @@ from .ledger import (
 )
 from .ledger_damage import report_damage, report_replaced
 from .live_set import (
+    STAKES,
     UNMARKED_TITLE,
     LiveSet,
     iter_fact_ids,
+    ledger_live_set,
     live_set_from_records,
     records_from_entities,
     render_live_preamble,
     resolve_supersedes_target,
+    said_at,
     unmarked_note,
 )
 from .transcript_adapters import iter_jsonl
@@ -326,7 +331,8 @@ def build_gist(parsed: ParsedTranscript,
                conflicts: "Optional[list[dict]]" = None,
                lint_meta: "Optional[dict]" = None,
                done_milestones=(),
-               prior_records=None) -> str:
+               prior_records=None,
+               live: "Optional[LiveSet]" = None) -> str:
     """Render the session ledger as a compact markdown gist.
 
     Prose-first on purpose: models read markdown natively (.ctx notation is
@@ -341,15 +347,19 @@ def build_gist(parsed: ParsedTranscript,
     (kind priors and the constraint floor encode the stakes order) —
     while the render order inside a section stays chronological
     (facts still read in the order they happened).
+
+    ``live`` is the live set of the whole ledger. Without it, one is built
+    from ``parsed`` and ``prior_records``.
     """
     try:
         session = ledger_stem(parsed.session_id or "")
     except UnsafeSessionId:
         session = ""
-    live, live_ids = _live_for_entities(
-        parsed.corpus.entities, session=session,
-        done_milestones=done_milestones, prior_records=prior_records)
-    ents = _entities_for_gist(parsed.corpus.entities, live_ids)
+    if live is None:
+        live, _ids = _live_for_entities(
+            parsed.corpus.entities, session=session,
+            done_milestones=done_milestones, prior_records=prior_records)
+    ents = _entities_for_gist(parsed.corpus.entities, live.live_ids)
     unmarked_ids = live.unmarked_ids
     unmarked = [e for e in ents
                 if _field_value(e, "FACT-ID").lower() in unmarked_ids]
@@ -820,6 +830,7 @@ def _ledger_records(out_dir: str, skip_sid: str = "") -> list:
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
                 "scope": _kv(section, "SCOPE"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
+                **said_at(partial(_kv, section)),
             })
     return records
 
@@ -992,16 +1003,24 @@ def _write_checkpoint(
     # project_root is the transcript's cwd (never env): rows from other
     # workspaces (benchmark harnesses) are excluded from the fold.
     policy = rank.resolve_policy()
+    own = records_from_entities(corpus.entities, session=sid)
+    live = ledger_live_set(
+        out_dir, [*_ledger_records(out_dir, skip_sid=sid), *own],
+        session=sid, said=parsed.said, withdrew=parsed.withdrew)
+    applied = {(edge.base, edge.head) for edge in live.edges}
     ranks = rank.fold_events(
-        committed_events(out_dir, own={
-            "session": parsed.session_id, "sha256": sha, "prev": previous}),
+        # A replacement that does not apply must not demote the fact.
+        [row for row in committed_events(out_dir, own={
+            "session": parsed.session_id, "sha256": sha, "prev": previous})
+         if applied.issuperset((edge.base, edge.head)
+                               for edge in edges_from_events([row]))],
         policy=policy,
         project_root=parsed.stats.cwd or "")
 
     lint_meta["status"] = lint_status
     gist_text = build_gist(
         parsed, ranks=ranks, conflicts=lint_rows, lint_meta=lint_meta,
-        prior_records=_ledger_records(out_dir, skip_sid=sid))
+        live=live)
     gist_path = ledger_gist_path(out_dir, sid)
     atomic_write_text(gist_path + PENDING_SUFFIX, gist_text)
 
@@ -1016,6 +1035,12 @@ def _write_checkpoint(
         journal_ts = parsed.last_timestamp or str(pin)
     else:
         journal_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    times = said_times(
+        parsed.said, parsed.withdrew,
+        stated={row["fact_id"] for row in own if row["kind"] in STAKES},
+        retirements=lint_meta.get("retirements") or (),
+        rows=[row for row in iter_checkpoint_rows(out_dir)
+              if row.get("session") == parsed.session_id])
     journal_entry = {
         "ts": journal_ts,
         "session": parsed.session_id,
@@ -1071,6 +1096,10 @@ def _write_checkpoint(
         # Later lints clear a row only on this record (see conflict_lint).
         **({"retirements": lint_meta["retirements"]}
            if lint_meta.get("retirements") else {}),
+        # Turn and time of statements and withdrawals, which decide the facts
+        # that are current (see fact_order). Only what is new since the
+        # session's earlier rows.
+        **({"said_times": times} if times else {}),
         **({"lint_truncated": True} if lint_meta.get("truncated") else {}),
         **({"lint_error": lint_error} if lint_error else {}),
         **({"lint_ledgers_skipped": lint_meta["ledgers_skipped"]}
@@ -1296,6 +1325,7 @@ def build_project_gist(out_dir: str = ".claude/ctx",
                 "ambiguous": _kv(section, "ID-AMBIGUOUS"),
                 "scope": _kv(section, "SCOPE"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
+                **said_at(partial(_kv, section)),
             })
             if sid == exclude or kind not in {k for k, _ in _PROJECT_KINDS}:
                 continue
@@ -1312,7 +1342,7 @@ def build_project_gist(out_dir: str = ".claude/ctx",
             candidates.append((sid, turn, text, score, fid, kind,
                                bool(_kv(section, "SOURCE-ROLE"))))
 
-    live = live_set_from_records(records, done_milestones=done_milestones)
+    live = ledger_live_set(out_dir, records, done_milestones=done_milestones)
     live_ids = {fact.fact_id for fact in live.facts}
     unmarked_ids = live.unmarked_ids
     rows: dict[str, list] = {kind: [] for kind, _ in _PROJECT_KINDS}

@@ -28,6 +28,11 @@ the ledger file the run wrote before the recorded one is put back. What a
 new scanner or extractor does to this seed is not excused: any other
 changed byte still fails.
 
+One journal key is newer than the seed: ``said_times`` gives the turn and time
+of each statement. The seed's row was written before it and stays as it is.
+The rebuilt row must hold exactly the items that the seed's ledger file and its
+one reply call for, and is compared without them.
+
 If a change to pack output is deliberate, repack the seed in the same pull
 request, say so there, and update the pins below from the new files.
 """
@@ -35,7 +40,9 @@ request, say so there, and update the pins below from the new files.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import subprocess
 
 import pytest
@@ -129,6 +136,21 @@ def _with_seed_receipt(journal: bytes) -> bytes:
         _receipt(REDACTION_VERSION), _receipt(SEED_REDACTION))
 
 
+def _without_times(journal: bytes, ledger: bytes) -> bytes:
+    """``journal`` without the ``said_times`` of its last row, which must be
+    one item for each decision, constraint and failed approach in ``ledger``,
+    all dated by the seed's one reply."""
+    stated = sorted(re.findall(
+        rb"^\xc2\xb1ENTITY-(?:DECISION|CONSTRAINT|FAILED-APPROACH)-.*\n"
+        rb"(?:(?!\xc2\xb1).*\n)*?FACT-ID:([0-9a-f]+)$", ledger, re.M))
+    items = b', "said_times": ' + json.dumps([
+        {"fact_id": fid.decode(), "turn": 1, "ts": "2026-12-06T00:00:01.000Z"}
+        for fid in stated]).encode()
+    at = journal.rfind(b"\n", 0, -1) + 1
+    assert stated and journal[at:].count(items) == 1, "one time per statement"
+    return journal[:at] + journal[at:].replace(items, b"")
+
+
 def _swap(row: bytes, key: str, now: str, then: str) -> bytes:
     """``row`` with its one JSON string field ``key`` set from exactly
     ``now`` to ``then``."""
@@ -217,7 +239,7 @@ def test_the_seed_reproduces_byte_for_byte(tmp_path):
         data = (out / name).read_bytes()
         if name == "checkpoints.jsonl":
             data = _with_seed_extractor_receipt(
-                _with_seed_receipt(data), ledger)
+                _with_seed_receipt(_without_times(data, ledger)), ledger)
         elif name == "events.jsonl":
             data = _with_seed_checkpoint(data, ledger)
         elif name == SEED_LEDGER:
@@ -248,6 +270,34 @@ def test_only_the_redaction_receipt_may_differ():
     if REDACTION_VERSION != SEED_REDACTION:
         with pytest.raises(AssertionError, match="current redaction"):
             _with_seed_receipt(committed)
+
+
+def test_only_the_right_times_may_be_added():
+    """Can-fail check on ``_without_times`` (new with ``said_times``)."""
+    ledger = _ledger(SEED_LEDGER)
+    committed = _rows(_ledger("checkpoints.jsonl"), 47)
+    facts = sorted(
+        block.split("FACT-ID:")[1].split("\n")[0]
+        for block in ledger.decode("utf-8").split("\u00b1ENTITY-")[1:]
+        if block.startswith(("DECISION-", "CONSTRAINT-", "FAILED-APPROACH-")))
+    items = [{"fact_id": fid, "turn": 1, "ts": "2026-12-06T00:00:01.000Z"}
+             for fid in facts]
+    assert 1 < len(items) < SEED_FACTS
+
+    def with_times(items):
+        return committed[:-2] + b', "said_times": ' + json.dumps(
+            items).encode() + b"}\n"
+
+    pin = AFTER["checkpoints.jsonl"]
+    assert not _rejected(_without_times, with_times(items), ledger, pin=pin)
+    for what, changed in {
+            "missing": items[1:], "none": [], "twice": items + items[:1],
+            "wrong turn": [{**items[0], "turn": 0}, *items[1:]],
+            "wrong time": [{**items[0], "ts": "2026-12-06T00:00:00.000Z"},
+                           *items[1:]],
+            "other order": items[::-1]}.items():
+        assert _rejected(_without_times, with_times(changed), ledger, pin=pin), what
+    assert _rejected(_without_times, committed, ledger, pin=pin)
 
 
 NOW = b"EXTRACTOR:" + EXTRACTOR_VERSION.encode()

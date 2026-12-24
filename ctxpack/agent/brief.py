@@ -58,6 +58,7 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Iterable, Optional, Sequence
 
 from ..core.packer.toml_parser import toml_parse
@@ -90,8 +91,8 @@ from .ledger import (
     recency_session_order,
 )
 from .live_set import (
-    UNMARKED_TITLE, choice_was, live_set_from_records, unmarked_note,
-    unmarked_note_short,
+    UNMARKED_TITLE, choice_was, ledger_live_set, said_at, unmarked_note,
+    unmarked_note_short, unproven_line,
 )
 from .unmarked import EVENT, merge_rows
 
@@ -667,7 +668,7 @@ def _collect_items(ledger_dir: str, *,
     def _ord(session: str) -> int:
         return index.get(session or "", -1)
 
-    live = live_set_from_records(records, done_milestones=done_milestones)
+    live = ledger_live_set(ledger_dir, records, done_milestones=done_milestones)
     items: list[_Item] = []
     for amb in live.ambiguous:
         joined = ", ".join(f"`{match}`" for match in amb.matches) or "(none)"
@@ -678,6 +679,15 @@ def _collect_items(ledger_dir: str, *,
             turn=0,
             subtype="ambiguous",
             text=f"- `{amb.token}` matches {joined}; not applied.",
+        ))
+    for target, by in live.unproven:
+        items.append(_Item(
+            kind="conflicts",
+            record_id=f"order:{target}:{by}",
+            session_ord=10 ** 6,
+            turn=0,
+            subtype="ambiguous",
+            text=unproven_line(target, by),
         ))
     for fork_i, fork in enumerate(live.conflicts):
         roots = ", ".join(f"`{root}`" for root in fork.roots) or "(none)"
@@ -847,6 +857,7 @@ def _load_ledger(ledger_dir: str) -> tuple[list[dict], list[dict], list[dict]]:
                 "scope": _kv(section, "SCOPE"),
                 "paths": _kv(section, "PATHS"),
                 "linked": (_kv(section, "LINKED-FACT-ID") or "").lower(),
+                **said_at(partial(_kv, section)),
             }
             records.append(row)
             if kind == "FILE" and text:

@@ -76,9 +76,9 @@ import os
 import re
 from datetime import datetime
 from functools import partial
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
-from .live_set import resolve_supersedes_target
+from .live_set import ROLE_TURN_RE, resolve_supersedes_target
 from .transcript_parser import decision_marker
 
 NGRAM_WORDS = 5
@@ -88,7 +88,6 @@ MAX_ROWS = 24  # sanity bound; the gist renders fewer
 # (id, reason) field pairs that retire an earlier fact, and the verb
 _LIFECYCLE_KEYS = (("SUPERSEDES-FACT-ID", "SUPERSEDES-REASON", "superseded"),
                    ("RETRACTS-FACT-ID", "REASON", "retracted"))
-_ROLE_TURN_RE = re.compile(r"@(\d+)")  # SOURCE-ROLES: role@turn,role@turn
 
 _TOKEN_RE = re.compile(r"[a-z0-9$%.]+")
 
@@ -199,7 +198,7 @@ class _Lifecycle:
         if not fid:
             return
         if turn >= 0:
-            turn = max([turn, *map(int, _ROLE_TURN_RE.findall(
+            turn = max([turn, *map(int, ROLE_TURN_RE.findall(
                 get("SOURCE-ROLES")))])
         # Two spellings of one fact share an id; an unknown turn stays so
         last = self.stated.setdefault(fid, {})
@@ -380,16 +379,6 @@ def _banked_constraints(
                         get, (index, item["turn"], _when(item.get("ts"))),
                         str(item.get("target")))
     return rows, len(order)
-
-
-def retired_ids(out_dir: str, fact_ids: "Iterable[str]") -> "set[str]":
-    """The ids whose retirement recorded times prove came last."""
-    wanted = set(fact_ids)
-    if not wanted:
-        return set()
-    life = _Lifecycle()
-    _banked_constraints(out_dir, "", life)
-    return {fid for fid in wanted if life.retired(fid)}
 
 
 def lint_decisions(corpus_entities, out_dir: str,

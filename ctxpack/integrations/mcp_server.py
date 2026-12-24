@@ -1056,6 +1056,8 @@ def _with_session_doc(arguments: dict[str, Any], fn) -> str:
 def handle_session_recall(arguments: dict[str, Any]) -> str:
     from ..agent.session_reader import session_recall, session_recall_across
 
+    ledger = arguments.get("ledger_dir") or ".claude/ctx"
+
     def recall(doc, sid):
         wanted: dict[str, Any] = {
             "section": arguments.get("section", ""),
@@ -1064,9 +1066,8 @@ def handle_session_recall(arguments: dict[str, Any]) -> str:
             "telemetry": _telemetry,
         }
         if arguments.get("session"):
-            return session_recall(doc, sid, **wanted)
-        return session_recall_across(
-            arguments.get("ledger_dir") or ".claude/ctx", doc, sid, **wanted)
+            return session_recall(doc, sid, ledger_dir=ledger, **wanted)
+        return session_recall_across(ledger, doc, sid, **wanted)
 
     return _with_session_doc(arguments, recall)
 

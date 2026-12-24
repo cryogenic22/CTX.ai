@@ -2263,7 +2263,8 @@ def _cmd_session_impl(args: argparse.Namespace) -> int:
         if args.action == "recall":
             wanted = {"section": args.section, "query": args.key}
             result = (
-                session_recall(doc, sid, **wanted) if args.session_id
+                session_recall(doc, sid, ledger_dir=args.ledger, **wanted)
+                if args.session_id
                 else session_recall_across(args.ledger, doc, sid, **wanted))
         elif args.action == "timeline":
             kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]

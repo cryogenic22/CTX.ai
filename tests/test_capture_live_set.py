@@ -32,6 +32,10 @@ from ctxpack.agent.transcript_parser import parse_transcript, strip_leading_list
 from ctxpack.core import factid
 
 
+# Before every withdrawal below: recorded message times now count.
+EARLIER = "2026-10-01T10:00:00Z"
+
+
 def _entry(role, content, sid="sess0001-a", ts="2026-10-05T10:00:00Z"):
     body = content
     if role == "assistant" and isinstance(content, str):
@@ -197,9 +201,9 @@ def test_superseded_decision_leaves_startup_context(tmp_path):
     old_id = factid.fact_id("DECISION", old)
     out = tmp_path / "ctx"
     run_checkpoint(_write(tmp_path, [
-        _entry("user", "build the site generator", sid="11111111-a"),
+        _entry("user", "build the site generator", sid="11111111-a", ts=EARLIER),
         _entry("assistant", old + "\nDecision: render pages with a plain string template.",
-               sid="11111111-a"),
+               sid="11111111-a", ts=EARLIER),
     ], name="s1.jsonl"), str(out), as_of="2026-10-03")
     run_checkpoint(_write(tmp_path, [
         _entry("user", "now do milestone 3", sid="22222222-b", ts="2026-10-02T10:00:00Z"),
@@ -231,7 +235,7 @@ def test_retracted_fact_leaves_the_live_set(tmp_path):
     old_id = factid.fact_id("DECISION", old)
     out = tmp_path / "ctx"
     run_checkpoint(_write(tmp_path, [
-        _entry("assistant", old, sid="11111111-a"),
+        _entry("assistant", old, sid="11111111-a", ts=EARLIER),
     ], name="a.jsonl"), str(out), as_of="2026-10-03")
     run_checkpoint(_write(tmp_path, [
         _entry("assistant",
@@ -257,7 +261,7 @@ def test_unresolved_fork_is_rendered(tmp_path):
     base_id = factid.fact_id("DECISION", base)
     out = tmp_path / "ctx"
     run_checkpoint(_write(tmp_path, [
-        _entry("assistant", base, sid="11111111-a"),
+        _entry("assistant", base, sid="11111111-a", ts=EARLIER),
     ], name="a.jsonl"), str(out), as_of="2026-10-03")
     for sid, word in (("22222222-b", "alpha"), ("33333333-c", "beta")):
         text = (

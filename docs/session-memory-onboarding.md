@@ -186,6 +186,16 @@ line under the decision or constraint it follows, `until` / `during` /
 for staleness. The brief can still name a replacement
 or a withdrawal. It does not restate the old fact as the current decision.
 
+The last word counts. A `Decision:` or `Constraint:` line with the text of a
+superseded or retracted fact makes that fact current again, unless it is
+withdrawn once more. Turns order the lines of one session, and recorded message
+times order those of sessions that ran side by side. Where the ledger does not
+prove that a withdrawal came last, the fact stays current and the brief says so
+under "Supersession unresolved". `docs/verify-ci.md` has the full rule. A
+restated choice that had already replaced something keeps that first
+`Supersedes:` target only, so withdraw the choice you leave with a `Retracted:`
+line.
+
 ## Habits the parser reads
 
 - **State decisions explicitly.** A sentence-leading `Decision: use X because Y`
@@ -254,7 +264,9 @@ or a withdrawal. It does not restate the old fact as the current decision.
   via `ctxpack session why "<value>"`). `session why` then reports that
   fact's supersession state — current vs superseded, what it supersedes or
   is superseded by, and an unresolved **fork** when two decisions
-  independently replaced the same fact. Operational status today: the
+  independently replaced the same fact. Retracting one side settles the fork.
+  A retracted fact carries `retracted` with the reason, session and turn, and
+  `session recall` ends its section with a line that says so. Operational status today: the
   supersession DAG is **dormant until this convention is used** (a fresh
   repo has zero edges); the producer records **one superseded target per
   fact** (a target it cannot record is named at the top of the gist until restated), so parallel-session **forks** are real but **diamonds** (one

@@ -45,6 +45,7 @@ from .capture_config import (
     prepare_user_turn,
     strip_blocks,
 )
+from .fact_order import retraction_id
 from .live_set import is_unmarked
 from .marker_bind import (
     MARKER_PREFIX, PATHS_LINE_RE, RATIONALE_RE, SCOPE_LINE_RE, SCOPE_PAREN,
@@ -549,6 +550,10 @@ class ParsedTranscript:
     # journal row takes its ts from here so the row reproduces.
     last_timestamp: str = ""
     marker_provenance: dict[str, dict] = field(default_factory=dict)
+    # Turn and time of each fact's last marked statement and of each
+    # withdrawal, never serialized whole (see fact_order).
+    said: "dict[str, tuple[int, str]]" = field(default_factory=dict)
+    withdrew: "dict[tuple[str, str], tuple[int, str]]" = field(default_factory=dict)
     # SessionStart records the transcript shows (``[timestamp, sha256]``
     # pairs, never the text), for the SessionStart record check in
     # session stats.
@@ -1128,6 +1133,12 @@ def parse_transcript(
         return IRSource(file=src_file, turn=turn, timestamp=ts)
 
     entities_by_name: dict[str, IREntity] = {}
+    withdrawn_here: set[str] = set()  # ids this session superseded or retracted
+    # Turn and time: fact id → its last marked statement, else its first, and
+    # (withdrawn id, id that did it) → the last such line.
+    said: dict[str, tuple[int, str]] = {}
+    withdrew: dict[tuple[str, str], tuple[int, str]] = {}
+    override_turns: dict[str, int] = {}  # name → turn of its last Supersedes
 
     def _add(name: str, fields: dict[str, str], *, turn: int, ts: str,
              salience: float, update: bool = False,
@@ -1165,6 +1176,8 @@ def parse_transcript(
                       "extractor": factid.EXTRACTOR_VERSION,
                       "source_role": (source_role
                                       or factid.SourceRole.UNKNOWN.value)}
+            if fields["fact_id"] not in said or not is_unmarked(kind, basis, value):
+                said[fields["fact_id"]] = (turn, ts)
         if name in seen_names:
             if fact is not None and source_role:
                 _merge_role_evidence(name, source_role, turn)
@@ -1177,6 +1190,10 @@ def parse_transcript(
                                  if f.key not in ("SCOPE", "PATHS")]
                 fields.pop("source_role")
                 update = True
+            elif (fact is not None and fields["fact_id"] in withdrawn_here
+                    and not is_unmarked(fact[0], basis, fact[2])):
+                # The last word counts, and the row keeps its first turn.
+                _set_turn(entities_by_name[name], "RESTATED-TURN", turn, ts)
             if update and name in entities_by_name:
                 # Refresh mutable fields in place (e.g. a TodoWrite status
                 # change) — first-wins dedup must not freeze task state.
@@ -1204,6 +1221,12 @@ def parse_transcript(
             source_words += len(str(value).split())
         corpus.entities.append(entity)
         entities_by_name[name] = entity
+
+    def _set_turn(entity: IREntity, key: str, turn: int, ts: str) -> None:
+        entity.fields = [f for f in entity.fields if f.key != key]
+        entity.fields.append(IRField(
+            key=key, value=str(turn), raw_value=str(turn),
+            source=_src(turn, ts), salience=entity.salience))
 
     def _takes_marker(name: str, fact: "tuple[str, str, str]",
                       basis: str) -> bool:
@@ -1467,9 +1490,15 @@ def parse_transcript(
                                         and f.value == token
                                         for f in bound.fields):
                                     stats.supersedes_dropped.append(token)
+                                    continue
+                                withdrawn_here.add(token)
+                                override_turns[override_name] = turn
+                                withdrew[token, next(
+                                    f.value for f in bound.fields
+                                    if f.key == "FACT-ID")] = (turn, ts)
                                 # The first id wins, so a reason given
                                 # for another id must not be stored.
-                                elif reason:
+                                if reason:
                                     _attach(override_name,
                                             "supersedes_reason", reason,
                                             turn=turn, ts=ts)
@@ -1479,6 +1508,8 @@ def parse_transcript(
                                 sentence, _RETRACT_MARKER_RE)
                             if parsed_id:
                                 token, reason = parsed_id
+                                withdrawn_here.add(token)
+                                withdrew[token, retraction_id(token)] = (turn, ts)
                                 _add(f"RETRACT-{_short_hash(token)}",
                                      {"retracts_fact_id": token,
                                       "reason": reason,
@@ -1667,6 +1698,12 @@ def parse_transcript(
                                   "turn": str(turn)},
                                  turn=turn, ts=ts, salience=1.0)
 
+    # A Supersedes line that did not come with the row's own turn.
+    for name, turn in override_turns.items():
+        entity = entities_by_name[name]
+        if turn != entity.sources[0].turn:
+            _set_turn(entity, "SUPERSEDES-TURN", turn, entity.sources[0].timestamp)
+
     # An override restated where it could bind is no longer lost.
     recorded = {f.value[:16] for e in corpus.entities
                 for f in e.fields if f.key == "SUPERSEDES-FACT-ID"}
@@ -1735,6 +1772,8 @@ def parse_transcript(
         raw_lines=normalized.raw_lines,
         adapter=normalized.adapter,
         marker_provenance=marker_provenance,
+        said=said,
+        withdrew=withdrew,
         captured_context=merge_rows(captured) + [
             {"sha256": digest} for digest in sorted({
                 row["sha256"] for row in captured if "text" not in row

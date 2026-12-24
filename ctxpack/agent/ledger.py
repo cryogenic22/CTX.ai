@@ -394,17 +394,25 @@ def legacy_owned_by(ledger_dir: str, session_id: str, legacy: str) -> bool:
     return owners == {session_id}
 
 
-def iter_checkpoint_rows(ledger_dir: str) -> Iterator[dict]:
-    """Yield readable checkpoint objects, skipping damaged lines."""
+def iter_checkpoint_rows(ledger_dir: str,
+                         damaged: Optional[list[int]] = None) -> Iterator[dict]:
+    """Yield readable checkpoint objects, skipping damaged lines.
+
+    ``damaged`` gets, for each skipped line, the number of rows before it.
+    """
+    count = 0
     try:
         with open(os.path.join(ledger_dir, "checkpoints.jsonl"), "rb") as handle:
             for line in handle:
                 try:
                     row = json.loads(line.decode("utf-8"))
                 except (ValueError, RecursionError):
-                    continue
+                    row = None
                 if isinstance(row, dict):
+                    count += 1
                     yield row
+                elif damaged is not None and line.strip():
+                    damaged.append(count)
     except OSError:
         return
 

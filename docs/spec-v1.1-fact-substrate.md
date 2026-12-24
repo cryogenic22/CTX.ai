@@ -75,6 +75,9 @@ v1.1 stamps `current` at extraction. Transitions:
 - `retracted` — explicit take-back (a fact was wrong, not just old).
   Retracted facts stay in the ledger with status — this repo's own
   history (retracted metric claims) is the design precedent.
+  Neither state is undone. A later marker line with the same text banks the
+  fact again under the same content id, and the last word decides what is
+  current (`docs/verify-ci.md`, "Retracted decisions").
 - `expired` — `EXPIRES-AT` passed (as-of clock, never wall clock).
 
 ## 4. DAG-ready supersession (fields now, merge later)

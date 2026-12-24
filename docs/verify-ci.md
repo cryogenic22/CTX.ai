@@ -431,19 +431,74 @@ decision that was written in bold or with a scope, such as `**Decision:**` or
 `Decision (step 4 only):`. A plain `Decision:` row still counts after a
 retraction.
 
-- A retraction from a session first checkpointed later clears the decision. In
-  the same session, the later turn counts.
-- In one message, a retraction counts as later than the same decision stated
-  beside it, whichever line comes first. A session first checkpointed later
-  reopens it by stating it again.
+- In one session, the later turn counts. In one message, a retraction counts as
+  later than the same decision stated beside it, whichever line comes first.
+- Across sessions, the recorded message times count, with a pinned `--as-of`
+  date too. A checkpoint records when its session last stated each decision,
+  constraint and failed approach, once per statement (`said_times` in
+  `checkpoints.jsonl`). So it does not matter when or in which order the
+  sessions were packed, as by `ctxpack backfill`: a copy said before the
+  retraction does not reopen the decision.
+- Where the ledger has no time for the statement, as in rows of an older
+  version, a last checkpoint before the retraction, by clock time, proves that
+  the retraction came last. The `ts` of a row without a clock time is the time
+  of its last message, or with `[capture] unmarked` of its first one. It can
+  show that a statement came after a retraction, never the opposite.
+- Where the times do not settle it, a retraction clears the decision when its
+  session was first checkpointed after the checkpoint that held the statement
+  and every later repeat of it. A decision without a recorded time that was
+  stated again after the retraction, but packed before it, therefore stays
+  cleared until its session is checkpointed again. A damaged journal row before
+  that point could be an earlier checkpoint of any session, so then this proves
+  nothing.
 - A session keeps one row for a decision it states more than once, dated by the
-  first marked line. So stating it, retracting it and stating it again in one
-  session leaves it cleared.
-- A marker from a session first checkpointed before the retracting session does
-  not reopen the decision, even if it was said later.
-- Otherwise, when the ledger cannot prove the order, the decision stays open. A
-  resumed session that retracts a decision from a newer session is such a case,
-  unless the recorded times prove that the retraction came last.
+  first marked line. When a marker line states it again after that session
+  withdrew it, the row also records that turn (`RESTATED-TURN`), so the decision
+  is open again. A quote does not reopen it. A ledger from a version without
+  that field leaves it cleared until the session is checkpointed again.
+- Such an older ledger does not say either which statement of a decision had
+  the `Supersedes:` line, when the decision was stated more than once. The line
+  names the id of the decision it replaces, so where only this session holds
+  that one, the line came after its first statement. That settles the usual way
+  to go back to a choice. Where a decision may have been stated after the line
+  that replaced it, the order is not proven: it is open, with the note below.
+- An older ledger dates a repeated `Retracted:` line by its first turn once the
+  session file is gone. A decision that another session stated between the two
+  is then open, and no note says so.
+- A new checkpoint of the session corrects all of this while its transcript
+  exists.
+- A session whose file `ctxpack retention` deleted, or whose file cannot be
+  read, still counts, with its statements and its withdrawals: `events.jsonl`
+  says what they were and the journal says when. Every reader takes the same
+  rows from there, so all give the same answer.
+- While any row of `checkpoints.jsonl` is damaged, a session without a readable
+  file is in doubt: the damaged row may have been its last one. No order with
+  that session is then proven, whether it stated the decision or withdrew it.
+  So each decision that only it retracted or replaced becomes current again,
+  with the note below, for as long as the damaged row is there.
+- When a session file is not the one that the last readable row of its session
+  names, because it was edited or that row is damaged, the recorded times do not
+  prove an order for it. The order of checkpoints still can, but not against the
+  recorded times.
+- In every other case the order is not proven and the decision stays open. A
+  resumed session that retracts a decision from a newer session is such a case
+  when the transcript or an older ledger has no message times.
+
+The same rule decides whether a `Supersedes:` line applies, and every reader
+of the ledger uses it: the brief, both gists, `session resume`, `session why`,
+`session recall` and `ctxpack verify`. The conflict lint is stricter: it needs
+every session that holds the fact to end before the withdrawal, so a row can
+stay open against a constraint that the brief no longer lists. Where no order
+is proven, the fact stays current. The brief says so under "Supersession
+unresolved", and `session why` and `session recall` beside the fact. When two
+facts replaced each other and no order is proven, both stay current. The brief
+lists recent sessions first by their last checkpoint; that order plays no part
+here.
+
+`session why` and `session recall` name the session files and rows that they
+could not read. `ctxpack verify` refuses a session file it cannot parse, and an
+`events.jsonl` with bytes that are not UTF-8 or a value too large for the JSON
+reader.
 
 ## Superseded re-assertion
 

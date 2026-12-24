@@ -79,7 +79,9 @@ def edges_from_events(events: Iterable[dict[str, Any]]) -> "list[SupersessionEdg
     for e in events:
         if e.get("event") != "fact_superseded":
             continue
-        detail = e.get("detail") or {}
+        detail = e.get("detail")
+        if not isinstance(detail, dict):
+            continue
         base = str(e.get("fact_id", "") or "")
         head = str(detail.get("by", "") or "")
         if not base or not head or base == head:

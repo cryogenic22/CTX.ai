@@ -119,9 +119,14 @@ stderr and adds a `ledger_damaged` row to `hook-failures.jsonl`.
   damaged session file belongs to the session being saved, the checkpoint
   names it and then replaces it with one packed from the transcript. Gists
   are always written again, and damage in them is not reported.
-- `ctxpack session recall`, when the latest session has no match, names the
-  damaged rows and the sessions it could not read, and does not claim a
-  search of the full ledger.
+- `ctxpack session recall` and `ctxpack session why` name, in the note beside
+  a match, the damaged rows and the sessions they could not read: a retraction
+  there may be missing from the answer. When recall finds nothing, it does not
+  claim a search of the full ledger.
+- Behind a damaged journal row, the order of checkpoints does not prove that a
+  retraction came last. With a damaged row anywhere, no order is proven for a
+  session whose file is gone or cannot be read. The fact then stays current and
+  the brief names it (see [verify-ci.md](verify-ci.md), "Retracted decisions").
 - `ctxpack.toml`: the checkpoint stops and names the line. Its `[capture]`
   rules decide what must stay out of the ledger. A hook records
   `checkpoint_failed`.
