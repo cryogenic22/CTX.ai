@@ -53,7 +53,8 @@ CTX.ai is public. Nothing you add (code, tests, docs, ledger files under
 contain:
 
 - a local path that names a real user (a Linux or macOS home directory, a
-  Windows user profile) or root's home;
+  Windows user profile) or root's home, also as `~<name>/` or in the form
+  Claude Code gives a project directory (`-home-<name>-<project>`);
 - a Claude Code scratch path, a session link or a session id, including a
   `Claude-Session:` commit trailer;
 - the name or details of a private repository or project.
@@ -74,6 +75,18 @@ command line) and run `python scripts/check_public_hygiene.py --hash-name
 "<name>"`; the first entry also needs the line printed by `--key-check`. For
 a home path in synthetic test data, use an allowlisted fictional user such
 as `dev`.
+
+Two patterns also hit some ordinary text, because nothing in the line tells
+it from a name. Single-dash text shaped like an encoded directory
+(`home-price-index` or `Users-guide` with a `-` in front) counts as one, and
+so does a word straight after a tilde and before a slash (`max/min` with a
+`~` in front). Reword the line: drop the leading dash, or write "about".
+A word over a unit of time (`~half/day`) passes, and so does a quoted package
+import: `@import`, `@use`, `@forward`, `url(`, `require(`, `import(` and
+`import Foo from "~package/file"`. An import of one name that does not mix
+upper and lower case (`import foo from`) reads like a sentence, so it still
+counts. Other forms still count too, for example CSS `composes`, Less import
+options and the second file of an `@import` list.
 
 ## Tests
 

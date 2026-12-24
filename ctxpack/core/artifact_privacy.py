@@ -128,6 +128,50 @@ _HOME_USER_RE = re.compile(
 # Route parameters, placeholders and variables, never a real user name:
 # ``/users/{uid}``, ``/home/<user>``, ``/home/$USER``, ``%USERNAME%``.
 _PLACEHOLDER_START = "{<$%"
+# Claude Code names a project directory after its path with every separator
+# turned into "-": C--Users-<name>-x, -Users-<name>-x, -home-<name>-x, and
+# -mnt-c-Users-<name>-x under WSL. The anchor (no word character or hyphen
+# before, unless it ends a JSON escape such as \n) leaves out prose such as
+# "from-home-office" and flags such as --home-dir. Group 1 is the first
+# token of the name: the encoding loses where the name ends.
+#
+# Two known limits, both chosen. A bare -home-<name> looks the same as a
+# flag such as -home-dir, so away from a path separator the -home- form
+# counts only with something after the name. And ordinary text of the same
+# shape ("home-price-index" with a "-" in front) is a finding, since
+# nothing tells it from a directory name.
+_AFTER_ESCAPE = r"(?<=\\[nrt])"
+_ENCODED_HOME_RE = re.compile(
+    r"(?:(?<![\w-])|" + _AFTER_ESCAPE + ")"
+    r"(?:(?i:(?:[a-z]-|-mnt-[a-z])-users-)|-Users-"
+    r"|(?<=[\\/])-home-|-home-(?=-*\w[\w.]*-+\w))-*(\w+)[\w-]*(?:\.[\w-]+)*")
+# Another user's home in shell form, ~<name>/x. Plain ~/ names nobody, and
+# a digit after the tilde is an amount ("~5/day"). So are any one word over a
+# unit of time ("~half/day") and a single letter over one letter or number
+# ("~n/2"), as long as the path ends there.
+_TILDE_USER_RE = re.compile(
+    r"(?:(?<![\w~\\/])|" + _AFTER_ESCAPE + ")~"
+    r"(?!(?i:[a-z]+/(?:second|minute|hour|day|week|month|year)"
+    r"|[a-z]/(?:\d+|[a-z]))(?![\w-]|[\\/]|\.\w))"
+    r"([^\W\d][\w.-]*)(?=[\\/])")
+# A bundler import writes a package as "~" and its name, then a path. A shell
+# does not expand a quoted tilde, so the quoted form after an import names no
+# home. "from" counts only after an ES import or export clause, or after the
+# "}" that ends one begun on an earlier line. A lone default name must mix
+# upper and lower case ("Foo", "useFoo"): "import keys from '~<name>/x'" is
+# also plain English, so it stays a finding. The gate reads single lines, so
+# nothing here may match across a line break.
+_PACKAGE_IMPORT_RE = re.compile(
+    r"(?:(?i:@use|@forward|\bimport(?:[ \t]*\()?|\brequire\()"
+    r"|(?:\bimport[ \t]+(?:type[ \t]+)?(?=[\w$]*[a-z])[\w$]*[A-Z][\w$]*[ \t]"
+    r"|\bimport[ \t]*(?:type[ \t]*)?(?:[\w$]+[ \t]*,[ \t]*)?"
+    r"(?:\{[^{}\r\n]*\}|\*[ \t]*as[ \t]+[\w$]+[ \t])"
+    r"|\bexport[ \t]*(?:type[ \t]*)?"
+    r"(?:\{[^{}\r\n]*\}|\*(?:[ \t]*as[ \t]+[\w$]+[ \t])?)"
+    r"|(?m:^)[ \t]*\})[ \t]*from)[ \t]*\\?[\"']\Z"
+    r"|(?i:\burl\()(?:\\?[\"'])?\Z")
+# How far back an import may start: room for a full line of names.
+_IMPORT_REACH = 200
 _ROOT_HOME_RE = re.compile(r"(?:^|[^\w.~-])/root[\\/]")
 _SCRATCH_RE = re.compile(r"/tmp/claude-[0-9]+[\\/]")
 _SESSION_URL_RE = re.compile(
@@ -137,6 +181,7 @@ _SESSION_ID_RE = re.compile(r"\b(?:session|cse)_01[0-9A-Za-z]{20,}\b")
 _NAME_TOKEN_RE = re.compile(r"[^\W_](?:[\w-]*[^\W_])?")
 
 PUBLIC_HOME_PATH = "home-directory path"
+PUBLIC_ENCODED_HOME = "encoded project directory"
 PUBLIC_ROOT_HOME = "root home path"
 PUBLIC_SCRATCH = "session scratch path"
 PUBLIC_SESSION_URL = "session link"
@@ -177,6 +222,23 @@ def _name_candidates(text: str) -> "set[str]":
     return found
 
 
+def _mask_urls(text: str) -> str:
+    """``text`` with every http(s) URL blanked, columns unchanged."""
+    return _HTTP_URL_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def _names_without_a_path(masked: str) -> "list[tuple[str, re.Match[str]]]":
+    """Each encoded project directory and ``~<name>`` in ``masked`` that may
+    name a real user: the one list both the scan and the redactor use."""
+    found = [(PUBLIC_ENCODED_HOME, m) for m in _ENCODED_HOME_RE.finditer(masked)]
+    found += [
+        (PUBLIC_HOME_PATH, m) for m in _TILDE_USER_RE.finditer(masked)
+        if not _PACKAGE_IMPORT_RE.search(
+            masked, max(0, m.start() - _IMPORT_REACH), m.start())]
+    return [(category, m) for category, m in found
+            if m.group(1).lower() not in FICTIONAL_HOME_USERS]
+
+
 def scan_public_line(
     text: str, private_hashes: "frozenset[str] | set[str]" = frozenset(),
     name_key: bytes = b"",
@@ -191,7 +253,7 @@ def scan_public_line(
     if private_hashes and not name_key:
         raise ValueError("private_hashes given without name_key")
     found: "list[tuple[str, int]]" = []
-    masked = _HTTP_URL_SPAN_RE.sub(lambda m: " " * len(m.group(0)), text)
+    masked = _mask_urls(text)
     for match in _HOME_USER_RE.finditer(masked):
         user = match.group(1)
         if user[0] in _PLACEHOLDER_START:
@@ -199,6 +261,12 @@ def scan_public_line(
         if user.lower() in FICTIONAL_HOME_USERS:
             continue
         found.append((PUBLIC_HOME_PATH, match.start() + 1))
+    for category, match in _names_without_a_path(masked):
+        if category == PUBLIC_HOME_PATH and "\ufffd" in text:
+            # Undecodable bytes: the gate reads images as text, and a short
+            # tilde match in their noise names nobody.
+            continue
+        found.append((category, match.start() + 1))
     for category, rx in (
         (PUBLIC_ROOT_HOME, _ROOT_HOME_RE),
         (PUBLIC_SCRATCH, _SCRATCH_RE),
@@ -218,6 +286,9 @@ def scan_public_line(
 _DRIVE_BEFORE_RE = re.compile(r"(?:^|(?<=[^\w]))[A-Za-z]:$")
 _URL_TAIL_RE = re.compile(r"[^\s\"'`<>)\]]*")
 REDACTED_HOME = "~"
+# Never "~": that is the reader's own home, so "~/x" would be a different path.
+REDACTED_OTHER_HOME = "~<user>"
+REDACTED_PROJECT_DIR = "<project dir>"
 REDACTED_SCRATCH = "<scratch>"
 REDACTED_SESSION_URL = "<session link>"
 REDACTED_SESSION_ID = "<session id>"
@@ -226,15 +297,30 @@ REDACTED_SESSION_ID = "<session id>"
 def redact_public_text(text: str) -> str:
     """``text`` with what :func:`scan_public_line` reports, other than a
     private name, replaced: a home directory (with any drive letter before
-    it) or ``/root`` becomes ``~``, a session scratch directory
-    ``<scratch>``, a session link ``<session link>`` and a session id
-    ``<session id>``. The same patterns, placeholder and fictional-user
+    it) or ``/root`` becomes ``~``, ``~<name>`` becomes ``~<user>``, an
+    encoded project directory name ``<project dir>``, a session scratch
+    directory ``<scratch>``, a session link ``<session link>`` and a session
+    id ``<session id>``. The same patterns, placeholder and fictional-user
     allowances and URL masking as the scan, so the scan finds nothing in
-    the result. Every replacement is shorter than what it replaces.
+    the result. ``<project dir>`` and ``~<user>`` can be a few characters
+    longer than a very short name; every other replacement is shorter than
+    what it replaces.
 
     For rendered output only (SessionStart, ``session resume``). Ledger
     rows are append-only and hash-chained, and are never rewritten.
     """
+    # A replacement can uncover a match that the text it replaced was
+    # hiding (``-home-<name>-x/root/``), so repeat until nothing changes.
+    # Every pass that changes the text removes at least one match and adds
+    # none of its own, so this ends.
+    previous = None
+    while text != previous:
+        previous, text = text, _redact_public_pass(text)
+    return text
+
+
+def _redact_public_pass(text: str) -> str:
+    """One round of :func:`redact_public_text`."""
     text = re.sub(f"(?:{_SESSION_URL_RE.pattern}){_URL_TAIL_RE.pattern}",
                   REDACTED_SESSION_URL, text, flags=re.IGNORECASE)
     text = _SESSION_ID_RE.sub(REDACTED_SESSION_ID, text)
@@ -243,6 +329,13 @@ def redact_public_text(text: str) -> str:
         lambda m: (m.group(0)[:m.group(0).rfind("/root")] + REDACTED_HOME
                    + m.group(0)[-1]),
         text)
+    for category, replacement in ((PUBLIC_ENCODED_HOME, REDACTED_PROJECT_DIR),
+                                  (PUBLIC_HOME_PATH, REDACTED_OTHER_HOME)):
+        # Last match first, so earlier columns stay valid.
+        for kind, match in reversed(_names_without_a_path(_mask_urls(text))):
+            if kind == category:
+                text = (text[:match.start()] + replacement
+                        + text[match.end():])
     urls = [m.span() for m in _HTTP_URL_SPAN_RE.finditer(text)]
     out, last = [], 0
     for match in _HOME_USER_RE.finditer(text):
