@@ -506,7 +506,10 @@ def _emit_events(out_dir: str, parsed: ParsedTranscript, corpus,
            turn=row["decision_turn"], case=row["case"],
            against_fact_id=row["against_fact_id"],
            against_src=row["against_src"], phrase=row["phrase"],
-           resolved=row["resolved"])
+           resolved=row["resolved"],
+           # which later fact cleared the row; absent on every other row
+           **({"lifecycle": row["lifecycle"][:200]}
+              if row.get("lifecycle") else {}))
 
     for context in parsed.captured_context:
         ev(EVENT, **context)
@@ -927,6 +930,14 @@ def _write_checkpoint(
             "constraint_pairs_turn_gated", 0),
         "lint_protected_comparisons": lint_meta.get(
             "protected_comparisons", 0),
+        # Rows cleared because a later fact superseded or retracted the
+        # decision or the constraint (a subset of lint_resolved)
+        **({"lint_resolved_by_lifecycle": lint_meta["resolved_by_lifecycle"]}
+           if lint_meta.get("resolved_by_lifecycle") else {}),
+        # Facts this session retired with a reason: ids, turn and time.
+        # Later lints clear a row only on this record (see conflict_lint).
+        **({"retirements": lint_meta["retirements"]}
+           if lint_meta.get("retirements") else {}),
         **({"lint_truncated": True} if lint_meta.get("truncated") else {}),
         **({"lint_error": lint_error} if lint_error else {}),
         **({"lint_ledgers_skipped": lint_meta["ledgers_skipped"]}

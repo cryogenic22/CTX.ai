@@ -1178,7 +1178,13 @@ def parse_transcript(
                                 _attach(last_decision_name,
                                         "supersedes_fact_id", token,
                                         turn=turn, ts=ts)
-                                if reason:
+                                # The first id wins, so a reason given
+                                # for another id must not be stored.
+                                if reason and any(
+                                        f.key == "SUPERSEDES-FACT-ID"
+                                        and f.value == token for f in
+                                        entities_by_name[
+                                            last_decision_name].fields):
                                     _attach(last_decision_name,
                                             "supersedes_reason", reason,
                                             turn=turn, ts=ts)
