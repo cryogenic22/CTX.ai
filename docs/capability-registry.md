@@ -53,6 +53,7 @@ a function), so importing the product never executes non-product code.
 | `ctxpack/agent/term_match.py` | core | — | distinctive-term matcher for superseded and retracted facts; casefold, fixed stopwords, no locale |
 | `ctxpack/agent/reassert.py` | core | — | `SUPERSEDED_REASSERTED` hits from added lines, commit messages, and the PR body |
 | `ctxpack/agent/diff_text.py` | core | — | added lines of a unified diff, grouped by destination path |
+| `ctxpack/agent/event_proof.py` | core | — | `RETIREMENT_UNPROVEN`: whether a session file or the journal backs a withdrawal in `events.jsonl` |
 | `ctxpack/agent/milestone.py` | core | — | opt-in milestone capture check (`Milestone:` or a contract pattern) |
 | `ctxpack/agent/ledger_at.py` | core | — | read `.claude/ctx` from the named base commit for `ctxpack verify` |
 | `ctxpack/agent/decided_removal.py` | core | — | which names a recorded decision itself orders removed, so `ctxpack verify` does not call them stale |

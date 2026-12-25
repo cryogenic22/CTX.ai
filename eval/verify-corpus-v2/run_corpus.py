@@ -31,10 +31,11 @@ if str(ROOT) not in sys.path:
 
 from ctxpack.agent.contract import FINDING_CODES, load_contract  # noqa: E402
 
-# The preregistered v2 corpus predates base governance and CI evidence.
+# The preregistered v2 corpus predates base governance, CI evidence and the
+# check of event rows.
 V2_FINDING_CODES = FINDING_CODES - {
     "CITED_TEST_MISSING", "CONTRACT_MISSING_AT_BASE", "EVIDENCE_UNAVAILABLE",
-    "LEDGER_TAMPERED",
+    "LEDGER_TAMPERED", "RETIREMENT_UNPROVEN",
 }
 from ctxpack.agent.verify import VerifyError, verify  # noqa: E402
 

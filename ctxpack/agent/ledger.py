@@ -90,7 +90,8 @@ def ledger_stem(session_id: str) -> str:
             f"refusing session id {raw!r}: empty after sanitizing")
     if sanitized == raw and len(sanitized) <= MAX_STEM_LEN:
         return sanitized
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_HASH_LEN]
+    # An event row can name anything, also half of a surrogate pair.
+    digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:_HASH_LEN]
     head = sanitized[: MAX_STEM_LEN - 1 - _HASH_LEN].rstrip(".-")
     if not head:
         head = "s"
@@ -510,9 +511,12 @@ def existing_ctx_path(ledger_dir: str, session_id: str,
     return path if os.path.isfile(path) else ""
 
 
-def resolve_explicit(ledger_dir: str, session_id: str) -> tuple[str, str]:
-    """``(stem, path)`` for an explicit session id. The file may be absent."""
-    known = committed_paths(ledger_dir)
+def resolve_explicit(ledger_dir: str, session_id: str,
+                     known: Optional[dict[str, str]] = None) -> tuple[str, str]:
+    """``(stem, path)`` for an explicit session id. The file may be absent.
+    ``known`` is :func:`committed_paths`, for a caller that loops."""
+    if known is None:
+        known = committed_paths(ledger_dir)
     try:
         stem = ledger_stem(session_id)
     except UnsafeSessionId:

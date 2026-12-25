@@ -114,6 +114,7 @@ Left non-blocking:
 
 - `SUPERSEDED_REASSERTED`: added text restates a superseded or retracted fact. The matcher ignores negation and has no waiver, so its false-positive rate has to be measured before this code blocks.
 - `UNRECORDED_MARKER`: a marker line is not in the base ledger yet. That is informational, including a new `Rejected:` line. When the ledger at the head commit holds the same statement as a current fact of the same kind, the message says "is recorded in this pull request's ledger, not yet on the base". If the base ledger could not be read, it says that instead of "not yet on the base". A `Supersedes:` line with a reason gets that message when the head ledger records the replacement. The code and its severity stay the same, so a repository that blocks on it still blocks. The ledger keeps one sentence of a decision, so a marker line with more text after it is still "not recorded".
+- `RETIREMENT_UNPROVEN`: the pull request adds a row to `events.jsonl` that retires a fact, and the row's session does not account for it, or takes away rows that state facts of a session whose file is gone. See "Event rows that retire a fact". Warning; this contract does not list it.
 - `UNVERIFIED_CLAIM`: a test claim lacks evidence or says tests were not run. That is not a ledger contradiction.
 - `CONTRACT_RULE_VIOLATION`: a path, vocabulary, or flag rule failed. This contract sets none of those fields.
 - `VERSION_PIN_DRIFT`: a pinned version string does not match a changed file. This contract sets no pins.
@@ -215,12 +216,97 @@ also appends a valid row with its new hash. That append is visible in
 the PR diff. The transcript that could disprove the new row usually
 lives outside the repository, and the chain has no external signature.
 
-The chain covers the session files. Verify does not check the gists, nor
-whether the rows of `events.jsonl` are true. It only stops when that file cannot
-be read. A `fact_retracted` or `fact_superseded` row that
-someone adds there by hand can retire a rule in the brief of everyone who pulls
-it, and verify reports nothing. Verify itself still compares decisions with
-that rule. Review changes to `events.jsonl` in the diff.
+The chain covers the session files. Verify does not check the gists, and it
+stops when `events.jsonl` cannot be read. What the rows of that file say is
+checked only as described next.
+
+### Event rows that retire a fact
+
+A `fact_retracted` or `fact_superseded` row that someone adds to `events.jsonl`
+by hand can retire a rule in the brief of everyone who pulls it. Verify itself
+still compares decisions with that rule. No hash covers the file, but a
+checkpoint writes each such row together with the session file. So for every
+such row at the head that neither the base nor a fork point has, verify looks
+for the same withdrawal in the row's own session: the same fact, the same
+replacement, and a turn that is not earlier than the row's. It reads the session
+file, or the times in the journal when the file is gone. A row without one is
+reported as `RETIREMENT_UNPROVEN`, a warning at `events.jsonl`, with one of two
+messages:
+
+- `the text of its session does not say so`: the session file is there, the
+  journal names its hash, and it holds no such withdrawal. No checkpoint writes
+  this. Look at who added the row.
+- `its session has no text or journal record to check that with`: nothing proves
+  the row, and nothing says it is false.
+
+The second message can be about an honest ledger. Versions before 1.5.0 did not
+record in the journal what a session withdrew. When such a version saved a
+session and `ctxpack retention` deleted its file in the same range, its rows
+cannot be checked. Rows that the base has already are never reported. Version
+0.5.0-rc1 could also write two sessions to one file, and the rows of the one
+that was overwritten get this message.
+
+A session whose file is gone also states its facts only in `events.jsonl`. When
+such a row is removed or changed, a withdrawal from before it can count again
+and retire the rule. A single added row with a `journal_prev` key can do this,
+because it takes the place of all rows of its session. So verify also compares
+those rows with the fork point. Only a checkpoint of the session changes them,
+and that adds a row to the journal. Without one, the same code says
+`event rows that state facts are gone or changed without a checkpoint`, with the
+number of rows and the session.
+
+The code does not block. To make it block, name it in `--block`, `ctxpack.toml` or
+`blocking_codes`. That also blocks the messages that something cannot be
+checked, a linked ledger included. ctxpack 1.5.0 and older reject a contract that names it.
+
+At the head, `events.jsonl` and `checkpoints.jsonl` must be regular files in git
+and the ledger directory must be a directory. For a symbolic link git holds only
+the name of its target, while a checkout reads the target, so verify would check
+other bytes than your sessions read. The directories above the ledger, such as
+`.claude`, count too, and so does a submodule in the place of one of them.
+
+- `LEDGER_TAMPERED`: the base or a fork point has a ledger there, and the pull
+  request puts a link or another special entry in its place. Or it points a link
+  elsewhere that led to a ledger. That is known when git has a ledger at the old
+  target, or when you named this ledger with `--ledger-dir`.
+- `RETIREMENT_UNPROVEN`, with the message `the ledger is reached through a link or
+  another special entry, so verify cannot check it`: a link that the base or a
+  fork point has too, or a new one where no ledger was, when git has a ledger
+  behind it or you named this ledger. It may be there on purpose, so this is a
+  warning about the check, not about the pull request, and it comes on every run.
+- Nothing: git has no ledger there, with or without the link, and you did not name
+  one. A `.claude` link to shared settings, or a submodule there, is fine, and so
+  is a new target or commit for it. With `--ledger-dir` for another ledger, the
+  default `.claude/ctx` is only looked at when git has a ledger in it.
+
+Links are followed inside the repository only. An absolute target, one above the
+root and what is in a submodule cannot be seen in git. A `.claude` link to such a
+place is therefore not reported, even if your ledger is there. Name the ledger
+with `--ledger-dir .claude/ctx` to get the warning. Changes to what a link points
+to are not checked, so review them, or commit a real directory. `--ci` still
+reports a linked ledger directory on the base as `LEDGER_UNAVAILABLE`, and a
+linked `checkpoints.jsonl` is still `LEDGER_TAMPERED`, because it can't be read
+as a journal.
+
+What it does not see:
+
+- A forged session file together with a journal row that has its hash.
+- A forged journal row for a session whose file `ctxpack retention` deleted. The
+  journal is then all there is to ask, so that row and a forged event row are
+  enough, without a session file. The same row also excuses changed statements.
+- A forged journal row alone, when some line already withdraws an id that is not
+  the rule's. Its `renamed` field can say that this id is now the rule's. No event
+  row is added then, and the session file may stay as it is.
+- A row that is on the base already.
+- Another reason in a genuine row, or an earlier turn. Neither retires more.
+- An added `fact_asserted` row for a session whose file is gone. It can make a
+  retired fact current.
+
+A journal row can only be appended, so each of these forgeries shows in the diff.
+Verify cannot tell such a row from a real one: the chain has no signature, and
+only the transcript could disprove it.
+
+Review changes to `events.jsonl` and `checkpoints.jsonl` in the diff.
 
 ## Parallel pull requests
 

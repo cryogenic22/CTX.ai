@@ -89,7 +89,8 @@ repository, `.ctx/contract.json` blocks `CONSTRAINT_CONFLICT`,
 `ATTESTATION_SHA_MISMATCH`, `VERIFIER_EVIDENCE_MISSING`, and
 `LEDGER_UNAVAILABLE`.
 `SUPERSEDED_REASSERTED`, `UNRECORDED_MARKER`, `UNVERIFIED_CLAIM`,
-`CONTRACT_RULE_VIOLATION`, and `VERSION_PIN_DRIFT` stay non-blocking.
+`CONTRACT_RULE_VIOLATION`, `RETIREMENT_UNPROVEN`, and `VERSION_PIN_DRIFT`
+stay non-blocking.
 `SUPERSEDED_REASSERTED` stays non-blocking because its matcher ignores
 negation and has no waiver. Each reason is in
 [`docs/verify-ci.md`](docs/verify-ci.md).
