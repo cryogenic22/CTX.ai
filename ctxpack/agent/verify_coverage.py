@@ -128,7 +128,7 @@ def check_coverage(
              facts_skip("no live facts tagged with paths"), ["SCOPED_PATH_TOUCHED"]),
         _row("ledger_integrity", committed_ledger,
              "committed ledger compared at base and head",
-             "no committed ledger at base or head", ["LEDGER_TAMPERED"]),
+             "no committed ledger at base or head", ["LEDGER_TAMPERED", "RETIREMENT_UNPROVEN"]),
     ]
 
     def has(field: str) -> bool:

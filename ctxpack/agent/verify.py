@@ -49,6 +49,7 @@ from .ci_evidence import EvidenceError, latest_runs, load_evidence
 from .conflict_lint import lint_decisions
 from .decided_removal import decided_removals
 from .diff_text import added_by_path
+from .event_proof import event_withdrawals, lost_statements, unproven_withdrawals
 from .journal_integrity import (
     JOURNAL, is_leftover_name, journal_bytes, journal_extension_issue, leftover_files,
     recover_pending, settle_views, verify_journal_integrity,
@@ -58,7 +59,9 @@ from .ledger import (
     _kind_of, _sections, _turn_of, committed_events, committed_paths, is_unreadable,
     read_ledger_text, session_ctx_name, uncommitted_rows,
 )
-from .ledger_at import DEFAULT_REPO_LEDGER, materialize_ledger, prepare_ledger, repo_ledger_path
+from .ledger_at import (
+    DEFAULT_REPO_LEDGER, follow_links, holds_ledger, materialize_ledger, prepare_ledger,
+    repo_ledger_path)
 from .milestone import compile_milestone, milestone_shas, unfenced
 from .reassert import reassert_hits
 from .contract import (
@@ -95,6 +98,7 @@ SEVERITY = {
     "LEDGER_PENDING": "warning",  # report-only, outside FINDING_CODES
     "MILESTONE_UNRECORDED": "error",
     "ONE_WAY_PATH_TOUCHED": "error",
+    "RETIREMENT_UNPROVEN": "warning",
     "STALE_IDENTIFIER": "warning",
     "SCOPED_PATH_TOUCHED": "warning",  # report-only, outside FINDING_CODES
     "SUPERSEDED_REASSERTED": "warning",
@@ -411,7 +415,7 @@ def _report(
         blocking = tuple(sorted(set(blocking) | {"EVIDENCE_UNAVAILABLE"}))
     integrity = _committed_integrity_findings(
         git, base, head, repo_ledger_path(root, ledger_dir),
-        committed_base if not problem else None)
+        committed_base if not problem else None, named=ledger_dir is not None)
     findings.extend(integrity)
     if governance.implicit and any(row.code == "LEDGER_TAMPERED" for row in integrity):
         blocking = tuple(sorted(set(blocking) | {"LEDGER_TAMPERED"}))
@@ -459,7 +463,7 @@ _PARALLEL_HINT = ("; if parallel branches both committed the ledger, see "
 
 def _committed_integrity_findings(
     git: GitRepo, base: str, head: str, selected: str | None,
-    prepared_base: Path | None,
+    prepared_base: Path | None, named: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
     directories = sorted({DEFAULT_REPO_LEDGER, selected or DEFAULT_REPO_LEDGER})
@@ -477,6 +481,8 @@ def _committed_integrity_findings(
                 after = root / "head"
                 if materialize_ledger(git, head, after, relative) == "unreadable":
                     issues.append("head ledger unreadable")
+            findings.extend(_not_plain(
+                git, base, head, relative, selected if named else ""))
             report = verify_journal_integrity(before)
             issues.extend(report.issues)
             if after != before:
@@ -490,6 +496,7 @@ def _committed_integrity_findings(
                         rewrite = "checkpoint journal unreadable"
                     if rewrite:
                         issues.append(rewrite)
+                findings.extend(_unproven_retirements(git, base, head, relative, before, after))
             findings.extend(_finding(
                 "LEDGER_TAMPERED", relative, "ledger integrity check failed" + (
                     _PARALLEL_HINT if issue.startswith(("chain break", "journal rewritten"))
@@ -501,6 +508,99 @@ def _committed_integrity_findings(
                 "an interrupted checkpoint is waiting to be finished; run ctxpack checkpoint",
                 name, None,
             ) for name in report.pending)
+    return findings
+
+
+def _unproven_retirements(
+    git: GitRepo, base: str, head: str, relative: str, before: Path, after: Path,
+) -> list[Finding]:
+    """Withdrawals that the range adds to events.jsonl without a source, and
+    statements that it takes from there without a checkpoint.
+
+    Rows that the base or a fork point holds are not of this range, and a branch
+    that is only behind the base has taken nothing away.
+    """
+    rows = unproven_withdrawals(after, event_withdrawals(after) - event_withdrawals(before))
+    lost: dict[str, int] = {}
+    for fork in git.merge_bases(base, head) or [base]:
+        with tempfile.TemporaryDirectory(prefix="ctxpack-fork-") as temp:
+            older = before
+            if fork != base:
+                older = Path(temp)
+                if materialize_ledger(git, fork, older, relative) != "ok":
+                    continue
+                known = event_withdrawals(older)
+                rows = [item for item in rows if item[0] not in known]
+            if after.exists():  # without a ledger at all, the journal says it
+                lost.update(lost_statements(older, after))
+    location = "events.jsonl" if relative == "." else f"{relative}/events.jsonl"
+    # A row may hold anything, also what cannot be printed.
+    return [_finding(
+        "RETIREMENT_UNPROVEN", location,
+        "an added event row retires a fact, but the text of its session does not say so"
+        if denied else
+        "an added event row retires a fact, and its session has no text or journal "
+        "record to check that with",
+        ascii(f"{row.target} {f'superseded by {row.by}' if row.by else 'retracted'} "
+              f"at turn {row.turn} of session {row.session or '(none)'}")[1:-1],
+        row.target if _ID_TOKEN.fullmatch(row.target) else None,
+    ) for row, denied in rows] + [_finding(
+        "RETIREMENT_UNPROVEN", location,
+        "event rows that state facts are gone or changed without a checkpoint, and their "
+        "session has no text, so an older withdrawal may count again",
+        ascii(f"{count} of session {session or '(none)'}")[1:-1], None,
+    ) for session, count in lost.items()]
+
+
+def _not_plain(
+    git: GitRepo, base: str, head: str, relative: str, selected: str | None,
+) -> list[Finding]:
+    """What stands at the head where the ledger needs a directory or a file.
+
+    A checkout follows a symbolic link and reads other bytes than the blob,
+    which is only the name of its target. So nothing here has checked them.
+    That is tampering when the range put the entry in the place of a ledger, or
+    of a link to one. Otherwise it is a warning, and only where a ledger may be
+    reached: many repositories have a ``.claude`` link and no ledger.
+
+    ``selected`` is the ledger that the caller named, "" when none was named and
+    None for one outside the repository.
+    """
+    earlier = sorted({base, *git.merge_bases(base, head)})
+    if selected not in ("", relative) and not any(
+            holds_ledger(git, rev, relative) for rev in (head, *earlier)):
+        return []
+    parts = [] if relative == "." else relative.split("/")
+    wanted: dict[str, tuple[str, ...]] = {
+        "/".join(parts[:count]): ("040000",) for count in range(1, len(parts) + 1)}
+    wanted.update(("/".join([*parts, name]), ("100644", "100755"))
+                  for name in ("events.jsonl", JOURNAL))
+
+    def reached(rev: str) -> bool:
+        return holds_ledger(git, rev, follow_links(git, rev, relative))
+
+    findings = []
+    for path, modes in wanted.items():
+        entry = git.entry(head, path)
+        if not entry or entry.startswith(modes):
+            continue
+        # A link is its target. Of a submodule or a file only the kind matters.
+        kind = entry if entry.startswith("120000") else entry[:6]
+        before = {rev: git.entry(rev, path) for rev in earlier}
+        evidence = (f"{path} is not a "
+                    f"{'directory' if modes == ('040000',) else 'regular file'} in git")
+        if not any(old.startswith(kind) for old in before.values()) and any(
+                holds_ledger(git, rev, relative)
+                or old.startswith("120000") and (selected == relative or reached(rev))
+                for rev, old in before.items()):
+            findings.append(_finding(
+                "LEDGER_TAMPERED", relative, "ledger integrity check failed", evidence, None))
+        elif selected == relative or modes != ("040000",) or (
+                entry.startswith("120000") and any(map(reached, (head, *earlier)))):
+            findings.append(_finding(
+                "RETIREMENT_UNPROVEN", path,
+                "the ledger is reached through a link or another special entry, "
+                "so verify cannot check it", evidence, None))
     return findings
 
 
@@ -1236,6 +1336,11 @@ class GitRepo:
         """Modes, object ids and names under ``path``, empty when it is absent."""
         return self.run("ls-tree", "-r", "-z", rev, "--",
                         f":(literal){path}" if path != "." else ".").stdout
+
+    def entry(self, rev: str, path: str) -> str:
+        """Mode, type and object id of one entry, or "" when there is none."""
+        row = self.run("ls-tree", "-z", rev, "--", f":(literal){path}").stdout
+        return row.partition(b"\t")[0].decode("ascii")
 
     def _names(self, listing: bytes) -> set[str]:
         """Names from a ``-z`` listing.

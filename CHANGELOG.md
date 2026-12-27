@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `RETIREMENT_UNPROVEN` (warning, does not block unless you list it): `ctxpack verify` reports a row that a pull request adds to `events.jsonl` and that supersedes or retracts a fact, when the session it names does not say so. Before, such a row typed in by hand took a rule out of every session's brief and verify said nothing. Where the session file is gone and the journal has no record either, the message says that the row cannot be checked, not that it is false. The same code reports statements of a session without a file that disappear from `events.jsonl`, or change there, without a checkpoint of that session. A forged row in `checkpoints.jsonl` is not caught: together with a forged session file, together with a forged event row when `ctxpack retention` deleted the session file, or alone when it says that an id which some line already withdraws is now the rule's id. See "Event rows that retire a fact" in `docs/verify-ci.md`.
+
+### Fixed
+- `ctxpack verify` reports `LEDGER_TAMPERED` when a pull request puts a symbolic link or another special entry in the place of a committed ledger: its `events.jsonl` or `checkpoints.jsonl`, its directory, or a directory above it such as `.claude`. The same goes for a link to a ledger that is pointed elsewhere. Before, it read the name of the link's target, where a checkout reads the target. A link to a ledger that is the same on the base, or that replaces none, gives a `RETIREMENT_UNPROVEN` warning instead, which says that verify cannot check it. Without a ledger nothing is reported, so a `.claude` link to shared settings or a submodule there is fine.
+- A row of `events.jsonl` whose session name holds half of a surrogate pair no longer stops the brief and `ctxpack verify` with an encoding error.
+
 ## [1.5.0] - 2026-12-24
 
 ### Before you upgrade

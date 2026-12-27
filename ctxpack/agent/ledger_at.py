@@ -12,6 +12,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .journal_integrity import JOURNAL
+
 DEFAULT_REPO_LEDGER = ".claude/ctx"
 
 
@@ -85,6 +87,45 @@ def materialize_ledger(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)
     return "ok"
+
+
+def holds_ledger(git: Any, rev: str, relative: str | None) -> bool:
+    """Whether git has a journal or event rows in this directory itself."""
+    return relative is not None and any(
+        git.entry(rev, name if relative == "." else f"{relative}/{name}")
+        for name in ("events.jsonl", JOURNAL))
+
+
+def follow_links(git: Any, rev: str, relative: str) -> str | None:
+    """Where a checkout of ``rev`` finds ``relative``, by the links in git.
+
+    None when that is not in the repository, or git cannot tell: a target that
+    is absolute or above the root, a submodule, a loop, or nothing there.
+    """
+    left, found, links = relative.split("/")[::-1], list[str](), 0
+    while left:
+        part = left.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not found:
+                return None
+            found.pop()
+            continue
+        path = "/".join([*found, part])
+        entry = git.entry(rev, path)
+        if not entry:
+            return None
+        if not entry.startswith("120000"):
+            found.append(part)
+            continue
+        links += 1
+        target = git.blob(rev, path) or b""
+        # Longer than any system allows, or not a name at all.
+        if links > 40 or not 0 < len(target) < 4096 or b"\0" in target or target[:1] == b"/":
+            return None
+        left.extend(os.fsdecode(target).split("/")[::-1])
+    return "/".join(found) or "."
 
 
 def _explicit(path: Path, ci: bool) -> tuple[Path, str, None]:

@@ -136,13 +136,13 @@ class FactOrder:
         self._paths = {stem: path for stem, path in self._known.items()
                        if stem in read}
         for index, row in enumerate(iter_checkpoint_rows(ledger_dir, self._damaged)):
-            self._rows.setdefault(self._stem(row), []).append((index, row))
+            self._rows.setdefault(self.stem(row), []).append((index, row))
         if session:
             self._times[session] = _Times({
                 key: (turn, _when(ts)) for key, (turn, ts) in {
                     **(said or {}), **(withdrew or {})}.items()})
 
-    def _stem(self, row: Mapping[str, Any]) -> str:
+    def stem(self, row: Mapping[str, Any]) -> str:
         """The file name part of the session that a row names. An event row
         written by hand may have only the start of an id."""
         from .ledger import resolve_explicit, stem_on_disk
@@ -151,7 +151,7 @@ class FactOrder:
         if sid not in self._stems:
             stem = stem_on_disk(self._dir, sid, self._known)
             self._stems[sid] = (stem if stem in self.place
-                                else resolve_explicit(self._dir, sid)[0])
+                                else resolve_explicit(self._dir, sid, self._known)[0])
         return self._stems[sid]
 
     def _of(self, session: str) -> _Times:
@@ -183,6 +183,15 @@ class FactOrder:
                 if isinstance(turn, int) and turn >= times.said.get(key, (0,))[0]:
                     times.said[key] = (turn, _when(item.get("ts")))
         return self._times[session]
+
+    def withdrew(self, session: str, target: str, by: str) -> Optional[int]:
+        """The last turn at which the journal says that ``session`` withdrew
+        ``target``, as in ``last``. None where it does not say so."""
+        return self._of(session).said.get((target, by or retraction_id(target)), (None,))[0]
+
+    def recorded(self, session: str) -> bool:
+        """Is the text of ``session`` in use, and what its last row names?"""
+        return not self.lost_text(session) and not self._of(session).edited
 
     def names(self, session: str) -> dict[str, Now]:
         """What the journal says that the old ids of one session are now."""
@@ -243,14 +252,14 @@ class FactOrder:
 
         if not self._dir:
             return []
-        rows = [{**row, "session": self._stem(row)}
+        rows = [{**row, "session": self.stem(row)}
                 for row in committed_events(self._dir)]
         if self._damaged:
             # The damaged journal row may be the one that committed a row of a
             # session whose file is gone.
             loaded = load_events(os.path.join(self._dir, "events.jsonl"), [])
             rows = [row for row in rows if row["session"] in self._paths] + [
-                row for row in ({**row, "session": self._stem(row)}
+                row for row in ({**row, "session": self.stem(row)}
                                 for row in loaded if isinstance(row, dict))
                 if row["session"] not in self._paths]
         return [row for row in rows if row["session"] != self._session]
